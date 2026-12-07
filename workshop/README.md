@@ -6,8 +6,9 @@ game and changes it: new levels, different rules picked from a menu, their own
 art. **Nobody writes code.** The session is about the designer's half of the
 job: deciding what goes into a game and what each level asks of the player.
 
-People who want to write rules of their own go on to the full course; this is
-the door into it.
+People who want to write rules of their own go on to the
+[six-session course](../course/outline.md); this is the door into it.
+[`course/README.md`](../course/README.md) compares the two session by session.
 
 | | |
 |---|---|
