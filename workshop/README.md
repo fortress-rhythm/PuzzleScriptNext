@@ -178,10 +178,10 @@ a level harder, and the other way round.
 
 | Change | What happens to the six levels |
 |---|---|
-| `Breaks = Cracked or Background` | Every floor falls away behind you, including the "safe" grey floor that levels 2 and 6 rely on. |
-| `Pushable = Boulder` | Boulders can be pushed, and a boulder pushed into a hole fills it. Level 5 opens up. |
-| SWITCH you can jump over one hole | Holes stop being walls. Level 4, the one with holes already in it, changes most. |
-| SWITCH every gem mends all the holes | You can cross your own path again after each gem. Most levels get much easier. A good "is this too generous?" conversation. |
+| `Breaks = Cracked or Background` | Every floor falls away behind you, including the "safe" grey floor. **Level 2 can't be won**: its loop only works because the grey tile you start on is still there when you come back. Level 6 gets 2 moves longer; the rest are the same. |
+| `Pushable = Boulder` | Boulders can be pushed, and a boulder pushed into a hole fills it. No level's shortest solution changes: the boulders were only ever in the way. Prompt: "make a level where a boulder is your bridge." |
+| SWITCH you can jump over one hole | Holes stop being walls. Level 4, the one that starts with holes, gets 1 move shorter. Level 6 opens up so much the search gives up, though its usual solution still works. |
+| SWITCH each gem mends all the holes | You can cross your own path again after each gem. Levels 1 to 5 keep the same shortest solution: they never needed you to cross your path. Level 6 opens up so much the search gives up, though its usual solution still works. A good "is this too generous?" conversation, and a prompt: "make a level that needs it." |
 | SWITCH no undo | Same levels; one wrong step and you start again. |
 
 ## Common snags
@@ -234,7 +234,9 @@ node workshop/check.js --record
 
 searches for a fresh shortest solution to every level (Crumble's take a
 minute or two: its state space is the set of broken tiles). To see what
-every switch does to every level, which is where the table above comes from:
+every switch does to every level, which is where the tables above come from
+(Crumble's part takes well over an hour; for one change, save a copy of the
+game with that change made and check the copy, which is faster):
 
 ```bash
 node workshop/check.js --report
