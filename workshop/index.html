@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Make a puzzle game</title>
+<meta name="description" content="A one-hour workshop: change a real puzzle game's levels, its rules and its look, with no code to write.">
+<link rel="shortcut icon" type="image/x-icon" href="../src/Documentation/ico/favicon.ico">
+<style>
+  :root {
+    --ink: #1d1f27; --dim: #5b6070; --line: #d9dce4; --paper: #fbfaf7; --card: #ffffff;
+    --accent: #2f6fd6; --accent-soft: #e8f0fd; --warm: #fff6dc; --warm-line: #ecd9a0;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink);
+    font: 17px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 900px; margin: 0 auto; padding: 32px 24px 64px; }
+  h1 { font-size: 34px; margin: 0 0 6px; letter-spacing: -0.4px; }
+  .lede { color: var(--dim); margin: 0 0 8px; font-size: 18px; }
+  h2 { font-size: 22px; margin: 36px 0 12px; display: flex; align-items: baseline; gap: 10px; }
+  h2 .n { display: inline-grid; place-items: center; width: 30px; height: 30px; flex: none;
+    border-radius: 50%; background: var(--accent); color: #fff; font-size: 16px; }
+  p, li { max-width: 720px; }
+  code, kbd { font-family: var(--mono); font-size: 0.88em; }
+  code { background: #eef0f5; padding: 1px 5px; border-radius: 4px; }
+  kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: #fff; }
+  pre { font-family: var(--mono); font-size: 14px; background: #eef0f5; padding: 10px 12px;
+    border-radius: 8px; overflow-x: auto; margin: 8px 0; line-height: 1.35; }
+
+  .games { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+  .game { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; }
+  .game b { font-size: 19px; }
+  .game .tag { color: var(--dim); font-size: 14px; margin: 2px 0 10px; }
+  .game p { margin: 0 0 12px; font-size: 15px; flex: 1; }
+  .game.first { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .btn { display: block; text-align: center; padding: 9px 12px; border-radius: 8px; text-decoration: none;
+    background: var(--accent); color: #fff; font-weight: 600; }
+  .btn:hover { filter: brightness(1.08); }
+  .btn.quiet { background: transparent; color: var(--accent); font-weight: 500; font-size: 14px; padding: 6px; }
+
+  table { border-collapse: collapse; width: 100%; max-width: 720px; font-size: 16px; }
+  td { padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td:first-child { white-space: nowrap; width: 1%; }
+
+  .three { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; }
+  .three > div { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .three h3 { margin: 0 0 6px; font-size: 17px; }
+  .three p { margin: 6px 0; font-size: 15px; }
+
+  .tips li { margin: 6px 0; }
+  .also { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
+  .also > div { background: var(--warm); border: 1px solid var(--warm-line); border-radius: 12px; padding: 12px 14px; font-size: 15px; }
+  .also h3 { margin: 0 0 4px; font-size: 16px; }
+  .also p { margin: 4px 0; }
+  .note { background: var(--accent-soft); border-radius: 10px; padding: 10px 14px; max-width: 720px; }
+  footer { margin-top: 48px; color: var(--dim); font-size: 14px; }
+  footer a { color: var(--dim); }
+
+  @media print {
+    body { background: #fff; font-size: 12.5px; }
+    main { padding: 0; max-width: none; }
+    h1 { font-size: 24px; } .lede { font-size: 14px; }
+    h2 { font-size: 16px; margin: 16px 0 6px; break-after: avoid; }
+    h2 .n { width: 22px; height: 22px; font-size: 12px; }
+    .btn, .btn.quiet, footer .web { display: none; }
+    .game, .three > div, .also > div { padding: 8px 10px; break-inside: avoid; }
+    table, td, p, li, .note, .game p, .three p, .also > div, .game .tag { font-size: 11.5px; }
+    .game b, .three h3, .also h3 { font-size: 13px; }
+    .games, .three, .also { grid-template-columns: repeat(3, 1fr); }
+    td { padding: 3px 8px; } .tips li { margin: 2px 0; } p { margin: 6px 0; }
+    .games, .three { gap: 8px; } .also { gap: 6px; }
+    pre { font-size: 11px; padding: 6px 8px; }
+    .print-url { display: block !important; }
+    a { color: inherit; text-decoration: none; }
+  }
+  .print-url { display: none; font-family: var(--mono); font-size: 13px; margin-top: 6px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>Make a puzzle game</h1>
+<p class="lede">You'll take a small, finished puzzle game and make it yours: new levels, different rules, your own look. You don't need to write any code.</p>
+<p class="print-url">fortress-rhythm.github.io/PuzzleScriptNext/workshop/</p>
+
+<h2><span class="n">1</span> Pick a game</h2>
+<p>Play its levels first. Each one teaches you something. Not sure? Start with Crate Yard.</p>
+<div class="games">
+  <div class="game first">
+    <b>Crate Yard</b>
+    <div class="tag">push crates onto targets</div>
+    <p>The classic. Crates, heavy boulders and holes you fill in. Change who can push what, and whether you can pull.</p>
+    <a class="btn" href="../src/editor.html?url=../workshop/games/crate-yard.txt">Open Crate Yard</a>
+  </div>
+  <div class="game">
+    <b>Ice Rink</b>
+    <div class="tag">slide to the flag</div>
+    <p>On ice you can't stop until you bump into something. Change what slides, and what's slippery.</p>
+    <a class="btn" href="../src/editor.html?url=../workshop/games/ice-rink.txt">Open Ice Rink</a>
+  </div>
+  <div class="game">
+    <b>Crumble</b>
+    <div class="tag">grab the gems, then get out</div>
+    <p>Cracked floor falls away behind you, so you have to plan your route. Change what breaks, and whether you can jump.</p>
+    <a class="btn" href="../src/editor.html?url=../workshop/games/crumble.txt">Open Crumble</a>
+  </div>
+</div>
+
+<h2><span class="n">2</span> Find your way around</h2>
+<p>The game's text is on the left and the game itself is on the right.</p>
+<table>
+  <tr><td><b>RUN</b> (top bar)</td><td>Starts the game again with your changes. Press it after every change.</td></tr>
+  <tr><td>Arrow keys</td><td>Move. Click on the game first so it's listening.</td></tr>
+  <tr><td><kbd>Z</kbd> &nbsp; <kbd>R</kbd></td><td>Undo a move. Restart the level.</td></tr>
+  <tr><td><kbd>Ctrl</kbd> + click a level</td><td>Click any level in the text to play just that level. (<kbd>Cmd</kbd> on a Mac.)</td></tr>
+  <tr><td><b>SAVE</b></td><td>Keeps your game in this browser. Press it often. To get it back, choose it from the drop-down next to SAVE.</td></tr>
+  <tr><td>Red writing</td><td>Under the game. Something in the text doesn't make sense, and it says which line. <kbd>Ctrl</kbd>+<kbd>Z</kbd> in the text undoes your typing.</td></tr>
+</table>
+<p class="note"><b>Careful:</b> reloading the page, or clicking the game's link again, opens the original game, not yours. Press <b>SAVE</b> before you do.</p>
+
+<h2><span class="n">3</span> Three things you can change</h2>
+<div class="three">
+  <div>
+    <h3>Levels</h3>
+    <p>At the bottom of the text. A level is a picture made of letters. The LEGEND says what each letter is: <code>#</code> wall, <code>P</code> player, <code>*</code> crate…</p>
+<pre>#######
+#.....#
+#.P*.O#
+#.....#
+#######</pre>
+    <p>Change a letter, press RUN. Keep the rows the same length.</p>
+  </div>
+  <div>
+    <h3>Lists</h3>
+    <p>In the LEGEND. Each list says who can do what. Add a name with <code>or</code>:</p>
+<pre>Pushable = Crate
+Pushable = Crate or Boulder</pre>
+    <p>Now boulders can be pushed too.</p>
+  </div>
+  <div>
+    <h3>Switches</h3>
+    <p>Lines marked SWITCH. The line under each one starts with <code>//</code>, which means <b>off</b>.</p>
+<pre>// SWITCH: no undo.
+// noundo</pre>
+    <p>Delete the <code>//</code> in front of <code>noundo</code> to switch it on. Type it back to switch it off.</p>
+  </div>
+</div>
+
+<h2><span class="n">4</span> Make levels people enjoy</h2>
+<ol class="tips">
+  <li><b>One new idea per level.</b> Show it in an easy level first, then use it in a harder one.</li>
+  <li><b>Small is good.</b> If a wall or crate does nothing, take it out.</li>
+  <li><b>Make the wrong move tempting.</b> The fun is in "oh, <i>that's</i> why."</li>
+  <li><b>Solve it yourself</b> before anyone else plays it. The <b>SOLVE</b> button (say OK when it asks) checks whether it can be won at all.</li>
+  <li><b>When someone plays your level, don't help.</b> Watch where they get stuck. That's what to fix.</li>
+</ol>
+<p>Switched on a rule? Play your old levels again. Some break, some get too easy. Then make a level that only works <i>because</i> of your switch.</p>
+
+<h2><span class="n">5</span> You can also…</h2>
+<div class="also">
+  <div>
+    <h3>Paint levels with the mouse</h3>
+    <p>While the game is running, press <kbd>E</kbd> (or <b>LEVEL EDITOR</b>). Pick a thing at the top, then click to place it. Press <kbd>E</kbd> again when you're done: the level is printed under the game. Copy it into LEVELS.</p>
+  </div>
+  <div>
+    <h3>Draw your own pictures</h3>
+    <p>In OBJECTS, each thing is a 5×5 grid. The first line names its colours. In the grid, <code>0</code> is the first colour, <code>1</code> the second, and <code>.</code> is see-through.</p>
+  </div>
+  <div>
+    <h3>Change every colour at once</h3>
+    <p>Add a line under <code>author</code>, such as <code>color_palette bentenpond</code>. Or press <b>PALETTES</b> to try them all.</p>
+  </div>
+  <div>
+    <h3>Make sounds</h3>
+    <p>Click the little buttons under the game: each click makes a new sound and prints a number. Put it in SOUNDS, e.g. <code>Crate move 12345678</code>.</p>
+  </div>
+  <div>
+    <h3>Tell a story</h3>
+    <p>Change the <code>title</code> and put your name as <code>author</code>. A <code>message</code> line between levels shows text before the next one.</p>
+  </div>
+  <div>
+    <h3>Swap games</h3>
+    <p>Try a second game, or copy a level from one game into another. Check the letters mean the same thing in both LEGENDs.</p>
+  </div>
+</div>
+
+<h2><span class="n">6</span> Take your game home</h2>
+<ul>
+  <li><b>EXPORT</b> downloads your game as a single file anyone can play in a browser, no internet needed.</li>
+  <li>To keep changing it later, click in the text, press <kbd>Ctrl</kbd>+<kbd>A</kbd> then <kbd>Ctrl</kbd>+<kbd>C</kbd>, and paste it into an email or a note. To pick it up again, open the editor and paste it over what's there.</li>
+  <li>Want to write your own rules next? The editor's <b>DOCS</b> explain everything.</li>
+</ul>
+
+<footer>
+  <span class="web"><a href="../index.html">PuzzleScript Next</a> · <a href="https://github.com/fortress-rhythm/PuzzleScriptNext/blob/master/workshop/README.md">For the person running the workshop</a> · </span>
+  The three workshop games may be copied, changed and shared freely (MIT license).
+</footer>
+
+</main>
+</body>
+</html>

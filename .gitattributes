@@ -22,6 +22,7 @@
 /tools/**                         text=auto eol=lf
 /credits/**                       text=auto eol=lf
 /puzzlescript-map-editor/**       text=auto eol=lf
+/workshop/**                      text=auto eol=lf
 /index.html                       text eol=lf
 /README.md                        text eol=lf
 /LICENSE                          text eol=lf

@@ -1,0 +1,244 @@
+// ==============================================
+//  CRATE YARD: a game for you to change
+// ==============================================
+//
+//  Push every crate onto a yellow target.
+//
+//  No code to write. You change three things:
+//
+//  LEVELS: at the bottom. Each level is a
+//  picture made of letters. The LEGEND says
+//  which letter is which thing.
+//
+//  LISTS: in the LEGEND. Each list says who
+//  can do what. Add names with "or", like
+//      Pushable = Crate or Boulder
+//
+//  SWITCHES: marked SWITCH. The line under
+//  each one starts with // which means OFF.
+//  Delete the // to switch it ON. Type it
+//  back in to switch it OFF.
+//
+//  Press RUN to play your changes.
+//  Ctrl+click a level to play just that one.
+//  Press SAVE often.
+// ==============================================
+
+title Crate Yard
+author The Workshop
+
+// SWITCH: no undo. A mistake means starting over.
+// noundo
+
+========
+OBJECTS
+========
+
+Background
+lightgreen green
+00000
+00000
+00010
+00000
+01000
+
+Wall
+darkbrown brown
+00010
+11111
+01000
+11111
+00010
+
+Player
+black pink blue darkblue
+.000.
+.111.
+22222
+.333.
+.3.3.
+
+Crate
+brown orange
+00000
+01110
+01010
+01110
+00000
+
+Boulder
+darkgray gray
+.000.
+01110
+01110
+01110
+.000.
+
+Target
+yellow
+.....
+.000.
+.0.0.
+.000.
+.....
+
+Hole
+darkbrown black
+.000.
+01110
+01110
+01110
+.000.
+
+Flag
+red darkbrown
+.000.
+.000.
+.1...
+.1...
+.1...
+
+// Never placed in a level. It lets a list be
+// empty:  Pullable = Nothing
+Nothing
+transparent
+
+=======
+LEGEND
+=======
+
+. = Background
+# = Wall
+P = Player
+* = Crate
+B = Boulder
+O = Target
+@ = Crate and Target
+H = Hole
+F = Flag
+
+// ---- LISTS: who can do what ----
+
+// LIST: who can push.
+// Try: Player or Crate  (crates push crates)
+Pushers = Player
+
+// LIST: what gets pushed.
+// Try: Crate or Boulder
+Pushable = Crate
+
+// LIST: what you drag when you step away.
+// Try: Crate
+Pullable = Nothing
+
+// Anything that rolls into a hole fills it.
+Filler = Crate or Boulder
+
+=======
+SOUNDS
+=======
+
+Crate move 36772507
+Endlevel 83744503
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Target, Hole, Flag
+Player, Wall, Crate, Boulder
+Nothing
+
+======
+RULES
+======
+
+// Lines marked SWITCH are yours to change.
+// Leave the other rules alone: they make the
+// game work.
+
+// the player can't walk into a hole
+[ > Player | Hole ] -> [ Player | Hole ]
+
+// SWITCH: crates smash if pushed into a wall.
+// [ > Pushers | Crate | Wall ] -> [ > Pushers | | Wall ]
+
+// push
+[ > Pushers | Pushable ] -> [ > Pushers | > Pushable ]
+
+// pull
+[ < Player | Pullable ] -> [ < Player | < Pullable ]
+
+// SWITCH: a crate on a target is stuck there.
+// [ moving Crate Target ] -> [ stationary Crate Target ]
+
+// crates and boulders fill holes
+late [ Filler Hole ] -> [ ]
+
+==============
+WINCONDITIONS
+==============
+
+All Target on Crate
+
+// SWITCH: you must also fill every hole.
+// No Hole
+
+// SWITCH: you must also stand on a flag.
+// All Player on Flag
+
+=======
+LEVELS
+=======
+
+message Push the crate onto the target.
+
+#######
+#.....#
+#.P*.O#
+#.....#
+#######
+
+message Don't push a crate into a corner!
+
+########
+#..#...#
+#.*..*.#
+#.P#.O.#
+##O#...#
+########
+
+message Boulders are too heavy to push.
+
+#########
+#.......#
+#.P*.B..#
+#......O#
+#########
+
+message Fill a hole with a crate to cross it.
+
+#########
+#...#..O#
+#.*.H.*.#
+#.P.#...#
+#########
+
+message Two crates, two targets.
+
+#########
+##..O..##
+#..*B*..#
+#...P...#
+##..O..##
+#########
+
+message The last one. Which hole do you need?
+
+##########
+#P.#.....#
+#.*H...O.#
+#.*#.B*..#
+#..H.O...#
+##########
