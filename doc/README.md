@@ -49,6 +49,7 @@ was archived, and how to bring it back. Only relevant if you want it back.
 | practise writing rules, with a checker | [`../drills/README.md`](../drills/README.md), then `node drills/check.js 01` |
 | run a beginners' session, or try changing a game without writing code | [`../workshop/README.md`](../workshop/README.md) |
 | plan the six-session course, and see how the workshop leads into it | [`../course/README.md`](../course/README.md) |
+| hand out a one-sheet summary of how rules work | [`../course/cheat-sheet.html`](../course/cheat-sheet.html) (prints on two pages) |
 | edit a game's levels or sprites with the mouse | open `puzzlescript-map-editor/web/index.html`, or **MAP EDITOR** in the editor's toolbar |
 | see a game under every palette without editing it | the **Palette** dropdown in the map editor, or **PALETTES → in editor** in the engine editor |
 | make sure the map editor can open a game, in CI | `node puzzlescript-map-editor/src/cli.js check mygame.txt` |

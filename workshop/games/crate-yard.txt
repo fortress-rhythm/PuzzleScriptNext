@@ -21,7 +21,8 @@
 //
 //  Press RUN to play your changes.
 //  Ctrl+click a level to play just that one.
-//  Press SAVE often.
+//  Press SAVE often. When you like your game,
+//  copy all the text somewhere safe.
 // ==============================================
 
 title Crate Yard

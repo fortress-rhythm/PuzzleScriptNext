@@ -10,7 +10,7 @@ Two ways in to making puzzle games, meant to work as a pair:
   change a finished game (levels, word lists, rule switches) and write no
   code. It is the course's taster.
 
-This page compares them, and lists what still needs deciding so a workshop
+This page compares them, and records what was decided so a workshop
 graduate can walk into the course without relearning anything.
 
 ## Side by side
@@ -18,10 +18,10 @@ graduate can walk into the course without relearning anything.
 | | Course | Workshop |
 |---|---|---|
 | Length | 6 × 90 minutes, weekly (or condensed to 5) | One session: 60 or 90 minutes, with a 45-minute cut |
-| Audience | Adults, no coding experience | About 10 to adult; children with a grown-up; families in pairs |
+| Audience | Adults, no coding experience | Anyone; families can share a laptop |
 | Group | Up to 12 | 4 to 20 per facilitator, plus a helper per extra 8 or so |
 | Room | Computer lab preferred, or students' laptops | Students' laptops |
-| Editor | puzzlescript.net | This fork's editor, from the [workshop page](../workshop/index.html) |
+| Editor | This fork's editor (the outline still says puzzlescript.net) | This fork's editor, from the [workshop page](../workshop/index.html) |
 | Cost | Free to students; instructor paid | Free |
 | Students start from | An example game, then their own | A finished game built to be changed |
 | Rules | Read and write one-line rules (session 3) | Chosen, not written: switches and word lists |
@@ -54,53 +54,48 @@ level-design checklist (one idea per level, teach before testing) and
 playtesting sheet are the workshop page's "Make levels people enjoy" list and
 its seat-swap instructions, so one set of wording can serve both.
 
-## Not lined up yet
+## Decided
 
-These are decisions, not fixes; each has a recommendation.
+**Editor: this fork's, for both.** The workshop games switch rules on and off
+with `//` comments, which only PuzzleScript Next understands, and the
+workshop page uses SOLVE and PALETTES, which puzzlescript.net doesn't have.
+Rather than rewrite the games for the original editor, both the workshop and
+the course run on this fork, and every handout marks where puzzlescript.net
+differs, so anyone who uses it at home isn't caught out:
 
-**1. The two use different editors.** The course uses puzzlescript.net; the
-workshop uses this fork's editor. The workshop games don't run on
-puzzlescript.net as they stand: they switch rules on and off with `//`
-comments, which only PuzzleScript Next understands (puzzlescript.net only
-knows `( )` comments). Their palette tip uses this fork's palette names, and
-the SOLVE button and PALETTES panel the workshop page mentions aren't on
-puzzlescript.net either. A workshop graduate who opens puzzlescript.net at
-the course would find the comment style different and some buttons missing.
+- the participant page ends with a "Using puzzlescript.net instead?" box, and
+  tags SOLVE and PALETTES "this editor only";
+- the facilitator guide has an [On puzzlescript.net](../workshop/README.md#on-puzzlescriptnet)
+  section, including how to convert a game's comments;
+- the palette tip uses `famicom`, which both editors have;
+- the [cheat sheet](cheat-sheet.html) teaches `( )` comments first, since
+  they work everywhere, then `//`.
 
-- *Recommended:* run the course on this fork's editor too. Everything in the
-  outline works there. The outline's Push or Pull demo, for one, compiles and
-  is won both ways on this fork's engine (push in 3 moves, pull in 7;
-  `node workshop/check.js` will check any game this way). The course also
-  gains the [rule-writing drills](../drills/README.md), SOLVE for checking
-  levels, and COPY FOR AI for help between sessions.
-- *Or* keep puzzlescript.net for the course and rewrite the workshop games
-  with `( )` comments. Switching on then means deleting a bracket at each end
-  of the line, which is fiddlier for beginners, and the palette tip would
-  need puzzlescript.net's own palette names.
+Apart from their `//` comments, the workshop games use only features
+puzzlescript.net has. That was checked by reading its source; they haven't
+been run on its engine. The outline still names puzzlescript.net and needs
+that line changing. Everything else in it works on this fork: its Push or Pull
+demo, for one, compiles and is won both ways here (push in 3 moves, pull in
+7). The course also gains the [rule-writing drills](../drills/README.md),
+SOLVE for checking levels, and COPY FOR AI for help between sessions.
 
-**2. Saving advice.** The course tells students to copy their game text to a
-file or export it, because browser storage can be lost. The workshop page
-leads with SAVE (which keeps the game in the browser) and only gets to copying
-and EXPORT at the end. For one session on your own laptop that's fine, but
-the course's habit is the better one to start early. *Recommended:* keep both,
-but say on the workshop page that SAVE is a safety net and copying or EXPORT
-is how you keep it.
+**Saving.** Both say the same thing now: SAVE (browser storage) is a safety
+net; copying the game's text somewhere, or EXPORT, is how you keep it. The
+workshop page says it in "Find your way around" and again in step 6, and the
+games' own instructions say it too.
 
-**3. Ages.** The workshop invites children from about 10 with a grown-up and
-families; the course is for adults. *Decide* whether teenagers who enjoyed
-the workshop can join the course, and say so on the workshop flyer either way.
+**Ages.** Not specified, for either.
 
-**4. Session shape.** Every course session runs play, demo, build, "common
-mistakes from the room", build, show. The workshop is a string of shorter
-segments with no fix-it break. *Recommended:* borrow the course's fix-it break
-for the 90-minute workshop: three minutes halfway through "Make three levels",
-fixing on the projector a mistake you've seen twice.
+**Fix-it break.** The 90-minute workshop borrows the course's "common
+mistakes from the room": three minutes halfway through "Make three levels",
+fixing on the projector a mistake seen on two laptops.
 
-**5. Handouts.** The course plans a rule cheat sheet, a level-design checklist
-and a playtesting sheet. The last two exist in effect on the workshop page
-(see above). The rule cheat sheet doesn't exist yet; the table in
-[`drills/README.md`](../drills/README.md), one idea per drill, is a starting
-point.
+**Handouts.** The level-design checklist and playtesting sheet are the
+workshop page's, as above. The rule cheat sheet is
+[`cheat-sheet.html`](cheat-sheet.html): how to read a rule, fourteen recipes,
+the order rules run in, win conditions, prelude settings, comments, and what
+the common red-writing errors mean. It prints on two pages, and every recipe
+and error message on it was checked on this fork's engine.
 
 ## What this repository already has for the course
 
@@ -108,6 +103,7 @@ point.
 |---|---|
 | A working example to poke at (session 1) | The three [workshop games](../workshop/games/): small, commented, and built to be changed. |
 | Reading and writing rules (session 3) | [`drills/`](../drills/README.md): twelve rule-writing exercises with an engine-backed checker, from pushing a crate to a small game from a blank RULES section. The starters can be pasted into any editor; the checker needs Node. |
+| A rule cheat sheet (session 3 on) | [`cheat-sheet.html`](cheat-sheet.html). |
 | Optional extras: `late`, `again` | Drill 05 (holes, `late`) and drill 10 (falling boulders, `again`, `stationary`). Ice Rink's sliding rules are a worked `again` example. |
 | Level design (session 4) | The workshop's "What the switches do" tables: each switch, and which levels it breaks. A ready-made exercise in why rules and levels belong together. |
 | Checking a student's levels can be won (sessions 4 to 5) | SOLVE in the editor, or `node workshop/check.js their-game.txt`, which searches every level and reports the shortest solution. |

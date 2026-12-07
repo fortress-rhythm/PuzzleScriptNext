@@ -54,6 +54,10 @@
   .also h3 { margin: 0 0 4px; font-size: 16px; }
   .also p { margin: 4px 0; }
   .note { background: var(--accent-soft); border-radius: 10px; padding: 10px 14px; max-width: 720px; }
+  .elsewhere { border: 1px dashed var(--dim); border-radius: 10px; padding: 10px 14px; max-width: 720px; font-size: 15px; }
+  .elsewhere h3 { margin: 0 0 4px; font-size: 16px; }
+  .elsewhere ul { margin: 4px 0; padding-left: 20px; }
+  .only { color: var(--dim); font-size: 0.85em; }
   footer { margin-top: 48px; color: var(--dim); font-size: 14px; }
   footer a { color: var(--dim); }
 
@@ -64,8 +68,9 @@
     h2 { font-size: 16px; margin: 16px 0 6px; break-after: avoid; }
     h2 .n { width: 22px; height: 22px; font-size: 12px; }
     .btn, .btn.quiet, footer .web { display: none; }
-    .game, .three > div, .also > div { padding: 8px 10px; break-inside: avoid; }
-    table, td, p, li, .note, .game p, .three p, .also > div, .game .tag { font-size: 11.5px; }
+    .game, .three > div, .also > div, .elsewhere { padding: 8px 10px; break-inside: avoid; }
+    .elsewhere h3 { font-size: 13px; }
+    table, td, p, li, .note, .elsewhere, .game p, .three p, .also > div, .game .tag { font-size: 11.5px; }
     .game b, .three h3, .also h3 { font-size: 13px; }
     .games, .three, .also { grid-template-columns: repeat(3, 1fr); }
     td { padding: 3px 8px; } .tips li { margin: 2px 0; } p { margin: 6px 0; }
@@ -114,10 +119,10 @@
   <tr><td>Arrow keys</td><td>Move. Click on the game first so it's listening.</td></tr>
   <tr><td><kbd>Z</kbd> &nbsp; <kbd>R</kbd></td><td>Undo a move. Restart the level.</td></tr>
   <tr><td><kbd>Ctrl</kbd> + click a level</td><td>Click any level in the text to play just that level. (<kbd>Cmd</kbd> on a Mac.)</td></tr>
-  <tr><td><b>SAVE</b></td><td>Keeps your game in this browser. Press it often. To get it back, choose it from the drop-down next to SAVE.</td></tr>
+  <tr><td><b>SAVE</b></td><td>A safety net: keeps a copy in this browser. Press it often. To get it back, choose it from the drop-down next to SAVE. It isn't how you keep your game: see <a href="#home">step 6</a>.</td></tr>
   <tr><td>Red writing</td><td>Under the game. Something in the text doesn't make sense, and it says which line. <kbd>Ctrl</kbd>+<kbd>Z</kbd> in the text undoes your typing.</td></tr>
 </table>
-<p class="note"><b>Careful:</b> reloading the page, or clicking the game's link again, opens the original game, not yours. Press <b>SAVE</b> before you do.</p>
+<p class="note"><b>Careful:</b> reloading the page, or clicking the game's link again, opens the original game, not yours. Press <b>SAVE</b> before you do. Browsers can forget what SAVE kept (a library computer may wipe it tonight), so when you like your game, copy it somewhere safe as in <a href="#home">step 6</a>.</p>
 
 <h2><span class="n">3</span> Three things you can change</h2>
 <div class="three">
@@ -144,6 +149,7 @@ Pushable = Crate or Boulder</pre>
 <pre>// SWITCH: no undo.
 // noundo</pre>
     <p>Delete the <code>//</code> in front of <code>noundo</code> to switch it on. Type it back to switch it off.</p>
+    <p class="only">puzzlescript.net writes comments differently: see the box at the end.</p>
   </div>
 </div>
 
@@ -152,7 +158,7 @@ Pushable = Crate or Boulder</pre>
   <li><b>One new idea per level.</b> Show it in an easy level first, then use it in a harder one.</li>
   <li><b>Small is good.</b> If a wall or crate does nothing, take it out.</li>
   <li><b>Make the wrong move tempting.</b> The fun is in "oh, <i>that's</i> why."</li>
-  <li><b>Solve it yourself</b> before anyone else plays it. The <b>SOLVE</b> button (say OK when it asks) checks whether it can be won at all.</li>
+  <li><b>Solve it yourself</b> before anyone else plays it. The <b>SOLVE</b> button (say OK when it asks) checks whether it can be won at all. <span class="only">(this editor only)</span></li>
   <li><b>When someone plays your level, don't help.</b> Watch where they get stuck. That's what to fix.</li>
 </ol>
 <p>Switched on a rule? Play your old levels again. Some break, some get too easy. Then make a level that only works <i>because</i> of your switch.</p>
@@ -169,7 +175,7 @@ Pushable = Crate or Boulder</pre>
   </div>
   <div>
     <h3>Change every colour at once</h3>
-    <p>Add a line under <code>author</code>, such as <code>color_palette bentenpond</code>. Or press <b>PALETTES</b> to try them all.</p>
+    <p>Add a line under <code>author</code>, such as <code>color_palette famicom</code>. Or press <b>PALETTES</b> to try them all. <span class="only">(PALETTES: this editor only)</span></p>
   </div>
   <div>
     <h3>Make sounds</h3>
@@ -185,12 +191,24 @@ Pushable = Crate or Boulder</pre>
   </div>
 </div>
 
-<h2><span class="n">6</span> Take your game home</h2>
+<h2 id="home"><span class="n">6</span> Keep your game and take it home</h2>
+<p>Your game is its text. Keeping the text is keeping the game:</p>
 <ul>
+  <li><b>Copy the text.</b> Click in it, press <kbd>Ctrl</kbd>+<kbd>A</kbd> then <kbd>Ctrl</kbd>+<kbd>C</kbd>, and paste it into an email to yourself or a note. Do it whenever you've made something you like. To pick it up again, open the editor and paste it over what's there.</li>
   <li><b>EXPORT</b> downloads your game as a single file anyone can play in a browser, no internet needed.</li>
-  <li>To keep changing it later, click in the text, press <kbd>Ctrl</kbd>+<kbd>A</kbd> then <kbd>Ctrl</kbd>+<kbd>C</kbd>, and paste it into an email or a note. To pick it up again, open the editor and paste it over what's there.</li>
   <li>Want to write your own rules next? The editor's <b>DOCS</b> explain everything.</li>
 </ul>
+
+<div class="elsewhere">
+  <h3>Using puzzlescript.net instead?</h3>
+  <p>These games are made for this editor, PuzzleScript Next. The original editor at puzzlescript.net works the same way for almost everything on this page. The differences:</p>
+  <ul>
+    <li><b>Comments are in brackets.</b> Here a line starting <code>//</code> is a note the game ignores. On puzzlescript.net only <code>(brackets like this)</code> work, so a game with <code>//</code> lines shows red writing there. To switch a line off there, put it in brackets; delete both brackets to switch it on.</li>
+    <li><b>No SOLVE and no PALETTES buttons.</b> <code>color_palette famicom</code> works in both.</li>
+    <li><b>No buttons to open a game.</b> Paste the game's text into the editor and press RUN.</li>
+  </ul>
+  <p>An EXPORTed game plays anywhere, whichever editor made it.</p>
+</div>
 
 <footer>
   <span class="web"><a href="../index.html">PuzzleScript Next</a> · <a href="https://github.com/fortress-rhythm/PuzzleScriptNext/blob/master/workshop/README.md">For the person running the workshop</a> · </span>

@@ -14,9 +14,10 @@ People who want to write rules of their own go on to the
 |---|---|
 | **Participant page** | [`workshop/index.html`](index.html), published at `https://fortress-rhythm.github.io/PuzzleScriptNext/workshop/` once it is on `master`. Doubles as the printed handout. |
 | **Games** | Three, in [`games/`](games/): Crate Yard (pushing), Ice Rink (sliding), Crumble (route planning). Original to this fork, MIT licensed like the rest of it. |
-| **Who** | About 10 to adult on their own; younger children with a grown-up at the same laptop. 4 to 20 people per facilitator, plus a helper for every extra 8 or so. |
+| **Who** | Anyone who can read the page and use a keyboard; families can share a laptop. 4 to 20 people per facilitator, plus a helper for every extra 8 or so. |
 | **Bring** | A laptop with a keyboard and an up-to-date browser: Windows, Mac, Chromebook or Linux. Tablets and phones don't work: the game needs arrow keys and the editor needs typing. |
 | **Install** | Nothing. No accounts. |
+| **Editor** | This fork's (PuzzleScript Next), opened from the participant page. The games use its `//` comments, so they don't run on puzzlescript.net as they are: see [On puzzlescript.net](#on-puzzlescriptnet). |
 | **They leave with** | A game they changed, exported as one HTML file they can play anywhere. |
 
 ## What it teaches
@@ -94,7 +95,7 @@ playtest. Anyone who finishes early can open a second game.
 | 0:20 | **Flip a switch** (12 min) | Pick one switch or list. Replay levels 1 to 6. Which broke? Which got too easy? | Demo: `Pullable = Crate`, then replay level 2. The corner isn't a trap any more. **Idea 2:** rules decide what can happen, levels choose what does. Take two or three "what broke?" reports from the room. |
 | 0:32 | **Make three levels** (15 min) | Keep the switch on. Make three levels that need it: teach, twist, test. Put a `message` line before each. | **Idea 3:** teach, twist, test. Then walk the room. Ask "what's this level asking?", not "is it done?". |
 | 0:47 | **Playtest swap** (10 min) | Everyone moves one seat to the left and plays the levels on that laptop. The designer watches and says nothing. Sticky notes: one "liked", one "stuck". Then 2 minutes back at your own laptop to fix one thing. | **Idea 4:** playtest with your mouth shut. Keep time; call the move back. |
-| 0:57 | **Take it home** (3 min) | Press EXPORT. Copy the text into an email to yourself. | Show EXPORT. Mention the full course, and where to find this page again. |
+| 0:57 | **Take it home** (3 min) | Copy the text into an email to yourself. Press EXPORT. | Say it plainly: SAVE was a safety net; the copied text *is* the game. Show EXPORT. Mention the full course, and where to find this page again. |
 
 ## The 90-minute session
 
@@ -107,10 +108,10 @@ The same arc with room to breathe, a choice of game, and a block for the
 | 0:05 | **Play like a designer** (10 min) | Pick any of the three games. Play its levels; peek at one other game. **Idea 1.** |
 | 0:15 | **Change one thing** (10 min) | As above, plus the SOLVE button. |
 | 0:25 | **Flip a switch** (15 min) | Try two or three switches, one at a time. Share-out: "which switch broke the most levels, and why?" **Idea 2.** |
-| 0:40 | **Make three levels** (20 min) | Teach, twist, test. **Idea 3.** |
+| 0:40 | **Make three levels** (20 min) | Teach, twist, test. **Idea 3.** At about 0:50, a **3-minute fix-it break**: everyone looks up, and you fix on the projector a mistake you've seen on two laptops (the usual ones are in [Common snags](#common-snags)). Ask before you show whose it was. |
 | 1:00 | **Make it yours** (15 min) | Each person picks a "You can also" card from the page: draw sprites, try a palette, make sounds, title and story messages, paint levels with the mouse, try a second game. Demo one card in 1 minute (colour palette is the most striking), then let them choose. |
 | 1:15 | **Playtest swap** (10 min) | Two rounds: move one seat, then two. **Idea 4.** |
-| 1:25 | **Show and take home** (5 min) | Two or three volunteers project a level for the room to solve. EXPORT. |
+| 1:25 | **Show and take home** (5 min) | Two or three volunteers project a level for the room to solve. Copy the text into an email; EXPORT. |
 
 ### If you have 45 minutes
 
@@ -131,9 +132,14 @@ A few notes for when you get asked:
 - **Draw sprites.** Each object is a 5×5 grid of digits under a line of
   colours. Named colours (`red`, `lightblue`) are easiest. The games use only
   named colours on purpose, so the next card works.
-- **Change every colour at once.** `color_palette bentenpond` (or any name in
-  [`doc/palette-set.md`](../doc/palette-set.md)) under `author`, or PALETTES
-  to preview them all on the running game.
+- **Change every colour at once.** `color_palette famicom` under `author`,
+  or PALETTES to preview them all on the running game. The page suggests
+  famicom because it is one of the fourteen palettes puzzlescript.net has
+  too (the others there: `mastersystem`, `gameboycolour`, `amiga`,
+  `arnecolors`, the default, `atari`, `pastel`, `ega`, `amstrad`,
+  `proteus_mellow`, `proteus_rich`, `proteus_night`, `c64`, `whitingjp`).
+  This fork's own palettes, listed in
+  [`doc/palette-set.md`](../doc/palette-set.md), only work here.
 - **Sounds.** The buttons under the game each make a new random sound and
   print its number; `Crate move 12345678` in SOUNDS uses it.
 - **Story.** `title`, `author`, and `message` lines between levels.
@@ -192,17 +198,38 @@ a level harder, and the other way round.
 | Red writing: `Key "X" not found` | A letter in a level isn't in the LEGEND. Add it to the LEGEND or use a letter that's there. Letters are not case sensitive, so `p` is the player too. |
 | Red writing: `Unrecognised stuff in the prelude: "/"` | Only one of the two slashes of a switch was deleted. |
 | Arrow keys scroll the page or type in the text | Click on the game first. |
-| "My game's gone" | They reloaded the page or clicked the game's link again, which opens the original. If they pressed SAVE, it's in the drop-down next to SAVE. |
+| "My game's gone" | They reloaded the page or clicked the game's link again, which opens the original. If they pressed SAVE, it's in the drop-down next to SAVE. Then get them to copy the text into an email, so it can't happen twice. |
+| Red writing on every `//` line, on puzzlescript.net | The game was pasted into puzzlescript.net, which only knows `( )` comments. See [On puzzlescript.net](#on-puzzlescriptnet). |
 | A level's right-hand edge looks odd | Its rows aren't all the same length. The editor doesn't complain; it just fills in. |
 | Two players move at once | There are two `P`s in the level. That's allowed, and it's a fun idea to keep. |
 | On a Mac, <kbd>Ctrl</kbd>+click does nothing | It's <kbd>Cmd</kbd>+click there. |
 | SOLVE asks "Use the solver?" | Say OK. It solves the level on screen and prints the moves in the console. On a big, open level it can take a long time; the STOP SOLVER link appears next to it. |
 
+## On puzzlescript.net
+
+The session is built for this fork's editor. If a venue or a participant
+ends up on puzzlescript.net (the original editor) instead, nearly everything
+on the participant page works the same: RUN, the arrow keys, undo and
+restart, <kbd>Ctrl</kbd>+click on a level, SAVE and its drop-down, the level
+editor (<kbd>E</kbd>, printed when it closes), the sound buttons, EXPORT and
+DOCS. The page marks the rest, and has a box at the end saying the same
+thing to participants. What differs:
+
+| On this fork | On puzzlescript.net |
+|---|---|
+| `// note` is a comment, and the games use it for every switch and note. | Only `( note )` is a comment. A game with `//` lines shows red writing straight away, so the workshop games need converting first: every `// text` line becomes `( text )`. A switch is then off while its line is in brackets and on once *both* brackets are deleted, which is fiddlier: deleting one bracket comments out the rest of the file. |
+| The participant page's buttons open a game. | Open the game's file from `workshop/games/`, copy all of it, and paste it into the editor. |
+| SOLVE checks whether a level can be won. | No SOLVE. Use `node workshop/check.js their-game.txt` afterwards, or play it. |
+| PALETTES previews every palette; this fork has extra palettes. | No PALETTES. `color_palette` with one of the fourteen built-in names (the page suggests `famicom`). |
+
+An exported game carries its own engine, so it plays in any browser whichever
+editor made it.
+
 ## Variations
 
-- **Families and ward activities.** Pairs at one laptop work better than
-  children alone: one drives, the other navigates, and they swap every
-  level. A parent and child can be each other's playtester.
+- **Families and ward activities.** Pairs at one laptop work well: one
+  drives, the other navigates, and they swap every level. A parent and child
+  can be each other's playtester.
 - **Drop-in, people arriving late.** Put the page on the big screen and let
   latecomers start at "Play like a designer" with a helper; they'll catch up
   at "Make three levels".
@@ -253,4 +280,6 @@ When editing a game, keep the `// SWITCH:` and `// LIST: ... Try: X` markers:
 `check.js` reads them to know what to test. A switch's line must stay a single
 line, switched off with `//`. Keep the games to named colours so
 `color_palette` works on them, and keep `Nothing` (an object that is never
-placed) so a list can start empty.
+placed) so a list can start empty. Apart from the `//` comments the games use
+only features puzzlescript.net has too; keep it that way, so converting the
+comments is all it takes to run them there.
