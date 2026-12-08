@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PuzzleScript rules cheat sheet</title>
+<meta name="description" content="One page of PuzzleScript rules for the course: how to read a rule, recipes that work, when rules run, win conditions, and what the red writing means.">
+<link rel="shortcut icon" type="image/x-icon" href="../src/Documentation/ico/favicon.ico">
+<style>
+  :root {
+    --ink: #1d1f27; --dim: #5b6070; --line: #d9dce4; --paper: #fbfaf7; --card: #ffffff;
+    --accent: #2f6fd6; --accent-soft: #e8f0fd;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 28px 20px 56px; }
+  h1 { font-size: 30px; margin: 0 0 4px; letter-spacing: -0.3px; }
+  .lede { color: var(--dim); margin: 0 0 4px; }
+  h2 { font-size: 19px; margin: 28px 0 8px; }
+  p { margin: 6px 0; max-width: 760px; }
+  code, kbd, pre { font-family: var(--mono); }
+  code { font-size: 0.9em; background: #eef0f5; padding: 1px 4px; border-radius: 4px; }
+  pre { font-size: 14px; background: #eef0f5; padding: 8px 10px; border-radius: 8px; margin: 6px 0;
+    overflow-x: auto; line-height: 1.35; }
+  .wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 15px; }
+  td, th { padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; text-align: left; }
+  th { font-size: 13px; color: var(--dim); font-weight: 600; }
+  td code { white-space: pre; background: none; padding: 0; }
+  td:first-child { width: 30%; }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0 24px; }
+  .anatomy { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+  .anatomy pre { font-size: 17px; background: none; padding: 0; margin: 4px 0 8px; }
+  .anatomy ul { margin: 0; padding-left: 20px; }
+  ol, ul { margin: 6px 0; padding-left: 22px; }
+  li { margin: 2px 0; }
+  .net { color: var(--dim); font-size: 0.9em; }
+  .net b { color: var(--ink); }
+  footer { margin-top: 36px; color: var(--dim); font-size: 13px; }
+  footer a { color: var(--dim); }
+
+  @media print {
+    @page { margin: 12mm; }
+    body { background: #fff; font-size: 11px; line-height: 1.38; }
+    main { padding: 0; max-width: none; }
+    h1 { font-size: 20px; } .lede { font-size: 11px; }
+    h2 { font-size: 13.5px; margin: 12px 0 4px; break-after: avoid; }
+    table { font-size: 10.5px; } td, th { padding: 2px 6px; } th { font-size: 10px; }
+    pre { font-size: 10.5px; padding: 4px 6px; }
+    .anatomy pre { font-size: 13px; }
+    .anatomy, tr, pre { break-inside: avoid; }
+    footer .web { display: none; }
+    a { color: inherit; text-decoration: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+
+<h1>PuzzleScript rules: a cheat sheet</h1>
+<p class="lede">Every example below has been run on the engine and does what it says. It's written for the PuzzleScript Next editor; <span class="net"><b>puzzlescript.net:</b></span> notes mark where the original editor differs.</p>
+
+<h2>Reading a rule</h2>
+<div class="anatomy">
+<pre>[ &gt; Player | Crate ] -&gt; [ &gt; Player | &gt; Crate ]</pre>
+<ul>
+  <li><b>Left of <code>-&gt;</code></b>: when the board looks like this… <b>Right</b>: …make it look like this.</li>
+  <li><b><code>[ ]</code></b> is a row of cells next to each other in a line; <b><code>|</code></b> is the next cell along. Both sides need the same number of cells.</li>
+  <li>A rule works in all four directions unless it starts with a direction word: <code>right [ … ]</code>.</li>
+  <li>Only what you name changes. <code>[ Crate ] -&gt; [ ]</code> removes the crate; anything else in that cell stays.</li>
+</ul>
+</div>
+
+<div class="cols">
+<div>
+<h2>Words that go in a cell</h2>
+<div class="wrap"><table>
+  <tr><td><code>Player Coin</code></td><td>Both in the same cell.</td></tr>
+  <tr><td><code>no Wall</code></td><td>A cell without a wall.</td></tr>
+  <tr><td><code>&gt;</code></td><td>Moving toward the next cell, the way the rule reads.</td></tr>
+  <tr><td><code>&lt;</code> &nbsp; <code>^</code> &nbsp; <code>v</code></td><td>Moving away; moving at right angles.</td></tr>
+  <tr><td><code>up</code> <code>down</code> <code>left</code> <code>right</code></td><td>Moving that way on the screen.</td></tr>
+  <tr><td><code>moving</code> &nbsp; <code>stationary</code></td><td>Moving any way; not moving.</td></tr>
+  <tr><td><code>action</code></td><td>The player pressed <kbd>X</kbd>.</td></tr>
+  <tr><td>a list name</td><td><code>Obstacle = Wall or Crate</code> in the LEGEND, then <code>Obstacle</code> means any of them. On the right, only use a list that's in the same cell on the left.</td></tr>
+</table></div>
+</div>
+
+<div>
+<h2>When rules run, in one turn</h2>
+<ol>
+  <li>You press a key: the player gets that movement.</li>
+  <li>Rules run <b>top to bottom</b>. Each one runs as many times as it can, then the next.</li>
+  <li>Everything that's moving moves, if there's room.</li>
+  <li><code>late</code> rules run: use them to check where things ended up. They can't use <code>&gt;</code> or other movements.</li>
+  <li>The win conditions are checked.</li>
+</ol>
+<p><code>+</code> at the start of a line joins a rule to the one above: the group repeats until nothing changes. <code>again</code> after a rule runs another turn by itself, for falling and sliding.</p>
+</div>
+</div>
+
+<h2>Recipes</h2>
+<div class="wrap"><table>
+  <tr><th>You want</th><th>Write</th></tr>
+  <tr><td>The player pushes crates</td><td><code>[ &gt; Player | Crate ] -&gt; [ &gt; Player | &gt; Crate ]</code></td></tr>
+  <tr><td>…a whole row of them</td><td><code>[ &gt; Player | Crate ] -&gt; [ &gt; Player | &gt; Crate ]
++ [ &gt; Crate | Crate ] -&gt; [ &gt; Crate | &gt; Crate ]</code></td></tr>
+  <tr><td>The player pulls crates</td><td><code>[ &lt; Player | Crate ] -&gt; [ &lt; Player | &lt; Crate ]</code></td></tr>
+  <tr><td>Push anything on a list</td><td><code>[ &gt; Player | Pushable ] -&gt; [ &gt; Player | &gt; Pushable ]</code></td></tr>
+  <tr><td>Can't walk into water (on a lower layer)</td><td><code>[ &gt; Player | Water ] -&gt; [ Player | Water ]</code></td></tr>
+  <tr><td>Pick up coins</td><td><code>late [ Player Coin ] -&gt; [ Player ]</code></td></tr>
+  <tr><td>A crate fills a hole</td><td><code>late [ Crate Hole ] -&gt; [ ]</code></td></tr>
+  <tr><td>A key opens every door</td><td><code>late [ Player Key ] [ Door ] -&gt; [ Player Key ] [ ]
+late [ Player Key ] -&gt; [ Player ]</code></td></tr>
+  <tr><td>Turn one thing into another</td><td><code>late [ Player Seed ] -&gt; [ Player Flower ]</code></td></tr>
+  <tr><td>Spikes start the level again</td><td><code>late [ Player Spikes ] -&gt; restart</code></td></tr>
+  <tr><td>Reaching the exit wins</td><td><code>late [ Player Exit ] -&gt; win</code></td></tr>
+  <tr><td>A sign says something</td><td><code>[ &gt; Player | Sign ] -&gt; message Mind the gap!</code></td></tr>
+  <tr><td>Press <kbd>X</kbd> to break a crate next to you</td><td><code>[ action Player | Crate ] -&gt; [ action Player | ]</code></td></tr>
+  <tr><td>Boulders fall</td><td><code>down [ stationary Boulder | no Obstacle ] -&gt; [ &gt; Boulder | ] again</code></td></tr>
+</table></div>
+<p>Two sets of brackets on one side of a rule (<code>[ Player Key ] [ Door ]</code>) can match anywhere on the board, not just next to each other.</p>
+
+<div class="cols">
+<div>
+<h2>Win conditions</h2>
+<div class="wrap"><table>
+  <tr><td><code>All Target on Crate</code></td><td>Every target has a crate on it.</td></tr>
+  <tr><td><code>Some Player on Exit</code></td><td>At least one player is on an exit.</td></tr>
+  <tr><td><code>No Coin</code></td><td>Every coin is gone.</td></tr>
+  <tr><td><code>Some Gem</code></td><td>At least one gem is left.</td></tr>
+</table></div>
+<p>All the lines must be true at once.</p>
+</div>
+
+<div>
+<h2>At the top of the file</h2>
+<div class="wrap"><table>
+  <tr><td><code>title</code> &nbsp; <code>author</code></td><td>On the title screen.</td></tr>
+  <tr><td><code>color_palette famicom</code></td><td>Changes every named colour.</td></tr>
+  <tr><td><code>noundo</code> &nbsp; <code>norestart</code></td><td>Turn off <kbd>Z</kbd> or <kbd>R</kbd>.</td></tr>
+  <tr><td><code>require_player_movement</code></td><td>Walking into a wall doesn't count as a turn.</td></tr>
+  <tr><td><code>run_rules_on_level_start</code></td><td>Rules run once before your first move.</td></tr>
+  <tr><td><code>again_interval 0.1</code></td><td>Seconds between <code>again</code> turns.</td></tr>
+</table></div>
+</div>
+</div>
+
+<h2>Comments, and switching a rule off</h2>
+<p>Anything in brackets is a note the game ignores. Put a rule in brackets to switch it off; delete both brackets to switch it back on.</p>
+<pre>( the player can pull crates )
+( [ &lt; Player | Crate ] -&gt; [ &lt; Player | &lt; Crate ] )</pre>
+<p>PuzzleScript Next also lets you start a line with <code>//</code> instead, as the workshop games do, as long as the file's first comment is a <code>//</code> line in the top section, before OBJECTS.</p>
+<pre>// the player can pull crates
+// [ &lt; Player | Crate ] -&gt; [ &lt; Player | &lt; Crate ]</pre>
+<p class="net"><b>puzzlescript.net:</b> only <code>( )</code> comments work. A <code>//</code> line there gives <code>Name "//", referred to in a rule, does not exist</code>.</p>
+
+<h2>When there's red writing</h2>
+<p>It names a line: click it to jump there. Fix the first error first; the rest often go with it.</p>
+<div class="wrap"><table>
+  <tr><th>It says</th><th>Usually</th></tr>
+  <tr><td><code>Key "X" not found</code></td><td>A letter in a level isn't in the LEGEND.</td></tr>
+  <tr><td><code>Name "box", referred to in a rule, does not exist</code></td><td>A spelling mistake, or an object you haven't made yet.</td></tr>
+  <tr><td><code>… defined, but not assigned to a layer</code></td><td>Add the object to COLLISIONLAYERS.</td></tr>
+  <tr><td><code>… of equal length (number of cells)</code></td><td>The two sides of a rule have different numbers of cells.</td></tr>
+  <tr><td><code>Movements cannot appear in late rules</code></td><td>Take the <code>&gt;</code> out, or the <code>late</code>.</td></tr>
+  <tr><td><code>… a property on the right-hand side …</code></td><td>A list name on the right that isn't in the same cell on the left.</td></tr>
+</table></div>
+<p>No red writing, but it doesn't do what you meant? Add <code>verbose_logging</code> at the top, press RUN, and the console shows every rule as it fires.</p>
+
+<footer>
+  <span class="web"><a href="README.md">The course</a> · <a href="../workshop/index.html">The one-session workshop</a> · <a href="../src/Documentation/documentation.html">Full documentation</a> · </span>
+  MIT license, like the rest of PuzzleScript Next.
+</footer>
+
+</main>
+</body>
+</html>

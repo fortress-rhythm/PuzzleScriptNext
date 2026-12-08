@@ -1,0 +1,26 @@
+{
+	"crate-yard.txt": [
+		"RR",
+		"LUURDDURRURD",
+		"URDLDRRRR",
+		"LURRRRRDRU",
+		"LLUURDDLDRURRURUL",
+		"DRLDDRULURRRRRDRDL"
+	],
+	"crumble.txt": [
+		"RRRRRDD",
+		"LLUURRRRDDLLD",
+		"UURDRRDDR",
+		"DDDURRRUURDRDR",
+		"RUULUURRDDRDDRR",
+		"LRRDDRRUUUULLLLLLDDDDRRR"
+	],
+	"ice-rink.txt": [
+		"RD",
+		"LDRDRR",
+		"DRULDRUL",
+		"DRURDLDR",
+		"DLURULURD",
+		"RULURULDR"
+	]
+}

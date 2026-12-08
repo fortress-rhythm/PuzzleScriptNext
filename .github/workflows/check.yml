@@ -53,3 +53,6 @@ jobs:
 
       - name: Every drill answer passes its checks, every starter does not
         run: npm run check:drills
+
+      - name: Every workshop level can be won, every switch compiles
+        run: npm run check:workshop

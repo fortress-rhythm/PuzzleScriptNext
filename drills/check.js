@@ -99,8 +99,9 @@ function makeEngine() {
 	return ctx;
 }
 
-const engine = makeEngine();
-const run = code => vm.runInContext(code, engine);
+// Made on first use, so requiring this file for makeEngine costs nothing.
+let engine;
+const run = code => vm.runInContext(code, engine ??= makeEngine());
 
 // Replace everything after the LEVELS header with one map.
 function withLevel(src, mapRows) {
@@ -214,4 +215,7 @@ function main(argv) {
 	process.exit(r.passed === r.total ? 0 : 1);
 }
 
-main(process.argv.slice(2));
+// workshop/check.js reuses the engine loader and the level swap.
+module.exports = { makeEngine, withLevel };
+
+if (require.main === module) main(process.argv.slice(2));

@@ -17,7 +17,7 @@ Report engine issues [upstream](https://github.com/david-pfx/PuzzleScriptNext/is
 
 ## Example games and licensing
 
-The [MIT license](LICENSE) covers the engine, editor and tools. The map editor and this fork's tooling are copyright fortress-rhythm; the engine and editor are copyright Stephen Lavelle and the PuzzleScript, PuzzleScript Plus, Pattern:Script and PuzzleScript Next contributors. The license does not cover the third-party games stored in this repository, or the images and listings made from them:
+The [MIT license](LICENSE) covers the engine, editor, tools and workshop games. The map editor, this fork's tooling and the workshop games in `workshop/games/` are copyright fortress-rhythm; the engine and editor are copyright Stephen Lavelle and the PuzzleScript, PuzzleScript Plus, Pattern:Script and PuzzleScript Next contributors. The license does not cover the third-party games stored in this repository, or the images and listings made from them:
 
 | Location | What it holds |
 |---|---|
@@ -48,6 +48,7 @@ Details are in [`doc/`](doc/README.md).
 * **Map and sprite editor:** [`puzzlescript-map-editor/`](puzzlescript-map-editor/README.md) is a browser grid editor with rectangular copy and paste, a **Sprites** workspace and a palette sampler. Its command-line side, `psmap`, has Excel and REXPaint bridges and a `check` for CI. **MAP EDITOR** in the editor's toolbar hands the open game across.
 * **COPY FOR AI:** this toolbar button copies a primer ([`doc/ai-context-pack.md`](doc/ai-context-pack.md)), the current game, any selected lines, the end of the console and a question template, ready to paste into a chat. Nothing is sent anywhere. After editing the primer, run `npm run build:ai-pack`.
 * **Rule-writing drills:** [`drills/`](drills/README.md) has twelve short exercises, from pushing a crate to a small game written from a blank RULES section. `node drills/check.js 01` runs your attempt on the engine and shows the map it expected next to the one your rules produced.
+* **Workshop:** [`workshop/`](workshop/README.md) is a 60 to 90 minute session for beginners on their own laptops, with a facilitator's plan, a participant page that prints as a handout, and three small games to change by editing levels, word lists and rule switches rather than writing code. `node workshop/check.js` checks every level can still be won. It is the taster for a six-session course: [`course/`](course/README.md) has the course outline, a printable rule cheat sheet, and compares the two.
 * **Front page:** [`index.html`](index.html) links everything above.
 
 ## Running it

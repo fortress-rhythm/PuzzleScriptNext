@@ -1,0 +1,271 @@
+// ==============================================
+//  ICE RINK: a game for you to change
+// ==============================================
+//
+//  Reach the red flag. On ice you slide until
+//  you bump into something, so you can only
+//  stop where something stops you.
+//
+//  No code to write. You change three things:
+//
+//  LEVELS: at the bottom. Each level is a
+//  picture made of letters. The LEGEND says
+//  which letter is which thing.
+//
+//  LISTS: in the LEGEND. Each list says who
+//  can do what. Add names with "or", like
+//      Slides = Player or Crate
+//
+//  SWITCHES: marked SWITCH. The line under
+//  each one starts with // which means OFF.
+//  Delete the // to switch it ON. Type it
+//  back in to switch it OFF.
+//
+//  Press RUN to play your changes.
+//  Ctrl+click a level to play just that one.
+//  Press SAVE often. When you like your game,
+//  copy all the text somewhere safe.
+// ==============================================
+
+title Ice Rink
+author The Workshop
+again_interval 0.06
+
+// SWITCH: no undo. A mistake means starting over.
+// noundo
+
+========
+OBJECTS
+========
+
+Background
+white lightgray
+00000
+01000
+00000
+00010
+00000
+
+Ice
+lightblue white
+00000
+01100
+00000
+00110
+00000
+
+Wall
+darkblue blue
+00010
+11111
+01000
+11111
+00010
+
+Player
+black pink red darkred
+.000.
+.111.
+22222
+.333.
+.3.3.
+
+Crate
+brown orange
+00000
+01110
+01010
+01110
+00000
+
+Target
+yellow
+.....
+.000.
+.0.0.
+.000.
+.....
+
+Flag
+red darkblue
+.000.
+.000.
+.1...
+.1...
+.1...
+
+// Invisible: which way something is sliding.
+MarkUp
+transparent
+
+MarkDown
+transparent
+
+MarkLeft
+transparent
+
+MarkRight
+transparent
+
+// Never placed in a level. It lets a list be
+// empty:  Pushable = Nothing
+Nothing
+transparent
+
+=======
+LEGEND
+=======
+
+. = Background
+: = Ice
+# = Wall
+P = Player
+Q = Player and Ice
+* = Crate
+% = Crate and Ice
+O = Target
+@ = Crate and Target
+F = Flag
+
+Mark = MarkUp or MarkDown or MarkLeft or MarkRight
+
+// ---- LISTS: who can do what ----
+
+// LIST: what slides on ice.
+// Try: Player or Crate
+Slides = Player
+
+// LIST: what is slippery.
+// Try: Ice or Background  (every floor is)
+Slippery = Ice
+
+// LIST: who can push.
+// Try: Player or Crate  (crates push crates)
+Pushers = Player
+
+// LIST: what gets pushed.
+// Try: Nothing  (crates are just walls)
+Pushable = Crate
+
+=======
+SOUNDS
+=======
+
+Crate move 36772507
+Endlevel 83744503
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Ice, Target, Flag
+Player, Wall, Crate
+MarkUp, MarkDown, MarkLeft, MarkRight
+Nothing
+
+======
+RULES
+======
+
+// Lines marked SWITCH are yours to change.
+// Leave the other rules alone: they make the
+// game work.
+
+// keep sliding the way you were going
+[ MarkUp Slides ] -> [ up MarkUp up Slides ]
+[ MarkDown Slides ] -> [ down MarkDown down Slides ]
+[ MarkLeft Slides ] -> [ left MarkLeft left Slides ]
+[ MarkRight Slides ] -> [ right MarkRight right Slides ]
+
+// SWITCH: you can't push a crate while sliding.
+// [ > Player Mark | Pushable ] -> [ Player | Pushable ]
+
+// push
+[ > Pushers | Pushable ] -> [ > Pushers | > Pushable ]
+
+// SWITCH: a crate on a target is stuck there.
+// [ moving Crate Target ] -> [ stationary Crate Target ]
+
+// anything that moves takes a mark with it
+[ up Slides ] -> [ up Slides up MarkUp ]
+[ down Slides ] -> [ down Slides down MarkDown ]
+[ left Slides ] -> [ left Slides left MarkLeft ]
+[ right Slides ] -> [ right Slides right MarkRight ]
+
+// stop on floor that isn't slippery, or when
+// you bump into something
+late [ Mark no Slides ] -> [ ]
+late [ Mark no Slippery ] -> [ ]
+late [ Mark ] -> [ Mark ] again
+
+==============
+WINCONDITIONS
+==============
+
+Some Player on Flag
+
+// SWITCH: also push every crate onto a target.
+// All Target on Crate
+
+=======
+LEVELS
+=======
+
+message On ice you slide until you hit something.
+
+#########
+#P::::::#
+#::::::F#
+#:::::::#
+#########
+
+message Plain floor stops you too.
+
+########
+#:::::Q#
+#:#:::##
+#::::::#
+#:..::##
+##:::.F#
+########
+
+message Plan where you will stop.
+
+#########
+#F:::#::#
+#:::#:Q:#
+###::::##
+#:::::::#
+#:::#:::#
+#########
+
+message A crate can give you somewhere to stop.
+
+#########
+#:::Q:::#
+#::::%::#
+##::##::#
+#:::::::#
+#::F:#::#
+#########
+
+message The long way round.
+
+#########
+#::###::#
+#:::::::#
+##F#::::#
+#::::#:Q#
+#:::::::#
+#########
+
+message The last one.
+
+#########
+#:::::%:#
+#:::::::#
+#:::F::##
+#:#::#::#
+##:Q::::#
+#########

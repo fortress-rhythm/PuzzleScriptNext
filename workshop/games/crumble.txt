@@ -1,0 +1,257 @@
+// ==============================================
+//  CRUMBLE: a game for you to change
+// ==============================================
+//
+//  Grab every gem, then reach the stairs.
+//  Cracked floor falls away behind you, so
+//  plan your path before you set off.
+//
+//  No code to write. You change three things:
+//
+//  LEVELS: at the bottom. Each level is a
+//  picture made of letters. The LEGEND says
+//  which letter is which thing.
+//
+//  LISTS: in the LEGEND. Each list says who
+//  can do what. Add names with "or", like
+//      Pushable = Boulder
+//
+//  SWITCHES: marked SWITCH. The line under
+//  each one starts with // which means OFF.
+//  Delete the // to switch it ON. Type it
+//  back in to switch it OFF.
+//
+//  Press RUN to play your changes.
+//  Ctrl+click a level to play just that one.
+//  Press SAVE often. When you like your game,
+//  copy all the text somewhere safe.
+// ==============================================
+
+title Crumble
+author The Workshop
+// so the tile you start on can break too
+run_rules_on_level_start
+
+// SWITCH: no undo. A mistake means starting over.
+// noundo
+
+========
+OBJECTS
+========
+
+Background
+gray lightgray
+00000
+01110
+01110
+01110
+00000
+
+Cracked
+gray lightgray darkgray
+00000
+01210
+01120
+02110
+00000
+
+// Shows that the tile under you will break.
+Stepped
+darkgray
+.....
+..0..
+.0.0.
+..0..
+.....
+
+Hole
+black darkblue
+00000
+01110
+01110
+01110
+00000
+
+Wall
+darkblue purple
+00010
+11111
+01000
+11111
+00010
+
+Player
+black pink green darkgreen
+.000.
+.111.
+22222
+.333.
+.3.3.
+
+Gem
+lightblue white
+.....
+..1..
+.100.
+..0..
+.....
+
+Exit
+yellow orange
+00000
+01111
+00111
+00011
+00000
+
+Boulder
+darkbrown brown
+.000.
+01110
+01110
+01110
+.000.
+
+// Never placed in a level. It lets a list be
+// empty:  Pushable = Nothing
+Nothing
+transparent
+
+=======
+LEGEND
+=======
+
+. = Background
+: = Cracked
+# = Wall
+H = Hole
+P = Player
+Q = Player and Cracked
+G = Gem
+* = Gem and Cracked
+E = Exit
+B = Boulder
+
+// ---- LISTS: who can do what ----
+
+// LIST: what falls away when you step off.
+// Try: Cracked or Background  (all floor)
+Breaks = Cracked
+
+// LIST: what you can push.
+// Try: Boulder  (boulders fill holes)
+Pushable = Nothing
+
+=======
+SOUNDS
+=======
+
+Gem destroy 20175303
+Endlevel 83744503
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Cracked, Hole
+Stepped
+Gem, Exit
+Player, Wall, Boulder
+Nothing
+
+======
+RULES
+======
+
+// Lines marked SWITCH are yours to change.
+// Leave the other rules alone: they make the
+// game work.
+
+// SWITCH: you can jump over one hole.
+// [ > Player | Hole | no Hole no Wall no Boulder ] -> [ | Hole | Player ]
+
+// you can't walk into a hole
+[ > Player | Hole ] -> [ Player | Hole ]
+
+// push
+[ > Player | Pushable ] -> [ > Player | > Pushable ]
+
+// a boulder that rolls into a hole fills it
+late [ Boulder Hole ] -> [ ]
+
+// floor you just left falls away
+late [ Stepped no Player ] -> [ Hole ]
+late [ Player Breaks no Stepped ] -> [ Player Breaks Stepped ]
+
+// SWITCH: each gem mends all the holes.
+// late [ Player Gem ] [ Hole ] -> [ Player Gem ] [ Cracked ]
+
+// pick up gems
+late [ Player Gem ] -> [ Player ]
+
+==============
+WINCONDITIONS
+==============
+
+No Gem
+Some Player on Exit
+
+=======
+LEVELS
+=======
+
+message Cracked floor falls away when you step off it.
+
+########
+#P::::*#
+#.####:#
+#.....E#
+########
+
+message Smooth grey floor is safe to stand on.
+
+#######
+#*:::*#
+#:###:#
+#::P::#
+###E###
+#######
+
+message Which gem first?
+
+#######
+#:*:::#
+#:::*:#
+#P:#::#
+#:::*E#
+#######
+
+message Some floor is already gone.
+
+#########
+#P:H:*:.#
+#.:H:::.#
+#..::H:E#
+#*:::H:.#
+#########
+
+message Boulders are in the way.
+
+########
+#*:::::#
+#:#::B:#
+#:::*::#
+#B:#:::#
+#P::::E#
+########
+
+message The last one.
+
+#########
+#*::.::*#
+#:H:::H:#
+#::*P*::#
+#:H:::H:#
+#*::E::*#
+#########
