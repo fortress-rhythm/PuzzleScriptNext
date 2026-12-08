@@ -14,7 +14,7 @@ A six-week, hands-on course where each adult student builds and shares one small
 | Audience | Adults, no coding experience needed; comfortable typing and using a browser |
 | Class size | Up to 12, so everyone gets help while debugging |
 | Room | Computer lab preferred; otherwise a general classroom with students bringing laptops |
-| Software | puzzlescript.net in any modern browser; nothing to install |
+| Software | The PuzzleScript Next editor at fortress-rhythm.github.io/PuzzleScriptNext, in any modern browser; nothing to install |
 | Fees | None |
 | Instructor | Paid |
 
@@ -52,8 +52,8 @@ Students save by copying their game text to a file or exporting it, since browse
 
 Everything students use is free and runs in the browser; no material fee is needed.
 
-- **Tool:** [PuzzleScript](https://www.puzzlescript.net/), with its built-in example games and documentation.
-- **Handouts:** a one-page rule cheat sheet; a level-design checklist (one idea per level, teach before testing); a playtesting sheet.
+- **Tool:** [PuzzleScript Next](https://fortress-rhythm.github.io/PuzzleScriptNext/), with its built-in example games and documentation, SOLVE for checking that a level can be won, and COPY FOR AI for help between sessions. The handouts mark where the original editor at puzzlescript.net differs, for students who use it at home.
+- **Handouts:** a [rule cheat sheet](cheat-sheet.html); a level-design checklist (one idea per level, teach before testing); a playtesting sheet.
 - **Instructor-written tutorial games:** a rule-engine tutorial (turn order, rule loops, direction keywords, collision layers, `again`, `late`) and a messages and level-flow tutorial, both runnable in the editor. Used in sessions 3–6 and as take-home reference.
 - **Instructor reference only:** a personal library of PuzzleScriptNext technique examples, used for answering advanced questions, not handed out.
 - **Recommended reading:** Boris the Brave's [explainer on PuzzleScript rules](https://www.boristhebrave.com/2024/06/10/puzzlescript-rules/).
@@ -76,7 +76,7 @@ Push:  [ > Player | Crate ] -> [ > Player | > Crate ]
 Pull:  [ < Player | Crate ] -> [ < Player | < Crate ]
 ```
 
-**Demo game** (paste into puzzlescript.net; both versions compile and are winnable):
+**Demo game** (paste into the editor; both versions compile and are winnable):
 
 ```
 title Push or Pull

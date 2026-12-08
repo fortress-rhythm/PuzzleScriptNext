@@ -21,7 +21,7 @@ graduate can walk into the course without relearning anything.
 | Audience | Adults, no coding experience | Anyone; families can share a laptop |
 | Group | Up to 12 | 4 to 20 per facilitator, plus a helper per extra 8 or so |
 | Room | Computer lab preferred, or students' laptops | Students' laptops |
-| Editor | This fork's editor (the outline still says puzzlescript.net) | This fork's editor, from the [workshop page](../workshop/index.html) |
+| Editor | This fork's editor | This fork's editor, from the [workshop page](../workshop/index.html) |
 | Cost | Free to students; instructor paid | Free |
 | Students start from | An example game, then their own | A finished game built to be changed |
 | Rules | Read and write one-line rules (session 3) | Chosen, not written: switches and word lists |
@@ -73,10 +73,9 @@ differs, so anyone who uses it at home isn't caught out:
 
 Apart from their `//` comments, the workshop games use only features
 puzzlescript.net has. That was checked by reading its source; they haven't
-been run on its engine. The outline still names puzzlescript.net and needs
-that line changing. Everything else in it works on this fork: its Push or Pull
-demo, for one, compiles and is won both ways here (push in 3 moves, pull in
-7). The course also gains the [rule-writing drills](../drills/README.md),
+been run on its engine. Everything in the outline works on this fork: its
+Push or Pull demo, for one, compiles and is won both ways here (push in 3
+moves, pull in 7). The course also gains the [rule-writing drills](../drills/README.md),
 SOLVE for checking levels, and COPY FOR AI for help between sessions.
 
 **Saving.** Both say the same thing now: SAVE (browser storage) is a safety
