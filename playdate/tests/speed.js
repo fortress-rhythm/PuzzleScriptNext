@@ -27,8 +27,10 @@ must(run('cc', ['-O2', '-shared', '-fPIC', '-o', plugin, path.join(__dirname, 's
 must(run('arm-none-eabi-gcc', ['-O2', '-mcpu=cortex-m7', '-mthumb', '-mfpu=fpv5-sp-d16', '-mfloat-abi=hard', '-std=gnu11', '--specs=rdimon.specs', '-Wl,--section-start=.vectors=0', '-Wl,-Ttext=0x60000000', '-o', elf, path.join(__dirname, 'speed.c'), path.join(root, 'runtime/engine.c')]));
 
 const name = f => path.relative(demo, f).startsWith('..') ? path.basename(f) : path.relative(demo, f), base = f => path.join(build, name(f).replace(/[^\w.-]/g, '_') + '.' + o.seed);
-const make = o.files.filter(f => o.again || !fs.existsSync(base(f) + '.trace'));
-if (make.length) run(process.execPath, [path.join(__dirname, 'check.js'), '--moves', o.moves, '--ms', o.ms, '--seed', o.seed, '--jobs', 1, ...make], { stdio: 'inherit' });
+const missing = () => o.files.filter(f => !fs.existsSync(base(f) + '.trace'));
+if (o.again) for (const f of o.files) fs.rmSync(base(f) + '.trace', { force: true });
+// the original engine stops with an error in a few games (after 100 runaway loops, for one), so try shorter runs of those
+for (let m = o.moves; m >= 25 && missing().length; m >>= 1) run(process.execPath, [path.join(__dirname, 'check.js'), '--moves', m, '--ms', o.ms, '--seed', o.seed, '--jobs', 1, ...missing()], { stdio: 'inherit' });
 
 const was = o.was ? Object.fromEntries(JSON.parse(fs.readFileSync(o.was)).map(r => [r.game, r])) : {}, res = [];
 for (const f of o.files) {
