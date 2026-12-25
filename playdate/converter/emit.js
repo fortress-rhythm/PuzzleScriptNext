@@ -22,7 +22,9 @@ class Blob32 {
 	put(a) { const o = this.w.length; for (const x of a) this.w.push(x >>> 0); return o; }
 	// identical arrays are stored once
 	intern(a) { const k = a.map(x => x >>> 0).join(); let o = this.seen.get(k); if (o === undefined) { o = this.put(a); this.seen.set(k, o); } return o; }
-	string(s) { let o = this.strAt.get(s); if (o === undefined) { o = this.strLen; const b = Buffer.from(s + '\0', 'utf8'); this.str.push(b); this.strLen += b.length; this.strAt.set(s, o); } return o; }
+	// Every string is padded to 7 bytes, so that a finished file can have a word
+	// replaced in place by a pointer to a new one (see ps_str in runtime/engine.h).
+	string(s, own) { let o = own ? undefined : this.strAt.get(s); if (o === undefined) { o = this.strLen; const b0 = Buffer.from(s + '\0', 'utf8'); const b = Buffer.alloc(Math.max(7, b0.length)); b0.copy(b); this.str.push(b); this.strLen += b.length; this.strAt.set(s, o); } return o; }
 }
 
 function metaValues(m) {
@@ -68,7 +70,16 @@ function emit(ctx, state, art, words) {
 	const sounds = [], soundId = s => { const k = String(s); let i = sounds.indexOf(k); if (i < 0) i = sounds.push(k) - 1; return i; };
 	ctx.__ww = null; const wordwrap = ctx.run('wordwrap'), centerText = ctx.run('centerText');
 	const wrap = (s, n, nl) => (wordwrap(s, n, nl) || []).filter(x => x != null);
-	const message = s => B.string(wrap(s, 34, true).slice(0, 12).join('\n'));
+	const W = words || {}, texts = [], seen = new Map(), counts = {};
+	// Every word the player can read goes through here. It gets a name ("message 3")
+	// under which the game's words file can replace it.
+	const word = (kind, s, fit) => {
+		s = String(s == null ? '' : s); const key = kind + '\0' + s; if (seen.has(key)) return seen.get(key);
+		const one = /^[a-z]+$/.test(kind), id = one ? kind : kind.trim() + ' ' + (counts[kind] = (counts[kind] || 0) + 1);
+		const at = B.string(fit(W[id] !== undefined ? W[id].replace(/\\n/g, '\n') : s), true); seen.set(key, at);
+		texts.push({ id, text: s, at }); return at;
+	};
+	const message = s => word('message ', s, t => wrap(t, 34, true).slice(0, 12).join('\n'));
 
 	const H = B.reserve(64); // header, filled at the end
 	const h = i => v => { B.w[H + i] = v >>> 0; };
@@ -120,7 +131,7 @@ function emit(ctx, state, art, words) {
 			if (/^sfx\d+$/.test(name)) out.push(CMD.sfx, EVENTS.indexOf(name));
 			else if (/^afx/.test(name)) out.push(CMD.other, B.string(name));
 			else if (name == 'message') out.push(CMD.message, message(arg));
-			else if (name == 'status') out.push(CMD.status, B.string(String(arg)));
+			else if (name == 'status') out.push(CMD.status, word('status ', arg, t => t));
 			else if (name == 'goto') { const i = +arg; out.push(CMD.goto, i == -9999 ? NONE : i >= 0 ? state.sections[i].firstLevel : -1 - i); }
 			else if (name == 'gosub') out.push(CMD.gosub, typeof arg == 'number' && arg >= 0 ? arg : NONE);
 			else if (name in TWIDDLE) {
@@ -186,18 +197,18 @@ function emit(ctx, state, art, words) {
 		return B.put([0, l.width, l.height, secId(l.section), l.linksTop || 0, B.string(String(l.title || '')), ...Array.from(l.objects)]);
 	});
 	const levelTab = B.put(levels);
-	const sections = B.put(state.sections.flatMap(s => [B.string(String(s.name)), s.firstLevel]));
+	const sections = B.put(state.sections.flatMap(s => [word('section ', s.name, t => t), s.firstLevel]));
 	const links = B.put((state.links || []).flatMap(l => [state.objects[l.object] ? state.objects[l.object].id : NONE, l.targetNo == -9999 ? NONE : l.targetNo >= 0 ? state.sections[l.targetNo] ? state.sections[l.targetNo].firstLevel : NONE : -1 - l.targetNo]));
 
 	// --- text ---
-	const md = state.metadata, W = words || {};
-	const title = wrap(md.title || 'PuzzleScript Next Game', 34).slice(0, md.author ? 2 : 4).map(s => s.trim()).join('\n');
-	const author = md.author ? wrap('by ' + md.author, 34).slice(0, 2).map(s => s.trim()).join('\n') : '';
-	const controls = W.controls !== undefined ? wrap(W.controls, 34, true).slice(0, 3).join('\n') : '';
+	const md = state.metadata, lines = n => t => wrap(t, 34).slice(0, n).map(s => s.trim()).join('\n');
+	const title = word('title', md.title || 'PuzzleScript Next Game', lines(md.author ? 2 : 4));
+	const author = word('author', md.author ? 'by ' + md.author : '', lines(2));
+	const controls = word('controls', '', t => wrap(t, 34, true).slice(0, 3).join('\n'));
 	// The menu words below are the ones PuzzleScript's own title, pause and level
 	// select screens use. A game's words file replaces any of them.
 	const D = { start: 'Start Game', continue: 'Continue', newgame: 'New Game', levelselect: 'Level Select', next: '', paused: '-< GAME PAUSED >-', resume: 'resume game', replay: 'replay level from the start', toselect: 'go to level select screen', totitle: 'exit to title screen', solved: String(md.level_select_solve_symbol || 'X'), restart: 'restart' };
-	const text = B.put([title, author, controls, ...Object.keys(D).map(k => W[k] !== undefined ? W[k] : k == 'next' && md.text_message_continue ? md.text_message_continue : D[k])].map(s => B.string(String(s))));
+	const text = B.put([title, author, controls, ...Object.keys(D).map(k => word(k, k == 'next' && md.text_message_continue ? md.text_message_continue : D[k], t => t))]);
 
 	// --- art ---
 	const spr = B.put(art.sprites.flatMap(s => { const wpr = (s.w + 31) >> 5; const rows = [];
@@ -206,7 +217,7 @@ function emit(ctx, state, art, words) {
 	const DIR = ['down', 'up', 'right', 'left'];
 	const groups = B.put([state.collisionLayerGroups.length, ...state.collisionLayerGroups.flatMap(g => [g.firstObjectNo, g.numObjects, DIR.indexOf(g.dirFirst), DIR.indexOf(g.dirSecond)])]);
 	const font = ctx.run('font'), glyphs = [];
-	for (const ch of [...new Set(['?', ...Buffer.concat(B.str).toString('utf8').replace(/[\0\n]/g, '')])].sort((a, b) => a.codePointAt(0) - b.codePointAt(0))) {
+	for (const ch of [...new Set([...Array.from({ length: 94 }, (_, i) => String.fromCharCode(33 + i)), ...Buffer.concat(B.str).toString('utf8').replace(/[\0\n]/g, '')])].sort((a, b) => a.codePointAt(0) - b.codePointAt(0))) {
 		const g = font[ch] || font[ch.toLowerCase()]; if (!g || ch == ' ') continue;
 		const r = g.split('\n').slice(1).map(l => parseInt(l.trim().padEnd(5, '0').slice(0, 5), 2) || 0);
 		while (r.length < 12) r.push(0);
@@ -220,12 +231,12 @@ function emit(ctx, state, art, words) {
 
 	const head = [0x44505350, 1, B.w.length, 0, state.objectCount, SO, SM, NL, B.put(vec(state.playerMask, SO)), layers, objLayer, early, late, rigidGroups, state.rigidGroupIndex_to_GroupIndex.length,
 		wins, state.winconditions.length, evs, moveSfx, cantSfx, makeSfx, killSfx, levelTab, levels.length, sections, state.sections.length, win, links, (state.links || []).length,
-		text, spr, art.cellW, art.cellH, groups, fontOff, metaOff, hasRandom ? 1 : 0, sounds.length, 0, art.bgWhite ? 1 : 0];
+		text, spr, art.cellW, art.cellH, groups, fontOff, metaOff, hasRandom ? 1 : 0, sounds.length, 0, art.bgWhite ? 1 : 0, art.paperWhite ? 1 : 0];
 	// the sound table is filled in by pack()
 	const soundTab = B.reserve(sounds.length * 3); head[38] = soundTab;
 	head[2] = B.w.length; head[3] = B.strLen;
 	head.forEach((v, i) => h(i)(v));
-	return { B, sounds, soundTab, events: EVENTS, warn };
+	return { B, sounds, soundTab, texts, events: EVENTS, warn };
 }
 
 // Join words, strings and sound samples into the final file.

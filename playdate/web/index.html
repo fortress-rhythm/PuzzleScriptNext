@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Playdate converter</title>
+<meta name="claude:search" content="Try PuzzleScript games converted for the Playdate handheld, in a drawn yellow console with a working crank that takes moves back. Below it are a pixel editor for drawing each game's black-and-white sprites, a form for writing its words, a list of what is needed from the maker, and test results. Also known as a PuzzleScript to Playdate port, emulator or sprite editor.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lexend:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#17141f);--ink:light-dark(#1c1726,#f3effa);--soft:light-dark(#efeaf8,#262133);--line:light-dark(#cfc6e0,#463d5c);--violet:#4b2a8c;--yellow:#ffc61a;--accent:light-dark(#4b2a8c,#c3a8ff);--quiet:light-dark(#5a5268,#b6adc8)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Lexend,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}.in{max-width:1160px;margin:auto}
+h1{font-size:clamp(32px,4.6vw,48px);line-height:1.05;margin:0 0 12px;font-weight:800}
+h2{font-size:clamp(25px,3vw,34px);line-height:1.1;margin:0 0 12px;font-weight:800}h3{font-size:18px;margin:0 0 6px}
+p{max-width:66ch;margin:0 0 14px}a{color:var(--accent)}
+button,select,input,textarea{font:inherit;color:inherit}
+.btn{min-height:44px;padding:8px 16px;border:2px solid currentColor;border-radius:10px;background:none;font-weight:600;cursor:pointer}
+.btn[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+:focus-visible{outline:3px solid #ff5fa2;outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#hero{background:var(--violet);color:#fff}#hero .in{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:center}
+#hero .btn[aria-pressed=true]{background:#fff;color:var(--violet);border-color:#fff}
+#hero p{color:#e9e0fb}kbd{font:600 14px Lexend,sans-serif;border:1px solid #a78fdc;border-radius:5px;padding:1px 6px}
+#pd{position:relative;margin-right:46px;background:var(--yellow);border-radius:4.5%/5%;padding:5% 5% 4%;box-shadow:inset 0 -10px 0 #e0a800,0 14px 0 #361c6b;color:#1c1726;touch-action:none;user-select:none;-webkit-user-select:none}
+#pd .bez{background:#26252a;border-radius:10px;padding:3%}#lcd{display:block;width:100%;aspect-ratio:5/3;image-rendering:pixelated;background:#262528;outline:0}
+.pads{display:flex;justify-content:space-between;align-items:center;margin-top:4%;padding-bottom:8px}
+.dp{display:grid;grid-template:repeat(3,44px)/repeat(3,44px)}.dp button,.ab button{border:0;background:#26252a;color:#ffc61a;cursor:pointer;touch-action:none;font-size:15px}
+.dp button{border-radius:5px}.ab{display:flex;gap:14px}.ab button{width:62px;height:62px;border-radius:50%;font-weight:800;font-size:20px;color:#fff}
+.ab button:active,.dp button:active{background:#4b4954}
+#crank{position:absolute;right:-46px;top:34%;width:46px;height:170px;border:0;background:none;padding:0;cursor:grab;touch-action:none}
+#crank svg{display:block;width:100%;height:100%;overflow:visible}
+#need{background:var(--yellow);color:#1c1726}#need ol{margin:0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:22px 36px}#need a{color:#1c1726;font-weight:600}
+#need li p{margin:0}
+.ed{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,440px);gap:32px;align-items:start}
+#objs{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px;max-height:560px;overflow-y:auto;padding:3px}
+#objs button{border:2px solid var(--line);border-radius:10px;background:none;padding:8px 4px 6px;font-size:13px;line-height:1.2;cursor:pointer;overflow-wrap:anywhere}
+#objs button[aria-pressed=true]{border-color:var(--accent);background:var(--soft)}
+#objs canvas{width:32px;height:32px;image-rendering:pixelated;margin:0 2px}
+#objs .bw,#big,#tile{background:repeating-conic-gradient(#ff5fa255 0 25%,#ff5fa222 0 50%) 0 0/8px 8px}
+#big{width:100%;display:block;touch-action:none;cursor:crosshair;border:2px solid var(--ink);image-rendering:pixelated}
+#ref{width:88px;height:88px;image-rendering:pixelated}#tile{width:88px;height:88px;image-rendering:pixelated}
+.two{display:flex;gap:18px;margin:14px 0}.two span{display:block;font-size:14px;color:var(--quiet)}
+.words{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px 28px}.words label{display:block;font-size:14px;color:var(--quiet)}
+.words textarea,.words input{display:block;width:100%;margin-top:4px;font-size:16px;padding:10px;border:2px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}.words textarea{min-height:104px;resize:vertical}
+#say{color:var(--quiet);font-size:14px;margin:12px 0 0}
+#done{background:var(--soft)}.res{display:grid;gap:0}.res div{display:grid;grid-template-columns:minmax(0,190px) minmax(0,1fr);gap:4px 28px;padding:16px 0;border-top:1px solid var(--line)}.res b{font-size:28px;line-height:1.1;font-weight:800;color:var(--accent)}.res p{margin:0}
+@media(max-width:860px){#hero .in,.ed{grid-template-columns:minmax(0,1fr)}#hero .in>div:first-child{order:2}}
+@media(max-width:520px){.res div{grid-template-columns:minmax(0,1fr)}.dp{grid-template:repeat(3,44px)/repeat(3,44px)}}
+</style></head><body>
+<section class="band" id="hero"><div class="in">
+ <div><h1>Your games on a Playdate</h1>
+  <p>These are the real rules of each game, running on the code that will go on the device. The sprites are stand-ins reduced from the colour ones.</p>
+  <div class="row" id="games" role="group" aria-label="Game"></div>
+  <p style="margin-top:16px"><kbd>Arrows</kbd> move, <kbd>X</kbd> is A, <kbd>Z</kbd> is B and takes a move back. Turn the crank anticlockwise, or hold <kbd>Q</kbd>, to wind back many.</p>
+  <div class="row"><button class="btn" id="prev">Previous level</button><button class="btn" id="next">Next level</button><button class="btn" id="again">Restart</button><button class="btn" id="mute" aria-pressed="false">Mute</button></div>
+ </div>
+ <div id="pd"><div class="bez"><canvas id="lcd" width="400" height="240" tabindex="0" role="application" aria-label="Playdate screen. Arrow keys move, X is the A button, Z takes a move back."></canvas></div>
+  <div class="pads"><div class="dp"><i></i><button data-k="4" aria-label="Up">▲</button><i></i><button data-k="1" aria-label="Left">◀</button><i></i><button data-k="2" aria-label="Right">▶</button><i></i><button data-k="8" aria-label="Down">▼</button><i></i></div>
+  <div class="ab"><button data-k="16" aria-label="B, take a move back">B</button><button data-k="32" aria-label="A">A</button></div></div>
+  <button id="crank" aria-label="Crank. Press to wind back one move, or drag around."><svg viewBox="0 0 46 170"><rect x="0" y="62" width="12" height="46" rx="3" fill="#b9b5c4"/><g id="arm"><rect x="10" y="78" width="12" height="70" rx="6" fill="#dedbe6"/><rect x="16" y="126" width="28" height="22" rx="7" fill="#26252a"/></g></svg></button>
+ </div>
+</div></section>
+
+<section class="band" id="need"><div class="in"><h2>What I need from you</h2>
+<ol>
+ <li><h3>Draw the sprites</h3><p>The store does not take AI-made art, so every sprite must be yours. Start with the ones on the first level. <a href="#draw">Draw here</a>, and the game above changes as you draw.</p></li>
+ <li><h3>Write the words</h3><p>The same rule covers text. Check each title, message and menu line, and rewrite any you did not write yourself. <a href="#write">Words are here</a>.</p></li>
+ <li><h3>Tell me who made the original art, sounds and words</h3><p>If AI helped make any sprite, sound or line in Charmroach or SokoBam, the store needs that replaced or left out.</p></li>
+ <li><h3>Try it on a real Playdate</h3><p>Speed and sound still need a check on the device. If you have one, tell me; I will prepare the file to put on it.</p></li>
+</ol></div></section>
+
+<section class="band" id="draw"><div class="in"><h2>Draw the sprites for <span class="gname"></span></h2>
+<p>Pick a sprite, then draw it. Each starts blank. Pink squares are see-through. What you draw is saved with this page.</p>
+<div class="ed"><div id="objs"></div>
+<div><div class="row" id="tools" role="group" aria-label="Tool" style="margin-bottom:12px"></div><canvas id="big"></canvas>
+<div class="two"><div><canvas id="ref" width="5" height="5"></canvas><span>In colour</span></div><div><canvas id="tile"></canvas><span>Repeated, twice size</span></div></div>
+<div class="row"><button class="btn" id="undo">Undo</button><button class="btn" id="flip">Flip</button><button class="btn" id="turn">Turn</button><button class="btn" id="copy">Copy</button><button class="btn" id="paste">Paste</button><button class="btn" id="wipe">Use stand-in</button></div>
+<p id="say" role="status">Not drawn yet.</p></div></div></div></section>
+
+<section class="band" id="write"><div class="in"><h2>Write the words for <span class="gname"></span></h2>
+<p>A line on the Playdate holds 34 letters and a message holds 12 lines. Empty the box to go back to the original line.</p>
+<div class="words" id="words"></div></div></section>
+
+<section class="band" id="done"><div class="in"><h2>Where it stands</h2><div class="res" id="res">
+<div><b>123 of 125</b><p>open example games match the original engine in the checks so far, at 300 to 1,000 random moves each. The other two do not work in PuzzleScript Next itself. The goal is 120 of all 155.</p></div>
+<div><b>20,000 moves</b><p>is the test each game must pass. That run is going now for both your games and the 125 examples.</p></div>
+<div><b>30 games</b><p>are sealed away and will be tried once, at the end, as a fair test.</p></div>
+<div><b>Speed</b><p>is not measured yet. The goal is under 50 ms a move on the Playdate's processor, at 30 frames a second.</p></div>
+<div><b>Store check</b><p>is not done yet. The Playdate file and the store's checklist come after the speed work.</p></div>
+<div><b>Saves</b><p>work here: close the page and your level and board come back. Not yet tested on a device.</p></div>
+</div></div></section>
+<script src="player.js"></script><script src="runtime.js"></script>
+<script>{
+const $ = i => document.getElementById(i), un64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const GAMES = [['charmroach', 'Charmroach'], ['sokobam', 'SokoBam!']], store = {}; // store[id] = {art:{name:rows}, words:{id:text}}
+let db = null, cur = null, data = null, game = null, obj = 0, tool = '1', past = [], clip = null, timer = {};
+const mem = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* no storage */ } } };
+const load = id => store[id] ||= mem.get('mine-' + id) || { art: {}, words: {} };
+const say = t => $('say').textContent = t;
+
+// ---- saving: at once in this browser, then in the page's own store
+const path = (kind, name) => kind + '/' + cur + '~' + name.replace(/[^\w]/g, c => '-' + c.charCodeAt(0).toString(16));
+function keep(kind, name, value) {
+	const s = load(cur); if (value == null) delete s[kind][name]; else s[kind][name] = value; mem.set('mine-' + cur, s);
+	const p = path(kind, name), doc = { game: cur, name, value: value == null ? null : Array.isArray(value) ? value.join('\n') : value };
+	clearTimeout(timer[p]); say(db ? 'Saving' : 'Saved in this browser.');
+	timer[p] = setTimeout(async () => { if (!db) return; try { await db.doc(p).set(doc); say('Saved.'); } catch (e) { say('Saved in this browser only: ' + (e.message || e)); } }, 700);
+}
+async function connect() {
+	if (!window.claude?.use) return; db = await claude.use('db'); if (!db) return;
+	for (const kind of ['art', 'words']) { const snap = await db.collection(kind).get(); for (const d of snap.docs) { const v = d.data(); if (!GAMES.some(g => g[0] == v.game)) continue; const s = load(v.game); if (v.value == null) delete s[kind][v.name]; else s[kind][v.name] = kind == 'art' ? String(v.value).split('\n') : String(v.value); mem.set('mine-' + v.game, s); } }
+	refresh(); drawWords();
+}
+
+// ---- the game
+function wrap(t, n = 34) { const out = []; for (const l of t.split('\n')) { let s = ''; for (const w of l.split(' ')) { if (s && (s + ' ' + w).length > n) { out.push(s); s = w; } else s = s ? s + ' ' + w : w; } out.push(s); } return out.slice(0, 12).join('\n'); }
+function build() {
+	const s = load(cur), art = new Map(); data.objects.forEach((o, i) => { const r = s.art[o.name]; if (r) art.set(i, { w: o.w, h: o.h, rows: r }); });
+	return patchGame(data.bytes, art, data.texts.filter(t => s.words[t.id]).map(t => ({ at: t.at, text: wrap(s.words[t.id]) })));
+}
+let wait; function refresh() { objects(); paint(); clearTimeout(wait); wait = setTimeout(() => { const l = game.level, on = game.x.info(2); game.x.saveNow(); game.open(build()); if (!on) { game.press(32, 1); setTimeout(() => game.press(32, 0), 60); } }, 250); }
+async function pick(id) {
+	cur = id; mem.set('last-game', id); [...$('games').children].forEach(b => b.setAttribute('aria-pressed', b.dataset.id == id)); document.querySelectorAll('.gname').forEach(e => e.textContent = GAMES.find(g => g[0] == id)[1]);
+	const d = await (await fetch(id + '.json')).json(); if (cur != id) return; data = d; for (const t of d.texts) t.text = t.text.replace(/\\n/g, '\n');
+	d.texts.sort((a, b) => ['title', 'author', 'controls'].includes(b.id) - ['title', 'author', 'controls'].includes(a.id)); d.bytes = un64(d.psd); obj = Math.max(0, d.objects.findIndex(o => /^(player|witch|firework)/i.test(o.name))); past = [];
+	const audio = game?.audio, mute = game?.mute; if (game) game.dead = true; game = new PlaydateGame($('lcd'), 'save-' + id); game.audio = audio; game.mute = !!mute; game.open(build()); game.start(); objects(); paint(); drawWords();
+}
+$('games').innerHTML = GAMES.map(g => `<button class="btn" data-id="${g[0]}">${g[1]}</button>`).join(''); $('games').onclick = e => { const b = e.target.closest('button'); if (b) pick(b.dataset.id); };
+const jump = d => { const l = Math.max(0, Math.min(game.levels - 1, (game.x.info(2) && game.level < 0 ? -1 : game.level) + d)); game.x.jump(l); };
+$('prev').onclick = () => jump(-1); $('next').onclick = () => jump(1); $('again').onclick = () => game.x.restart(); $('mute').onclick = e => { game.mute = !game.mute; e.target.setAttribute('aria-pressed', game.mute); };
+
+// ---- buttons, keys, crank
+document.querySelectorAll('[data-k]').forEach(b => { const k = +b.dataset.k; b.onpointerdown = e => { e.preventDefault(); b.setPointerCapture(e.pointerId); game.wake(); game.press(k, 1); }; b.onpointerup = b.onpointercancel = b.onlostpointercapture = () => game.press(k, 0); b.onkeydown = e => { if (e.key == 'Enter' || e.key == ' ') { e.preventDefault(); game.wake(); game.press(k, 1); game.press(k, 0); } }; });
+const KEYS = { ArrowLeft: 1, ArrowRight: 2, ArrowUp: 4, ArrowDown: 8, z: 16, x: 32, Enter: 32, ' ': 32, a: 1, d: 2, w: 4, s: 8 };
+let q = 0, played = true; // keys go to the game until something else on the page is used
+addEventListener('pointerdown', e => { played = !!e.target.closest('#hero'); });
+const typing = e => /TEXTAREA|INPUT|SELECT/.test(e.target.tagName) || (e.target.tagName == 'BUTTON' && /^(Enter| )$/.test(e.key));
+addEventListener('keydown', e => { if (!game || !played || typing(e) || e.ctrlKey || e.metaKey || e.altKey) return; const k = e.key.length == 1 ? e.key.toLowerCase() : e.key; if (k == 'q') { q = 1; return; } if (KEYS[k]) { e.preventDefault(); game.wake(); if (!e.repeat) game.press(KEYS[k], 1); } if (k == 'r') game.x.restart(); });
+addEventListener('keyup', e => { const k = e.key.length == 1 ? e.key.toLowerCase() : e.key; if (k == 'q') q = 0; if (KEYS[k]) game?.press(KEYS[k], 0); }); addEventListener('blur', () => { q = 0; if (game) game.held = 0; });
+let ang = 0, from = null; const turn = d => { ang += d; if (game) game.crank += d; const c = Math.cos(ang * Math.PI / 180); $('arm').setAttribute('transform', `translate(0 85) scale(1 ${Math.abs(c) < .12 ? .12 : c}) translate(0 -85)`); };
+const at = e => { const r = $('pd').getBoundingClientRect(), c = $('crank').getBoundingClientRect(); return Math.atan2(e.clientY - (c.top + c.height / 2), e.clientX - (c.left - 30)) * 180 / Math.PI; };
+$('crank').onpointerdown = e => { e.preventDefault(); $('crank').setPointerCapture(e.pointerId); from = at(e); game.wake(); };
+$('crank').onpointermove = e => { if (from == null) return; const a = at(e); let d = a - from; if (d > 180) d -= 360; if (d < -180) d += 360; from = a; turn(d * 2); }; $('crank').onpointerup = $('crank').onpointercancel = () => from = null;
+$('crank').onkeydown = e => { if (/^(Enter| |ArrowLeft|ArrowUp)$/.test(e.key)) { e.preventDefault(); turn(-30); } };
+setInterval(() => { if (q) turn(-12); }, 33);
+$('lcd').onpointerdown = () => { $('lcd').focus(); game.wake(); };
+addEventListener('pagehide', () => { try { game.x.saveNow(); } catch (e) { /* not open */ } });
+
+// ---- the sprite sheet
+const rows = o => load(cur).art[o.name] || Array(o.h).fill('.'.repeat(o.w));
+function show(c, r) { const w = r[0].length; if (c.width != w) c.width = w; if (c.height != r.length) c.height = r.length; const g = c.getContext('2d'); g.clearRect(0, 0, w, r.length); r.forEach((l, y) => { for (let x = 0; x < w; x++) if (l[x] != '.') { g.fillStyle = l[x] == '1' ? '#fff' : '#000'; g.fillRect(x, y, 1, 1); } }); }
+function colour(c, o) { const h = o.px.length || 5, w = o.px[0]?.length || 5; c.width = w; c.height = h; const g = c.getContext('2d'); o.px.forEach((l, y) => l.forEach((v, x) => { if (v >= 0) { g.fillStyle = o.colors[v] || '#888'; g.fillRect(x, y, 1, 1); } })); }
+function objects() {
+	const a = load(cur).art, box = $('objs');
+	if (box.dataset.g != cur) { box.dataset.g = cur; box.replaceChildren(...data.objects.map((o, i) => { const b = document.createElement('button'), c = document.createElement('canvas'), d = document.createElement('canvas'), t = document.createElement('div'); d.className = 'bw'; t.textContent = o.name.replace(/[:_]/g, ' '); colour(c, o); b.append(c, d, t); b.onclick = () => { obj = i; past = []; objects(); paint(); }; return b; })); }
+	data.objects.forEach((o, i) => { const b = box.children[i]; b.setAttribute('aria-pressed', i == obj); show(b.children[1], rows(o)); });
+}
+function paint() {
+	const o = data.objects[obj], r = rows(o), n = Math.max(12, Math.floor(480 / o.w)), c = $('big'); c.width = o.w * n; c.height = o.h * n; const g = c.getContext('2d');
+	r.forEach((l, y) => { for (let x = 0; x < o.w; x++) if (l[x] != '.') { g.fillStyle = l[x] == '1' ? '#fff' : '#000'; g.fillRect(x * n, y * n, n, n); } });
+	g.strokeStyle = 'rgba(128,110,160,.45)'; for (let i = 0; i <= o.w; i++) { g.beginPath(); g.moveTo(i * n, 0); g.lineTo(i * n, c.height); g.stroke(); } for (let i = 0; i <= o.h; i++) { g.beginPath(); g.moveTo(0, i * n); g.lineTo(c.width, i * n); g.stroke(); }
+	colour($('ref'), o); const one = document.createElement('canvas'); show(one, r); const t = $('tile'); t.width = o.w * 2; t.height = o.h * 2; const h = t.getContext('2d'); for (let i = 0; i < 4; i++) h.drawImage(one, i % 2 * o.w, (i >> 1) * o.h);
+	$('undo').disabled = !past.length; const done = data.objects.filter(p => load(cur).art[p.name]).length; if (!/^Sav/.test($('say').textContent) || !past.length) say(`${o.name}: ${load(cur).art[o.name] ? 'yours' : 'not drawn yet'}. ${done} of ${data.objects.length} drawn.`);
+}
+const set = r => { keep('art', data.objects[obj].name, r); refresh(); }, remember = () => { past.push(load(cur).art[data.objects[obj].name] || null); if (past.length > 200) past.shift(); };
+const TOOLS = [['1', 'White'], ['0', 'Black'], ['.', 'Erase'], ['f1', 'Fill white'], ['f0', 'Fill black']];
+$('tools').innerHTML = TOOLS.map(t => `<button class="btn" data-t="${t[0]}" aria-pressed="${t[0] == tool}">${t[1]}</button>`).join(''); $('tools').onclick = e => { const b = e.target.closest('button'); if (!b) return; tool = b.dataset.t; [...$('tools').children].forEach(x => x.setAttribute('aria-pressed', x == b)); };
+let pen = null; const spot = e => { const o = data.objects[obj], r = $('big').getBoundingClientRect(); return [Math.floor((e.clientX - r.left) / r.width * o.w), Math.floor((e.clientY - r.top) / r.height * o.h)]; };
+function dab(e) {
+	const o = data.objects[obj], [x, y] = spot(e), g = rows(o).map(l => [...l]); if (x < 0 || y < 0 || x >= o.w || y >= o.h) { pen = [x, y]; return; }
+	if (tool[0] == 'f') { const want = g[y][x], v = tool[1]; if (want != v) { const todo = [[x, y]]; while (todo.length) { const [a, b] = todo.pop(); if (g[b]?.[a] !== want) continue; g[b][a] = v; todo.push([a + 1, b], [a - 1, b], [a, b + 1], [a, b - 1]); } } }
+	else { let [a, b] = pen || [x, y]; const n = Math.max(Math.abs(x - a), Math.abs(y - b), 1); for (let i = 0; i <= n; i++) { const p = Math.round(a + (x - a) * i / n), q2 = Math.round(b + (y - b) * i / n); if (g[q2]?.[p]) g[q2][p] = tool; } }
+	pen = [x, y]; set(g.map(l => l.join('')));
+}
+$('big').onpointerdown = e => { e.preventDefault(); $('big').setPointerCapture(e.pointerId); remember(); pen = null; dab(e); }; $('big').onpointermove = e => { if (pen && tool[0] != 'f') dab(e); }; $('big').onpointerup = $('big').onpointercancel = () => pen = null;
+$('undo').onclick = () => { if (past.length) set(past.pop()); }; $('wipe').onclick = () => { remember(); set(null); };
+$('flip').onclick = () => { remember(); set(rows(data.objects[obj]).map(l => [...l].reverse().join(''))); };
+$('turn').onclick = () => { const r = rows(data.objects[obj]); if (r.length != r[0].length) return; remember(); set(r.map((_, y) => r.map((_, x) => r[r.length - 1 - x][y]).join(''))); };
+$('copy').onclick = () => { clip = rows(data.objects[obj]); say('Copied. Pick another sprite and paste.'); }; $('paste').onclick = () => { if (clip && clip.length == data.objects[obj].h) { remember(); set(clip); } };
+
+// ---- the words
+const LABEL = { title: 'Title', author: 'Maker line', controls: 'Controls, on the title screen', start: 'Menu: start', continue: 'Menu: continue', newgame: 'Menu: new game', levelselect: 'Level list heading', next: 'Under each message', paused: 'Pause heading', resume: 'Pause: go on', replay: 'Pause: start level again', toselect: 'Pause: to the level list', totitle: 'Pause: to the title', solved: 'Mark for a solved level', restart: 'System menu: restart' };
+function drawWords() {
+	if (!data) return; const w = load(cur).words;
+	$('words').replaceChildren(...data.texts.map(t => { const l = document.createElement('label'), long = /^message/.test(t.id), i = document.createElement(long ? 'textarea' : 'input'); l.textContent = LABEL[t.id] || t.id.replace(/^\w/, c => c.toUpperCase()); i.id = 'w-' + t.id.replace(' ', '-'); i.value = w[t.id] ?? t.text; if (!i.value) i.placeholder = 'Nothing yet'; i.oninput = () => { const v = i.value; keep('words', t.id, v && v != t.text ? v : null); clearTimeout(wait); wait = setTimeout(refresh, 500); }; l.append(i); return l; }));
+}
+PlaydateGame.load(un64(RUNTIME)).then(() => pick(GAMES.some(g => g[0] == mem.get('last-game')) ? mem.get('last-game') : 'charmroach')).then(connect).catch(e => say('Could not start: ' + e.message));
+}</script></body></html>

@@ -43,8 +43,9 @@ void ps_cancelAgain(void);                        // drop a half-finished "again
 int  ps_player(void);                             // first player cell, or -1
 int  ps_isSolved(int section);
 static inline uint32_t ps_obj(int cell, int word) { return G.cell[(uint32_t)cell * G.s + (uint32_t)word]; }
-static inline const char *ps_str(uint32_t off) { return G.str + off; }
-static inline const char *ps_text(int t) { return G.str + G.d[G.h->text + (uint32_t)t]; }
+// A string that starts with \1 has been replaced: five bytes of six bits each say where the new one is.
+static inline const char *ps_str(uint32_t off) { const char *s = G.str + off; if (*s != 1) return s; off = 0; for (int i = 1; i < 6; i++) off = off << 6 | (s[i] & 63); return G.str + off; }
+static inline const char *ps_text(int t) { return ps_str(G.d[G.h->text + (uint32_t)t]); }
 int  ps_hasContinue(void);
 
 size_t ps_saveSize(void);

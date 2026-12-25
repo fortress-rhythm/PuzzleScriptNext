@@ -60,9 +60,15 @@ function auto(ctx, state, scale) {
 			const v = g.px[y / scale | 0][x / scale | 0]; if (v === null) continue;
 			const l = level.get(v); mask[y * ow + x] = 1; white[y * ow + x] = l == 2 ? 1 : l == 0 ? 0 : (x + y) & 1;
 		}
+		// a mostly ground-coloured sprite gets a thin outline, or it could not be seen
+		if (!isBg) {
+			let n = 0, seen = 0; for (let k = 0; k < mask.length; k++) if (mask[k]) { n++; if (white[k] != ground) seen++; }
+			if (n && seen < n * 0.3) for (let y = 0; y < oh; y++) for (let x = 0; x < ow; x++) { const at = (a, b) => a >= 0 && b >= 0 && a < ow && b < oh && mask[b * ow + a]; if (mask[y * ow + x] && !(at(x - 1, y) && at(x + 1, y) && at(x, y - 1) && at(x, y + 1))) white[y * ow + x] = 1 - ground; }
+		}
 		return s;
 	});
-	return { cellW: S * scale, cellH: CH * scale, sprites, bgWhite, drawn: 0 };
+	let paper = 0; try { const c = state.metadata.background_color && rgba(toHex(pal, state.metadata.background_color)); if (c) paper = lum(c); } catch (e) { /* black */ }
+	return { cellW: S * scale, cellH: CH * scale, sprites, bgWhite, paperWhite: paper > 0.6, drawn: 0 };
 }
 
 // The largest whole multiple at which each level fits the 400x240 screen.
@@ -101,7 +107,7 @@ function build(ctx, state, artText) {
 	const base = auto(ctx, state, Math.max(1, Math.round(a.cellW / S)));
 	let drawn = 0;
 	const sprites = base.sprites.map(s => { const d = a.sprites.get(String(s.name).toLowerCase()); if (d && d.rows.length) { drawn++; return toSprite(s.name, d); } return s; });
-	return { cellW: a.cellW, cellH: a.cellH, sprites, bgWhite: base.bgWhite, drawn };
+	return { cellW: a.cellW, cellH: a.cellH, sprites, bgWhite: base.bgWhite, paperWhite: base.paperWhite, drawn };
 }
 function formatArt(art) {
 	return `cell ${art.cellW}x${art.cellH}\n` + art.sprites.map(s => `\nsprite ${s.name}${s.ox || s.oy ? ` ${s.ox} ${s.oy}` : ''}\n` + Array.from({ length: s.h }, (_, y) => Array.from({ length: s.w }, (_, x) => s.mask[y * s.w + x] ? s.white[y * s.w + x] ? '1' : '0' : '.').join('')).join('\n') + '\n').join('');

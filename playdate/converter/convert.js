@@ -7,8 +7,8 @@ const { makeEngine, compile } = require('./engine.js');
 const { emit, pack } = require('./emit.js');
 const art = require('./art.js'), sound = require('./sound.js');
 
-// words file: one "key: text" per line
-function parseWords(t) { const w = {}; for (const l of (t || '').replace(/\r/g, '').split('\n')) { const m = l.match(/^\s*([a-z]+)\s*:\s?(.*)$/i); if (m && m[2].trim() && !/^\s*#/.test(l)) w[m[1].toLowerCase()] = m[2].trimEnd(); } return w; }
+// words file: one "name: text" per line, such as "title: ..." or "message 3: ..."; \n starts a new line
+function parseWords(t) { const w = {}; for (const l of (t || '').replace(/\r/g, '').split('\n')) { const m = l.match(/^\s*([a-z]+(?: \d+)?)\s*:\s?(.*)$/i); if (m && m[2].trim() && !/^\s*#/.test(l)) w[m[1].toLowerCase()] = m[2].trimEnd(); } return w; }
 
 function convert(ctx, src, opt = {}) {
 	const { state, errors } = compile(ctx, src);
@@ -16,7 +16,7 @@ function convert(ctx, src, opt = {}) {
 	const a = art.build(ctx, state, opt.art);
 	const e = emit(ctx, state, a, parseWords(opt.words));
 	const data = pack(e, opt.silent ? e.sounds.map(() => ({ data: Buffer.alloc(0), rate: 11025 })) : sound.render(ctx, e.sounds));
-	return { data, state, art: a, sounds: e.sounds, errors, rules: [...state.rules, ...state.lateRules].reduce((n, g) => n + g.length, 0) };
+	return { data, state, art: a, sounds: e.sounds, texts: e.texts, errors, rules: [...state.rules, ...state.lateRules].reduce((n, g) => n + g.length, 0) };
 }
 module.exports = { convert, makeEngine, parseWords };
 

@@ -17,7 +17,8 @@ typedef struct {
 	uint32_t events, moveSfx, cantSfx, makeSfx, killSfx;
 	uint32_t levels, nLevels, sections, nSections, winLevel, links, nLinks;
 	uint32_t text, sprites, cellW, cellH, groups, font, meta, hasRandom;
-	uint32_t nSounds, sounds, bgWhite;             // sounds: {byte offset, byte length, rate}
+	uint32_t nSounds, sounds, bgWhite, paperWhite; // paperWhite: menus and borders are white
+	            // sounds: {byte offset, byte length, rate}
 } PsdHeader;
 
 // ruleset: {nGroups, groups, loopPoints, ends}; group: {random, nRules, rules}
