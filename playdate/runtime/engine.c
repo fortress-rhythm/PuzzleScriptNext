@@ -29,7 +29,9 @@ static uint32_t *board; static uint32_t bw, sw, stride;
 #define BOARD(id) (board + (id) * stride + sw + 1)
 typedef struct { uint32_t n, at; } Count; static Count *cnt; // for each of those bits: cells that have it, when it last changed
 static uint32_t *wordAt, *have;              // for each word of a cell: when anything in it last changed, and the bits some cell has
-static uint32_t now = 1, forgot = 1;         // counts changes; what was learned before "forgot" no longer holds
+#define LOG 2048
+static struct { uint16_t cell, word; uint32_t bits; } changes[LOG]; // the latest changes, by time
+static uint32_t now = 1, forgot = 1;         // now counts changes; for forgot see Known
 static uint32_t *rigidGI, *rigidMA;
 static uint16_t *xOf, *yOf;
 static uint32_t *startCells;
@@ -41,7 +43,7 @@ static inline void mark(Cells *s, uint32_t i) { uint32_t b = 1u << (i & 31); if 
 static void unmark(Cells *s) { while (s->n) s->bit[s->at[--s->n] >> 5] = 0; }
 static int *movers; static int nMovers;
 static uint32_t movedAt[64], nMoved; // where G.moved is set, if there are no more than 64 such places
-static uint32_t *cand; static uint16_t *playersAtStart; static uint32_t *colFill; static uint32_t *inside; // inside: for vertical rows of 2 to 8 cells, up then down, where they fit
+static uint32_t *cand; static uint16_t *playersAtStart, *near; static uint32_t *colFill, *seen, *picked; static uint32_t *inside; // inside: for vertical rows of 2 to 8 cells, up then down, where they fit
 static uint8_t *banned;
 
 typedef struct { uint16_t i, k1, k2; } Match;
@@ -75,7 +77,7 @@ static uint32_t rngBelow(uint32_t n) { // floor(uniform() * n), in doubles as th
 // ---------------------------------------------------------------- cells
 static inline void setWord(uint32_t i, uint32_t w, uint32_t v) {
 	uint32_t *c = &G.cell[i * G.s + w], x = *c ^ v; if (!x) return;
-	uint32_t bit = 1u << (i & 31), wi = i >> 5; *c = v; wordAt[w] = ++now; if (w < G.so) mark(&dirty, i);
+	uint32_t bit = 1u << (i & 31), wi = i >> 5; *c = v; wordAt[w] = ++now; changes[now % LOG].cell = (uint16_t)i; changes[now % LOG].word = (uint16_t)w; changes[now % LOG].bits = x; if (w < G.so) mark(&dirty, i);
 	while (x) {
 		uint32_t b = (uint32_t)__builtin_ctz(x); x &= x - 1; uint32_t id = w * 32 + b, *t = board + id * stride, left = t[sw + 1 + wi] ^= bit;
 		if (v >> b & 1) { if (!cnt[id].n++) have[w] |= 1u << b; t[wi >> 5] |= 1u << (wi & 31); } else { if (!--cnt[id].n) have[w] &= ~(1u << b); if (!left) t[wi >> 5] &= ~(1u << (wi & 31)); }
@@ -99,10 +101,12 @@ static inline uint32_t movOf(uint32_t i, uint32_t layer) { return G.cell[i * G.s
 
 // What was learned about each rule and rule group: "still" is the last time it was
 // tried and nothing came of it, and until something it reads changes it can be skipped.
-typedef struct { uint32_t still, reads, first, lack, count; } Known; // reads: offset in readPool of {n, {word, mask}...}; first: a group's first rule; for a rule, NOISY if it can be and MAY_IDLE.
-// lack: what a rule was missing altogether the last time (a filter entry); for a group, see groupLacks(). count: matches the last time
+typedef struct { uint32_t still, reads, first, lack, count, tried, bound; } Known; // reads: offset in readPool of {n, {word, mask}...}; first: a group's first rule; for a rule, NOISY, MAY_IDLE and LOCAL.
+// lack: what a rule was missing altogether the last time (a filter entry); for a group, see groupLacks(). count: matches the last time.
+// tried: when a rule's matches were last looked for and then all applied (0 if never).
+// bound: with local_radius, a rule also depends on where the player is, and what was learned before "forgot" does not hold
 static struct { Known *group, *rule; } known[2]; static uint32_t nKnown; static uint32_t *readPool;
-static void forgetAll(void) { for (uint32_t i = 0; i < nKnown; i++) known[0].group[i].still = 0; if (G.cell) { memset(wordAt, 0, G.s * 4); for (uint32_t i = 0; i < G.s * 32; i++) cnt[i].at = 0; } now = forgot = 1; }
+static void forgetAll(void) { for (uint32_t i = 0; i < nKnown; i++) known[0].group[i].still = known[0].group[i].tried = 0; if (G.cell) { memset(wordAt, 0, G.s * 4); for (uint32_t i = 0; i < G.s * 32; i++) cnt[i].at = 0; } now = forgot = 1; }
 // If every rule of a group lacks something, the group can wait until one of those things appears. They are kept after its "reads".
 static inline int groupLacks(const Known *k) { const uint32_t *r = readPool + k->reads, *m; uint32_t n = *r++; for (m = r + n * 2; n; n--, r += 2) if (have[r[0]] & *m++) return 0; return 1; }
 static __attribute__((noinline)) void noteLacks(Known *kg, const Known *kr, uint32_t n) {
@@ -113,21 +117,21 @@ static __attribute__((noinline)) void noteLacks(Known *kg, const Known *kr, uint
 	kg->lack = 1;
 }
 static inline int wordsUnchanged(const Known *k) { // a quicker, coarser test for groups, which read many things
-	const uint32_t *r = readPool + k->reads; if (k->still < forgot) return 0;
+	const uint32_t *r = readPool + k->reads; if (!k->still || (k->bound && k->still < forgot)) return 0;
 	for (uint32_t n = *r++; n; n--, r += 2) if (wordAt[r[0]] > k->still) return 0;
 	return 1;
 }
 static inline int unchanged(const Known *k) {
-	uint32_t t = k->still; if (t < forgot) return 0;
+	uint32_t t = k->still; if (!t || (k->bound && t < forgot)) return 0;
 	const uint32_t *r = readPool + k->reads;
 	for (uint32_t n = *r++; n; n--, r += 2) if (wordAt[r[0]] > t) for (uint32_t m = r[1]; m; m &= m - 1) if (cnt[r[0] * 32 + (uint32_t)__builtin_ctz(m)].at > t) return 0;
 	return 1;
 }
 
 static void freeBoard(void) {
-	void *p[] = { G.cell, board, cnt, wordAt, have, rigidGI, rigidMA, xOf, yOf, startCells, turnStart, movers, cand, dirty.bit, dirty.at, stale.bit, stale.at, playersAtStart, G.moved, colFill, inside };
+	void *p[] = { G.cell, board, cnt, wordAt, have, rigidGI, rigidMA, xOf, yOf, startCells, turnStart, movers, cand, dirty.bit, dirty.at, stale.bit, stale.at, playersAtStart, near, seen, picked, G.moved, colFill, inside };
 	for (unsigned i = 0; i < sizeof p / sizeof *p; i++) if (p[i]) pl_free(p[i]);
-	G.cell = 0; board = wordAt = have = rigidGI = rigidMA = 0; cnt = 0; xOf = yOf = 0; startCells = turnStart = inside = 0; movers = 0; cand = 0; playersAtStart = 0; colFill = 0; memset(&dirty, 0, sizeof dirty); memset(&stale, 0, sizeof stale); topKnown = 0; G.moved = 0; G.anyMoved = 0; nMoved = 0;
+	G.cell = 0; board = wordAt = have = rigidGI = rigidMA = 0; cnt = 0; xOf = yOf = 0; startCells = turnStart = inside = 0; movers = 0; cand = 0; playersAtStart = near = 0; colFill = seen = picked = 0; memset(&dirty, 0, sizeof dirty); memset(&stale, 0, sizeof stale); topKnown = 0; G.moved = 0; G.anyMoved = 0; nMoved = 0;
 }
 static void makeBoard(int w, int h) { // RebuildLevelArrays
 	if (G.cell && G.w == w && G.hgt == h) return;
@@ -137,7 +141,7 @@ static void makeBoard(int w, int h) { // RebuildLevelArrays
 	G.cell = zalloc(n * G.s * 4); board = zalloc((size_t)G.s * 32 * stride * 4); colFill = zalloc((size_t)h * 4); cnt = zalloc((size_t)G.s * 32 * sizeof(Count)); wordAt = zalloc((size_t)G.s * 4); have = zalloc((size_t)G.s * 4);
 	if (H->nRigid) { rigidGI = zalloc(n * G.sm * 4); rigidMA = zalloc(n * G.sm * 4); }
 	xOf = zalloc(n * 2); yOf = zalloc(n * 2); startCells = zalloc(n * G.s * 4); turnStart = zalloc(n * G.so * 4);
-	movers = zalloc(n * sizeof(int)); cand = zalloc(bw * 4); dirty.bit = zalloc(bw * 4); dirty.at = zalloc(n * 2); stale.bit = zalloc(bw * 4); stale.at = zalloc(n * 2); playersAtStart = zalloc(n * 2); G.moved = zalloc(n * H->nLayers);
+	movers = zalloc(n * sizeof(int)); cand = zalloc(bw * 4); dirty.bit = zalloc(bw * 4); dirty.at = zalloc(n * 2); stale.bit = zalloc(bw * 4); stale.at = zalloc(n * 2); playersAtStart = zalloc(n * 2); near = zalloc(n * 2); seen = zalloc(bw * 4); picked = zalloc(bw * 4); G.moved = zalloc(n * H->nLayers);
 	for (int i = 0; i < G.n; i++) { xOf[i] = (uint16_t)(i / h); yOf[i] = (uint16_t)(i % h); }
 	inside = zalloc(14 * bw * 4);
 	for (int i = 0; i < G.n; i++) for (int k = 0; k < 7; k++) { if (yOf[i] > k) inside[(uint32_t)(k * 2) * bw + ((uint32_t)i >> 5)] |= 1u << (i & 31); if (yOf[i] < h - 1 - k) inside[(uint32_t)(k * 2 + 1) * bw + ((uint32_t)i >> 5)] |= 1u << (i & 31); }
@@ -425,15 +429,53 @@ static void queueCommands(const uint32_t *r) { // Rule.queueCommands
 }
 
 // ---------------------------------------------------------------- rule groups
-enum { CHANGED = 1, NOISY = 2, MAY_IDLE = 4 }; // NOISY: did something a second try could do again, such as queue a command. MAY_IDLE: see idle()
+enum { CHANGED = 1, NOISY = 2, MAY_IDLE = 4, LOCAL = 8 }; // NOISY: did something a second try could do again, such as queue a command. MAY_IDLE: see idle(). LOCAL: see matchNear()
+static int wouldChange(uint32_t q, uint32_t i) { // without randomness
+	const uint32_t *p = D + q, *c = G.cell + i * G.s; if (!q) return 0;
+	for (uint32_t n = p[0]; n; n--, p += 3) if (((c[p[4]] & ~p[5]) | p[6]) != c[p[4]]) return 1;
+	return 0;
+}
+// For a rule of one plain row whose matches were all applied before: those that touch nothing changed since
+// would do nothing again. So look only around the changes, and then around the matches found there, as
+// applying one can give an overlapping one something to do. Returns the number of matches, or NONE to look everywhere.
+static __attribute__((noinline)) uint32_t matchNear(const uint32_t *r, const Known *k) {
+	const uint32_t *row = D + r[3], *reads = readPool + k->reads; uint32_t dir = r[0] & 255, len = row[0] & 255, n = 0, limit = bw / 4 + 3, nr = *reads++, start = arenaTop, found = 0;
+	int dx = dir == 4 ? -1 : dir == 8, dy = dir == 1 ? -1 : dir == 2, d = dx * G.hgt + dy, active = 0, full = 0;
+	if (limit > (uint32_t)G.n) limit = (uint32_t)G.n;
+	#define NEAR(i) do { uint32_t I = (i), B = 1u << (I & 31); if (!(seen[I >> 5] & B)) { if (n == limit) full = 1; else { seen[I >> 5] |= B; near[n++] = (uint16_t)I; } } } while (0)
+	for (uint32_t t = k->tried + 1; t <= now && !full; t++) for (uint32_t c = 0, w = changes[t % LOG].word; c < nr; c++) if (reads[c * 2] == w) { if (reads[c * 2 + 1] & changes[t % LOG].bits) NEAR(changes[t % LOG].cell); break; }
+	for (uint32_t from = 0, grown = 0; from < n && !full;) {
+		for (; from < n; from++) for (int j = 0; j < (int)len; j++) { // every place where the row would cover this cell
+			int x = xOf[near[from]] - j * dx, y = yOf[near[from]] - j * dy, ex = x + (int)(len - 1) * dx, ey = y + (int)(len - 1) * dy; uint32_t i = (uint32_t)(near[from] - j * d), c = 0;
+			if (x < 0 || y < 0 || ex < 0 || ey < 0 || x >= G.w || ex >= G.w || y >= G.hgt || ey >= G.hgt || (picked[i >> 5] >> (i & 31) & 1)) continue;
+			while (c < len && cellMatches(row[2 + c], (uint32_t)((int)i + (int)c * d))) c++;
+			if (c < len) continue;
+			for (c = 0; c < len && !active; c++) active = wouldChange(D[row[2 + c] + 1], (uint32_t)((int)i + (int)c * d));
+			picked[i >> 5] |= 1u << (i & 31); found++; pushMatch(i, 0, 0);
+		}
+		if (active && len > 1) for (; grown < found && !full; grown++) for (uint32_t c = 0; c < len; c++) NEAR((uint32_t)(arena[start + grown].i + (int)c * d));
+	}
+	while (n) seen[near[--n] >> 5] = 0;
+	for (uint32_t m = 0; m < found; m++) picked[arena[start + m].i >> 5] = 0;
+	if (full || !active) { arenaTop = start; return full ? NONE : 0; }
+	for (uint32_t j = start + 1; j < arenaTop; j++) { Match v = arena[j]; uint32_t q = j; for (; q > start && arena[q - 1].i > v.i; q--) arena[q] = arena[q - 1]; arena[q] = v; }
+	if (dir > 2 && found > 1) byLine(start, found);
+	return found;
+}
 static int tryApply(const uint32_t *r, Known *k) { // Rule.tryApply
 	if (k->lack && missing(D + k->lack)) return 0;
 	if (unchanged(k)) return 0;
-	k->lack = 0;
-	if (k->first & MAY_IDLE && k->count > 3 && idle(r)) { k->still = now; return 0; } // worth asking only after a try with several matches
-	k->count = 0;
 	uint32_t mark = arenaTop, then = now; Matches m; int res = 0;
-	if (!findMatches(r, &m, k)) { arenaTop = mark; k->still = now; return 0; }
+	k->lack = 0; m.count[0] = NONE;
+	if (k->first & LOCAL && k->tried && now - k->tried <= bw + 8 && now - k->tried < LOG) {
+		m.n = 1; m.start[0] = mark; m.count[0] = matchNear(r, k);
+		if (!m.count[0]) { k->tried = k->still = now; return 0; }
+	}
+	if (m.count[0] == NONE) {
+		if (k->first & MAY_IDLE && k->count > 3 && idle(r)) { k->tried = k->still = now; return 0; } // worth asking only after a try with several matches
+		k->count = 0;
+		if (!findMatches(r, &m, k)) { arenaTop = mark; k->tried = k->still = now; return 0; }
+	}
 	k->count = m.count[0]; for (uint32_t i = 1; i < m.n; i++) k->count *= m.count[i];
 	if (r[0] >> 8 & RULE_REPLACES) {
 		uint32_t at[MAX_ROWS] = { 0 }; Match t[MAX_ROWS];
@@ -444,7 +486,7 @@ static int tryApply(const uint32_t *r, Known *k) { // Rule.tryApply
 			if (i == m.n) break;
 		}
 	}
-	arenaTop = mark; queueCommands(r);
+	arenaTop = mark; queueCommands(r); k->tried = then;
 	if (res) return CHANGED;
 	if (k->first & NOISY) return NOISY;
 	k->still = now; return 0;
@@ -919,7 +961,9 @@ static int makeKnown(void) { // which parts of a cell each rule and group depend
 		for (int k = 0; k < 2; k++) for (uint32_t i = 0, ri = 0; i < ng[k]; i++) {
 			const uint32_t *g = D + D[sets[k] + 1] + i * 3; uint32_t all[64] = { 0 }; known[k].group[i].first = ri;
 			for (uint32_t j = 0; j < g[1]; j++, ri++) {
-				const uint32_t *r = D + D[g[2] + j]; uint32_t mask[64] = { 0 }; int noisy = r[1] || (r[0] >> 16 & 255), sure = !(r[0] >> 8 & RULE_REPLACES);
+				const uint32_t *r = D + D[g[2] + j]; uint32_t mask[64] = { 0 }; int noisy = r[1] || (r[0] >> 16 & 255), sure = !(r[0] >> 8 & RULE_REPLACES), plain = r[0] >> 24 == 1 && !(D[r[3]] >> 8 & 255) ;
+				uint32_t bound = 0; for (uint32_t q = 0; q < r[0] >> 24; q++) if (D[H->meta + M_LOCAL_RADIUS] != NONE && !(r[0] >> 8 & RULE_GLOBAL) && !(D[r[3 + q]] >> 8 & 255)) bound = 1;
+				if (bound) { known[k].rule[ri].bound = known[k].group[i].bound = 1; plain = 0; }
 				for (uint32_t q = 0; q < r[0] >> 24; q++) for (uint32_t row = r[3 + q], c = 0; c < (D[row] & 255); c++) {
 					if (D[row] >> 8 & 255 || (D[row] & 255) > 8) sure = 1;
 					const uint32_t *p = D + D[row + 2 + c], *e = D + p[1]; uint32_t n = p[0] & 255, any = p[0] >> 8; if (p[1] && (e[1] || e[2])) noisy = 1;
@@ -931,7 +975,7 @@ static int makeKnown(void) { // which parts of a cell each rule and group depend
 					for (; any; any--) for (n = *p++; n; n--, p += 2) mask[p[0]] |= p[1];
 				}
 				for (uint32_t w = 0; w < G.s; w++) all[w] |= mask[w];
-				known[k].rule[ri].first = noisy ? NOISY : sure ? 0 : MAY_IDLE; known[k].rule[ri].reads = at; at = putReads(mask, at, write);
+				known[k].rule[ri].first = noisy ? NOISY : (sure ? 0 : MAY_IDLE) | (plain ? LOCAL : 0); known[k].rule[ri].reads = at; at = putReads(mask, at, write);
 			}
 			known[k].group[i].reads = at; at = putReads(all, at, write); for (uint32_t w = 0; w < G.s; w++) at += all[w] != 0;
 		}
