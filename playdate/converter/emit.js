@@ -3,10 +3,11 @@
 // except the string pool and the sound data, which are bytes at the end.
 'use strict';
 
+const { usesMouse } = require('./mouse.js');
 const META = ['noundo', 'norestart', 'again', 'realtime', 'repeat', 'flick', 'zoom', 'smooth', 'smoothBound', 'smoothSpeed', 'smoothFlick',
 	'runOnStart', 'requireMove', 'noaction', 'norepeatAction', 'throttle', 'localRadius', 'allowUndoLevel', 'levelSelect', 'levelSelectLock',
 	'unlockAhead', 'unlockRollover', 'continueIsSelect', 'skipTitle', 'pause', 'tween', 'animate', 'align', 'statusLine', 'minCell', 'mouse',
-	'easing', 'snap', 'twiddle'];
+	'easing', 'snap', 'twiddle', 'mouseLeft', 'mouseRight', 'mouseDrag', 'mouseRdrag', 'mouseUp', 'mouseRup'];
 const M = Object.fromEntries(META.map((k, i) => [k, i]));
 const EVENTS = ['titlescreen', 'startgame', 'cancel', 'endgame', 'startlevel', 'undo', 'restart', 'endlevel', 'showmessage', 'closemessage'];
 for (let i = 0; i <= 100; i++) EVENTS.push('sfx' + i);
@@ -51,7 +52,7 @@ function metaValues(m) {
 	if (m.level_select_unlocked_rollover !== undefined) v[M.unlockRollover] = parseInt(m.level_select_unlocked_rollover) || 0;
 	v[M.align] = m.message_text_align == 'left' ? 1 : m.message_text_align == 'right' ? 2 : 0;
 	if (m.min_cell_size !== undefined) v[M.minCell] = parseInt(m.min_cell_size) || 0;
-	if (m.mouse_left || m.mouse_up || m.mouse_drag || m.mouse_clicks) v[M.mouse] = 1;
+	if (usesMouse(m)) v[M.mouse] = 1;
 	v[M.easing] = Math.max(0, EASE.indexOf(m.tween_easing));
 	if (m.tween_snap) v[M.snap] = m.tween_snap;
 	if (m.runtime_metadata_twiddling !== undefined) v[M.twiddle] = 1;
@@ -62,14 +63,20 @@ const TWIDDLE = { key_repeat_interval: ['repeat'], realtime_interval: ['realtime
 	smoothscreen: ['smooth', 'smoothBound', 'smoothSpeed', 'smoothFlick'], noundo: ['noundo'], norestart: ['norestart'], message_text_align: ['align'],
 	background_color: [], text_color: [], color_palette: [] };
 
-function emit(ctx, state, art, words) {
+function emit(ctx, state, art, words, opt = {}) {
 	const B = new Blob32(), warn = [];
 	const SO = state.STRIDE_OBJ, SM = state.STRIDE_MOV, NL = state.collisionLayers.length;
 	const vec = (b, n) => { const a = []; for (let i = 0; i < n; i++) a.push((b && b.data[i]) >>> 0); return a; };
-	const defaults = metaValues(state.default_metadata);
+	const defaults = metaValues(state.default_metadata), md0 = state.default_metadata, clicks = md0.mouse_clicks;
+	if (defaults[M.mouse] == 1) {
+		const put = (slot, key, id, other) => { if (key in md0 && id != null) defaults[M[slot]] = id; else if (other) defaults[M[slot]] = other; };
+		put('mouseLeft', 'mouse_left', state.lmbID, clicks && 0xfffffffe); put('mouseRight', 'mouse_right', state.rmbID, clicks && 0xfffffffd);
+		put('mouseDrag', 'mouse_drag', state.dragID); put('mouseRdrag', 'mouse_rdrag', state.rdragID); put('mouseUp', 'mouse_up', state.lmbupID); put('mouseRup', 'mouse_rup', state.rmbupID);
+		if (opt.keysPlay) defaults[M.mouse] = 0;
+	}
 	const sounds = [], soundId = s => { const k = String(s); let i = sounds.indexOf(k); if (i < 0) i = sounds.push(k) - 1; return i; };
 	ctx.__ww = null; const wordwrap = ctx.run('wordwrap'), centerText = ctx.run('centerText');
-	const wrap = (s, n, nl) => (wordwrap(s, n, nl) || []).filter(x => x != null);
+	const wrap = (s, n, nl) => (wordwrap(s, n, nl) || []).map(x => x == null ? '' : x); // an empty line comes back as null
 	const W = words || {}, texts = [], seen = new Map(), counts = {};
 	// Every word the player can read goes through here. It gets a name ("message 3")
 	// under which the game's words file can replace it.
@@ -79,7 +86,7 @@ function emit(ctx, state, art, words) {
 		const at = B.string(fit(W[id] !== undefined ? W[id].replace(/\\n/g, '\n') : s), true); seen.set(key, at);
 		texts.push({ id, text: s, at }); return at;
 	};
-	const message = s => word('message ', s, t => wrap(t, 34, true).slice(0, 12).join('\n'));
+	const message = s => word('message ', s, t => wrap(t, 34, true).join('\n')); // the runtime pages what does not fit
 
 	const H = B.reserve(64); // header, filled at the end
 	const h = i => v => { B.w[H + i] = v >>> 0; };
@@ -225,13 +232,20 @@ function emit(ctx, state, art, words) {
 	}
 	const fontOff = B.put([glyphs.length, ...glyphs.flatMap(g => [g[0], g[1] | g[2] << 5 | g[3] << 10 | g[4] << 15 | g[5] << 20 | g[6] << 25, g[7] | g[8] << 5 | g[9] << 10 | g[10] << 15 | g[11] << 20 | g[12] << 25])]);
 	const metaOff = B.put(defaults);
+	// Object animations are named in the sounds section: afx:slide, afx:turn=.25,0 ...
+	const AFX = ['slide', 'zoom', 'fade', 'turn', 'ease'], aliases = ['', ...EASE];
+	const afx = B.put(sounds.map(s => {
+		if (!String(s).startsWith('afx')) return 0;
+		const f = String(s).split(':').slice(1).map(x => x.split('=')).filter(x => AFX.includes(x[0]) && (x[0] != 'ease' || x[1]));
+		return B.put([f.length, ...f.flatMap(([n, v]) => { const a = !v ? [] : n == 'ease' ? [Math.max(0, EASE.indexOf(aliases[v] || v))] : v.split(',').map(p => Math.round((parseFloat(p) || 0) * 65536)); return [AFX.indexOf(n), a.length, ...a]; })]);
+	}));
 	const hasRandom = [...state.rules, ...state.lateRules].some(g => g[0].isRandom || g.some(r => r.patterns.some(p => p.some(c => !isEll(c) && c.replacement && !(c.replacement.randomEntityMask.iszero() && c.replacement.randomDirMask.iszero())))));
 	const win = state.winSection ? state.winSection.firstLevel : NONE;
 	const nextIsWin = names; void nextIsWin;
 
 	const head = [0x44505350, 1, B.w.length, 0, state.objectCount, SO, SM, NL, B.put(vec(state.playerMask, SO)), layers, objLayer, early, late, rigidGroups, state.rigidGroupIndex_to_GroupIndex.length,
 		wins, state.winconditions.length, evs, moveSfx, cantSfx, makeSfx, killSfx, levelTab, levels.length, sections, state.sections.length, win, links, (state.links || []).length,
-		text, spr, art.cellW, art.cellH, groups, fontOff, metaOff, hasRandom ? 1 : 0, sounds.length, 0, art.bgWhite ? 1 : 0, art.paperWhite ? 1 : 0];
+		text, spr, art.cellW, art.cellH, groups, fontOff, metaOff, hasRandom ? 1 : 0, sounds.length, 0, art.bgWhite ? 1 : 0, art.paperWhite ? 1 : 0, afx, state.sprite_size || 5, state.cell_height || state.sprite_size || 5];
 	// the sound table is filled in by pack()
 	const soundTab = B.reserve(sounds.length * 3); head[38] = soundTab;
 	head[2] = B.w.length; head[3] = B.strLen;

@@ -29,6 +29,8 @@ static uint32_t *startCells; static uint32_t *turnStart;
 static int *movers; static int nMovers;
 static uint32_t *cand; static uint16_t *playersAtStart;
 static uint8_t *banned;
+static uint8_t *newMoved; static int anyNew;       // this turn's slides, shown only if the turn is finished
+static Fx fxA[MAX_FX], fxB[MAX_FX], *newFx = fxB; static int nNewFx, fxOnMake, dryTurn;
 
 typedef struct { uint16_t i, k1, k2; } Match;
 static Match *arena; static uint32_t arenaCap, arenaTop;
@@ -69,9 +71,9 @@ static void rebuildBoards(void) {
 static inline uint32_t movOf(uint32_t i, uint32_t layer) { return G.cell[i * G.s + G.so + (layer >> 2)] >> ((layer & 3) * 8) & 255u; }
 
 static void freeBoard(void) {
-	void *p[] = { G.cell, board, cnt, rigidGI, rigidMA, xOf, yOf, startCells, turnStart, movers, cand, playersAtStart, G.moved };
+	void *p[] = { G.cell, board, cnt, rigidGI, rigidMA, xOf, yOf, startCells, turnStart, movers, cand, playersAtStart, G.moved, newMoved };
 	for (unsigned i = 0; i < sizeof p / sizeof *p; i++) if (p[i]) pl_free(p[i]);
-	G.cell = 0; board = cnt = rigidGI = rigidMA = 0; xOf = yOf = 0; startCells = turnStart = 0; movers = 0; cand = 0; playersAtStart = 0; G.moved = 0;
+	G.cell = 0; board = cnt = rigidGI = rigidMA = 0; xOf = yOf = 0; startCells = turnStart = 0; movers = 0; cand = 0; playersAtStart = 0; G.moved = newMoved = 0; G.anyMoved = anyNew = 0; G.nFx = 0;
 }
 static void makeBoard(int w, int h) { // RebuildLevelArrays
 	if (G.cell && G.w == w && G.hgt == h) return;
@@ -81,8 +83,19 @@ static void makeBoard(int w, int h) { // RebuildLevelArrays
 	G.cell = zalloc(n * G.s * 4); board = zalloc((size_t)G.s * 32 * bw * 4); cnt = zalloc((size_t)G.s * 32 * 4);
 	if (H->nRigid) { rigidGI = zalloc(n * G.sm * 4); rigidMA = zalloc(n * G.sm * 4); }
 	xOf = zalloc(n * 2); yOf = zalloc(n * 2); startCells = zalloc(n * G.s * 4); turnStart = zalloc(n * G.so * 4);
-	movers = zalloc(n * sizeof(int)); cand = zalloc(bw * 4); playersAtStart = zalloc(n * 2); G.moved = zalloc(n * H->nLayers);
+	movers = zalloc(n * sizeof(int)); cand = zalloc(bw * 4); playersAtStart = zalloc(n * 2); G.moved = zalloc(n * H->nLayers); newMoved = zalloc(n * H->nLayers);
 	for (int i = 0; i < G.n; i++) { xOf[i] = (uint16_t)(i / h); yOf[i] = (uint16_t)(i % h); }
+}
+static void addFx(int cell, uint32_t obj, uint32_t seed, int kind, uint32_t dir) {
+	if (dryTurn) return;
+	int k = 0; while (k < nNewFx && (newFx[k].cell != cell || newFx[k].obj != obj)) k++;
+	if (k < MAX_FX) { Fx f = { cell, obj, seed & 0x7fffffffu, (uint8_t)kind, (uint8_t)dir }; newFx[k] = f; if (k == nNewFx) nNewFx++; }
+}
+static void noteMade(int cell, uint32_t w, uint32_t made, uint32_t killed) { // for games that animate objects appearing or going
+	for (int kind = FX_CREATE; kind <= FX_DESTROY; kind++) {
+		const uint32_t *fx = D + (kind == FX_CREATE ? H->makeSfx : H->killSfx); uint32_t bits = kind == FX_CREATE ? made : killed;
+		for (uint32_t k = *fx++; k; k--, fx += 4) if (fx[3] >> 31 && fx[0] >> 5 == w && bits >> (fx[0] & 31) & 1) addFx(cell, fx[0], fx[3], kind, 0);
+	}
 }
 static int hasPlayer(uint32_t i) { const uint32_t *p = D + H->playerMask, *c = G.cell + i * G.s; for (uint32_t w = 0; w < G.so; w++) if (c[w] & p[w]) return 1; return 0; }
 int ps_player(void) { for (int i = 0; i < G.n; i++) if (hasPlayer((uint32_t)i)) return i; return -1; }
@@ -200,7 +213,7 @@ static int replaceCell(uint32_t q, uint32_t i, uint32_t rigid) { // CellPattern.
 	if (!q) return 0;
 	const uint32_t *p = D + q; uint32_t nw = p[0], ne = p[1], nd = p[2], lm = p[3]; const uint32_t *t = p + 4, *ents = t + nw * 3, *dirs = ents + ne;
 	uint32_t *c = G.cell + i * G.s; int changed = 0;
-	#define APPLY(w, v) do { uint32_t W = (w), V = (v), O = c[W]; if (V != O) { changed = 1; if (W < G.so) { sfxMade[W] |= V & ~O; sfxKilled[W] |= O & ~V; } setWord(i, W, V); } } while (0)
+	#define APPLY(w, v) do { uint32_t W = (w), V = (v), O = c[W]; if (V != O) { changed = 1; if (W < G.so) { sfxMade[W] |= V & ~O; sfxKilled[W] |= O & ~V; if (fxOnMake) noteMade((int)i, W, V & ~O, O & ~V); } setWord(i, W, V); } } while (0)
 	if (!ne && !nd) for (; nw; nw--, t += 3) APPLY(t[0], (c[t[0]] & ~t[1]) | t[2]);
 	else {
 		uint32_t clr[64], set[64]; memset(clr, 0, G.s * 4); memset(set, 0, G.s * 4);
@@ -329,7 +342,6 @@ static void applyRules(uint32_t set, const uint8_t *ban) { // applyRules
 #define MAX_SEEDS 64
 static uint32_t seedsMove[MAX_SEEDS], seedsCant[MAX_SEEDS]; static int nMove, nCant;
 static void addSeed(uint32_t *l, int *n, uint32_t s) {
-	if (s >> 31) return; // an afx animation, not a sound
 	 for (int i = 0; i < *n; i++) if (l[i] == s) return; if (*n < MAX_SEEDS) l[(*n)++] = s; }
 
 static int resolveMovements(uint8_t *ban, int dry) { // resolveMovements
@@ -353,10 +365,10 @@ static int resolveMovements(uint8_t *ban, int dry) { // resolveMovements
 					// The engine re-reads the cell's movements here through a pool of three
 					// buffers, so the third read lands on the one this loop is working from.
 					if (++reads == 3) { reads = 0; for (uint32_t w = 0; w < sm; w++) mm[w] = c[so + w]; }
-					if (movOf(i, l) & fx[2]) addSeed(seedsMove, &nMove, fx[3]);
+					if (movOf(i, l) & fx[2]) { if (fx[3] >> 31) addFx((int)t, fx[0], fx[3], FX_MOVE, dir); else addSeed(seedsMove, &nMove, fx[3]); }
 				}
 				if (t != i) for (uint32_t w = 0; w < so; w++) { uint32_t e = c[w] & lm[w]; if (e) { setWord(i, w, c[w] & ~lm[w]); setWord(t, w, tc[w] | e); } }
-				if (!dry && G.moved) { G.moved[t * NL + l] = (uint8_t)dir; G.anyMoved = 1; }
+				if (!dry && newMoved) { newMoved[t * NL + l] = (uint8_t)dir; anyNew = 1; }
 				mm[l >> 2] &= ~(dir << ((l & 3) * 8)); moved = 1;
 			}
 			for (uint32_t w = 0; w < sm; w++) if (mm[w] != c[so + w]) setWord(i, so + w, mm[w]);
@@ -378,7 +390,7 @@ static int resolveMovements(uint8_t *ban, int dry) { // resolveMovements
 				}
 			}
 		}
-		const uint32_t *fx = cant; for (uint32_t k = nc; k; k--, fx += 4) if ((c[fx[0] >> 5] >> (fx[0] & 31) & 1) && (mm[fx[1] >> 2] >> ((fx[1] & 3) * 8) & 255 & fx[2])) addSeed(seedsCant, &nCant, fx[3]);
+		const uint32_t *fx = cant; for (uint32_t k = nc; k; k--, fx += 4) if ((c[fx[0] >> 5] >> (fx[0] & 31) & 1) && (mm[fx[1] >> 2] >> ((fx[1] & 3) * 8) & 255 & fx[2])) { if (fx[3] >> 31) addFx((int)i, fx[0], fx[3], FX_CANT, mm[fx[1] >> 2] >> ((fx[1] & 3) * 8) & 255); else addSeed(seedsCant, &nCant, fx[3]); }
 		for (uint32_t w = 0; w < sm; w++) if (c[so + w]) setWord(i, so + w, 0);
 	}
 	if (rigidMA) { memset(rigidMA, 0, (size_t)G.n * sm * 4); memset(rigidGI, 0, (size_t)G.n * sm * 4); }
@@ -427,7 +439,11 @@ static void popUndo(void) {
 	}
 	undoBytes -= s->bytes; pl_free(s); undoTop = o; G.undoCount--;
 }
-static void clearMoved(void) { if (G.anyMoved && G.moved) memset(G.moved, 0, (size_t)G.n * H->nLayers); G.anyMoved = 0; }
+static void clearMoved(void) { if (G.anyMoved && G.moved) memset(G.moved, 0, (size_t)G.n * H->nLayers); G.anyMoved = 0; G.nFx = 0; }
+static void clearNew(void) { if (anyNew && newMoved) memset(newMoved, 0, (size_t)G.n * H->nLayers); anyNew = 0; nNewFx = 0; }
+static void showMoved(void) { // the turn is finished: its slides replace the last ones
+	uint8_t *m = G.moved; int a = G.anyMoved; Fx *f = G.fx; G.moved = newMoved; G.anyMoved = anyNew; newMoved = m; anyNew = a; G.fx = newFx; G.nFx = nNewFx; newFx = f; nNewFx = 0; G.turns++;
+}
 
 static void restoreLevel(const Snapshot *s, int resetTween) { // restoreLevel
 	if (resetTween) clearMoved();
@@ -490,12 +506,14 @@ static int camFlick(int t, int level, int screen, int bound) {
 	return cell * bound + screen / 2;
 }
 static void initCamera(void) {
+	G.camJumps++;
 	uint32_t v = G.meta[M_SMOOTH]; if (v == NONE || !G.cell) return;
 	int sw = (int)(v >> 16), sh = (int)(v & 0xffff), bw_ = (int)(G.meta[M_SMOOTH_BOUND] >> 16), bh = (int)(G.meta[M_SMOOTH_BOUND] & 0xffff), p = ps_player(), fl = G.meta[M_SMOOTH_FLICK] == 1;
 	if (p < 0) return;
 	int x = xOf[p], y = yOf[p];
 	G.camX = fl ? camFlick(x, G.w, sw, bw_) : camPos(x, G.w, sw); G.camY = fl ? camFlick(y, G.hgt, sh, bh) : camPos(y, G.hgt, sh); G.camValid = 1;
 }
+void ps_recentre(void) { initCamera(); }
 static void updateCamera(void) {
 	uint32_t v = G.meta[M_SMOOTH]; if (v == NONE) return;
 	int p = ps_player(); if (p < 0 || !G.camValid) return;
@@ -533,11 +551,13 @@ static uint32_t levelSection(int l) { const uint32_t *p = D + D[H->levels + (uin
 int ps_isSolved(int s) { for (int i = 0; i < G.nSolved; i++) if (G.solved[i] == (uint32_t)s) return 1; return 0; }
 static void solve(uint32_t s) { if (s != NONE && !ps_isSolved((int)s) && G.nSolved <= (int)H->nSections) G.solved[G.nSolved++] = s; } // setSectionSolved
 
+int ps_linked(void) { return nLinkStack > 0; }
 void ps_toTitle(void) { // goToTitleScreen
+	if (nLinkStack) { G.curLevel = linkStack[0].back->level; clearLinks(); } // as the original reads its last save back
 	G.againing = 0; G.messageText = 0; G.statusText = 0; G.titleScreen = 1; G.textMode = 1;
 	memcpy(G.meta, D + H->meta, sizeof G.meta); G.wantScreen = SCREEN_TITLE; G.titleMode = ps_hasContinue();
 }
-static void toSelect(void) { // gotoLevelSelectScreen
+void ps_toSelect(void) { // gotoLevelSelectScreen
 	if (G.meta[M_LEVEL_SELECT] == NONE) { ps_toTitle(); return; }
 	G.titleMode = 2; G.titleScreen = 1; G.textMode = 1; G.againing = 0; G.messageText = 0;
 	memcpy(G.meta, D + H->meta, sizeof G.meta); G.wantScreen = SCREEN_SELECT;
@@ -547,7 +567,7 @@ void ps_cancelAgain(void) { if (G.againing) doUndo(1, 0, 1, 0); G.againing = 0; 
 static void resetFlick(uint32_t v) { if (v == NONE) return; int w = (int)(v >> 16), h = (int)(v & 0xffff); G.flick[0] = G.flick[1] = 0; G.flick[2] = w < G.w ? w : G.w; G.flick[3] = h < G.hgt ? h : G.hgt; }
 
 static void loadData(int index) { // loadLevelFromLevelDat
-	char seed[64]; pl_seed(seed, sizeof seed); rngSeed(seed);
+	char seed[64]; pl_seed(seed, sizeof seed); rngSeed(seed); G.loads++;
 	G.titleScreen = 0; G.titleMode = 0; memcpy(G.meta, D + H->meta, sizeof G.meta); G.againing = 0;
 	if (index < 0 || index >= (int)H->nLevels) { G.curLevel = 0; ps_toTitle(); return; }
 	const uint32_t *l = D + D[H->levels + (uint32_t)index];
@@ -601,13 +621,13 @@ void ps_nextLevel(void) { // nextLevel, for the in-game half
 		if (a != b) {
 			solve(a);
 			if (G.nSolved == (int)H->nSections && H->winLevel != NONE) G.curLevel = (int)H->winLevel - 1;
-			else if (b == H->nSections) { toSelect(); skip = 1; }
+			else if (b == H->nSections) { ps_toSelect(); skip = 1; }
 		}
 		if (!skip) { G.textMode = 0; G.titleScreen = 0; ps_loadLevel(G.curLevel + 1); }
 	} else if (G.nSolved == (int)H->nSections) {
 		if (G.meta[M_LEVEL_SELECT] == NONE) { G.curLevel = 0; setCheckpoint(0); }
 		ps_toTitle(); simple(E_ENDGAME);
-	} else { solve(levelSection(G.curLevel)); toSelect(); }
+	} else { solve(levelSection(G.curLevel)); ps_toSelect(); }
 	resetFlick(G.meta[M_FLICK]);
 }
 int ps_hasContinue(void) {
@@ -630,17 +650,21 @@ static void outputCommands(void) { // processOutputCommands
 		else if (queue[i].type == C_MESSAGE) { G.textMode = 1; G.titleScreen = 0; simple(E_SHOWMESSAGE); }
 	}
 }
-static int procInput(int dir, int dontWin, int dry) { // procInp
+static int clickCell; static uint32_t clickObj;
+static void dropObject(void) { uint32_t w = clickObj >> 5, i = (uint32_t)clickCell; setWord(i, w, G.cell[i * G.s + w] | 1u << (clickObj & 31)); }
+static int procInput(int dir, int dontWin, int dry) { // procInp. 5: drop a mouse object, 6 and 7: left and right click
 	uint32_t so = G.so, s = G.s; int nStart = 0; size_t nw = (size_t)G.n * so;
-	if (!dry) clearMoved();
-	G.againing = 0;
+	if (!dry) clearNew();
+	G.againing = 0; int wasDry = dryTurn; dryTurn = dry;
 	Snapshot *bak = 0; // made only if it turns out to be needed
 	uint32_t *before = pl_alloc(nw * 4); if (!before) return 0;
 	gatherObjects(before);
 	uint32_t metaBefore[M_COUNT]; memcpy(metaBefore, G.meta, sizeof metaBefore); int flickBefore[4]; memcpy(flickBefore, G.flick, sizeof flickBefore);
 	#define TAKE_BAK() do { if (!bak) { bak = snapFrom(before); if (bak) { memcpy(bak->meta, metaBefore, sizeof metaBefore); memcpy(bak->flick, flickBefore, sizeof flickBefore); } } } while (0)
 	for (int i = 0; i < G.n; i++) if (hasPlayer((uint32_t)i)) playersAtStart[nStart++] = (uint16_t)i;
-	if (dir >= 0) { // startMovement
+	if (dir == 5) dropObject();
+	else if (dir > 5) { for (uint32_t w = 0; w < so; w++) for (uint32_t x = G.cell[(uint32_t)clickCell * s + w]; x; x &= x - 1) { uint32_t l = D[H->objLayer + w * 32 + (uint32_t)__builtin_ctz(x)], at = so + (l >> 2); setWord((uint32_t)clickCell, at, G.cell[(uint32_t)clickCell * s + at] | (dir == 6 ? 32u : 64u) << ((l & 3) * 8)); } }
+	else if (dir >= 0) { // startMovement
 		static const uint8_t mask[] = { 1, 4, 2, 8, 16 }; const uint32_t *pm = D + H->playerMask;
 		for (int k = 0; k < nStart; k++) {
 			uint32_t i = playersAtStart[k], mv[32]; const uint32_t *c = G.cell + i * s; memcpy(mv, c + so, G.sm * 4);
@@ -658,8 +682,8 @@ static int procInput(int dir, int dontWin, int dry) { // procInp
 		if (resolveMovements(banned, dry)) {
 			again = 1; const uint32_t *p = before, *m = moves; uint32_t *c = G.cell;
 			for (int i = 0; i < G.n; i++, c += s) { memcpy(c, p, so * 4); p += so; memcpy(c + so, m, G.sm * 4); m += G.sm; }
-			rebuildBoards(); nQueue = 0; memset(sfxMade, 0, so * 4); memset(sfxKilled, 0, so * 4);
-			if (!dry) clearMoved();
+			rebuildBoards(); if (dir == 5) dropObject(); nQueue = 0; memset(sfxMade, 0, so * 4); memset(sfxKilled, 0, so * 4);
+			if (!dry) clearNew();
 		} else applyRules(H->late, 0);
 	} while (tries < 250 && again);
 	if (moves) pl_free(moves);
@@ -679,7 +703,7 @@ static int procInput(int dir, int dontWin, int dry) { // procInp
 	}
 	int restarted = queued(C_RESTART);
 	if (restarted) { if (!dry) outputCommands(); TAKE_BAK(); addUndo(bak); bak = 0; if (!dry) doRestart(1); }
-	if (queued(C_QUIT)) { if (G.meta[M_PAUSE] != NONE) { G.titleMode = 3; G.titleScreen = 1; G.textMode = 1; if (G.againing) doUndo(1, 0, 1, 0); G.againing = 0; G.wantScreen = SCREEN_PAUSE; } else toSelect(); G.messageText = 0; DONE(1); }
+	if (queued(C_QUIT)) { if (G.meta[M_PAUSE] != NONE) { G.titleMode = 3; G.titleScreen = 1; G.textMode = 1; if (G.againing) doUndo(1, 0, 1, 0); G.againing = 0; G.wantScreen = SCREEN_PAUSE; } else ps_toSelect(); G.messageText = 0; DONE(1); }
 	int save = !(!G.winning && queued(C_NOSAVE)), modified = 0;
 	{ const uint32_t *p = before, *c = G.cell; for (int i = 0; i < G.n && !modified; i++, c += s) for (uint32_t w = 0; w < so; w++) if (c[w] != *p++) { modified = 1; break; } }
 	if (modified) {
@@ -701,14 +725,16 @@ static int procInput(int dir, int dontWin, int dry) { // procInp
 			uint32_t msg = G.messageText; if (procInput(-1, 1, 1)) G.againing = 1; G.messageText = msg;
 		}
 	}
-	nQueue = 0; ret = 1;
+	nQueue = 0; ret = 1; showMoved();
 out:
+	dryTurn = wasDry;
 	if (bak) pl_free(bak);
 	pl_free(before);
 	if (G.winning) G.againing = 0;
 	return ret;
 }
 int ps_input(int dir) { return procInput(dir, 0, 0); }
+void ps_click(int cell, uint32_t obj) { if (cell < 0 || cell >= G.n) return; clickCell = cell; clickObj = obj; if (obj < H->nObj) procInput(5, 0, 0); else if (obj == CLICK_LEFT || obj == CLICK_RIGHT) procInput(obj == CLICK_LEFT ? 6 : 7, 0, 0); }
 
 // ---------------------------------------------------------------- opening and saving
 int ps_open(const void *data, size_t len) {
@@ -718,9 +744,10 @@ int ps_open(const void *data, size_t len) {
 	if (sfxMade) pl_free(sfxMade);
 	if (banned) pl_free(banned);
 	if (G.solved) pl_free(G.solved);
-	memset(&G, 0, sizeof G);
+	memset(&G, 0, sizeof G); G.fx = fxA; newFx = fxB; nNewFx = 0;
 	G.h = h; G.d = data; G.str = (const char *)(G.d + h->words); G.so = h->so; G.sm = h->sm; G.s = G.so + G.sm;
 	sfxMade = zalloc(G.so * 8); sfxKilled = sfxMade + G.so; banned = zalloc(D[h->early] + 1); G.solved = zalloc((h->nSections + 2) * 4);
+	fxOnMake = 0; for (int t = 0; t < 2; t++) { const uint32_t *f = D + (t ? h->killSfx : h->makeSfx); for (uint32_t k = *f++; k; k--, f += 4) fxOnMake |= (int)(f[3] >> 31); }
 	memcpy(G.meta, D + h->meta, sizeof G.meta); gosubTarget = NONE; restarting = runOnStart = 0; nQueue = 0; arenaTop = 0;
 	G.textMode = G.titleScreen = 1; G.wantScreen = SCREEN_TITLE;
 	return 1;

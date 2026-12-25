@@ -6,6 +6,7 @@ __attribute__((import_module("env"), import_name("save"))) void js_save(const ui
 __attribute__((import_module("env"), import_name("seed"))) uint32_t js_seed(void);
 void *memset(void *d, int c, size_t n) { uint8_t *p = d; while (n--) *p++ = (uint8_t)c; return d; }
 void *memcpy(void *d, const void *s, size_t n) { uint8_t *p = d; const uint8_t *q = s; while (n--) *p++ = *q++; return d; }
+int memcmp(const void *a, const void *b, size_t n) { const uint8_t *p = a, *q = b; for (; n--; p++, q++) if (*p != *q) return *p - *q; return 0; }
 size_t strlen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
 // first-fit free list, joining neighbours as it goes
 typedef struct Block { size_t size; struct Block *next; } Block; // size includes the header
@@ -32,6 +33,10 @@ int EXPORT(open)(const void *g, size_t n, const uint8_t *s, size_t sn) { return 
 int EXPORT(frame)(int ms, int held, float crank) { return ui_frame(ms, held, crank, fb); }
 void EXPORT(restart)(void) { ui_restart(); }
 void EXPORT(title)(void) { ui_title(); }
+void EXPORT(redraw)(void) { ui_redraw(); }
 void EXPORT(saveNow)(void) { ui_saveNow(); }
-int EXPORT(info)(int k) { return k == 0 ? G.curLevel : k == 1 ? G.undoCount : k == 2 ? G.titleScreen : k == 3 ? G.w << 16 | G.hgt : 0; }
-void EXPORT(jump)(int l) { G.againing = G.winning = 0; G.titleScreen = G.textMode = 0; ps_gotoLevel(l); G.wantScreen = 0; ui_redraw(); }
+void EXPORT(pick)(int w) { ui_pick(w); }
+int EXPORT(menu)(int i) { return ui_menu(i); }
+static int boardHash(void) { uint32_t h = 0x811c9dc5u; for (int i = 0; i < G.n; i++) for (uint32_t w = 0; w < G.so; w++) { h = (h ^ ps_obj(i, (int)w)) * 0x01000193u; h ^= h >> 15; } return (int)h; }
+int EXPORT(info)(int k) { return k == 0 ? G.curLevel : k == 1 ? G.undoCount : k == 2 ? G.titleScreen : k == 3 ? G.w << 16 | G.hgt : k == 4 ? G.textMode | G.titleScreen << 1 | G.winning << 2 | G.againing << 3 : k == 5 ? ui_rows[0] << 16 | ui_rows[1] : k == 6 ? ui_cell[0] << 16 | ui_cell[1] : k == 7 ? boardHash() : (int)G.meta[(k - 100) % M_COUNT]; }
+void EXPORT(jump)(int l) { ui_jump(l); }
