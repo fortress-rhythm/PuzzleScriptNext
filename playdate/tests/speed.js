@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Estimates how long each move takes on a Playdate, by running recorded traces
 // through the ARM build of the engine in an emulator.
-//   node tests/speed.js [--moves 2000] [--ms 20000] [--seed 1] [--again] [--kb 4] [--json out] [--was old.json] files... (or --open)
+//   node tests/speed.js [--moves 2000] [--ms 20000] [--seed 1] [--again] [--kb 4] [--why] [--json out] [--was old.json] files... (or --open)
 // Traces are the ones tests/check.js leaves in the build folder (PSBUILD);
-// missing ones are made first, --again makes them all anew.
+// missing ones are made first, --again makes them all anew. --why also shows which functions the time goes to.
 //
 // THIS IS AN ESTIMATE, not a measurement on a device. The emulator counts
 // instructions exactly but knows no timing, so cycles are put together from:
@@ -19,7 +19,7 @@ const fs = require('fs'), path = require('path'), { spawnSync } = require('child
 const CPI = 1.5, FILL = 70, WRITE = 50, KHZ = 168000;
 const root = path.join(__dirname, '..'), demo = path.join(process.env.PSNEXT || path.join(root, '..'), 'src/demo'), build = process.env.PSBUILD || path.join(root, 'build');
 const a = process.argv.slice(2), o = { moves: 2000, ms: 20000, seed: 1, kb: 4, files: [] };
-while (a.length) { const x = a.shift(); if (x == '--again') o.again = true; else if (x == '--json' || x == '--was') o[x.slice(2)] = a.shift(); else if (x == '--open') o.files.push(...fs.readFileSync(path.join(__dirname, 'open.txt'), 'utf8').trim().split('\n').map(f => path.join(demo, f))); else if (x.startsWith('--')) o[x.slice(2)] = +a.shift(); else o.files.push(x); }
+while (a.length) { const x = a.shift(); if (x == '--again') o.again = true; else if (x == '--why') o.why = true; else if (x == '--json' || x == '--was') o[x.slice(2)] = a.shift(); else if (x == '--open') o.files.push(...fs.readFileSync(path.join(__dirname, 'open.txt'), 'utf8').trim().split('\n').map(f => path.join(demo, f))); else if (x.startsWith('--')) o[x.slice(2)] = +a.shift(); else o.files.push(x); }
 const run = (c, args, opt) => spawnSync(c, args, Object.assign({ encoding: 'utf8' }, opt)), must = p => { if (p.status) { console.error(p.stderr || p.stdout || p.error); process.exit(1); } };
 fs.mkdirSync(build, { recursive: true });
 const plugin = path.join(build, 'speed-plugin.so'), elf = path.join(build, 'speed.elf'), counts = path.join(build, 'speed.txt');
@@ -35,13 +35,17 @@ for (let m = o.moves; m >= 25 && missing().length; m >>= 1) run(process.execPath
 const was = o.was ? Object.fromEntries(JSON.parse(fs.readFileSync(o.was)).map(r => [r.game, r])) : {}, res = [];
 for (const f of o.files) {
 	if (!fs.existsSync(base(f) + '.trace')) { console.log('no trace:', name(f)); continue; }
-	const p = run('qemu-system-arm', ['-M', 'mps2-an500', '-display', 'none', '-monitor', 'none', '-serial', 'none', '-semihosting-config', `enable=on,target=native,arg=speed,arg=${base(f)}.psd,arg=${base(f)}.trace`, '-kernel', elf, '-plugin', `file=${plugin},out=${counts},kb=${o.kb}`], { timeout: 1800000 });
+	const p = run('qemu-system-arm', ['-M', 'mps2-an500', '-display', 'none', '-monitor', 'none', '-serial', 'none', '-semihosting-config', `enable=on,target=native,arg=speed,arg=${base(f)}.psd,arg=${base(f)}.trace`, '-kernel', elf, '-plugin', `file=${plugin},out=${counts},kb=${o.kb}${o.why ? ',why=1' : ''}`], { timeout: 1800000 });
 	const t = fs.readFileSync(base(f) + '.trace'), text = fs.readFileSync(counts, 'utf8').trim(), rows = text ? text.split('\n').map(l => l.split(' ').map(Number)) : [];
 	const ms = rows.map(([n, i, d, w]) => (n * CPI + (i + d) * FILL + w * WRITE) / KHZ), op = i => t.readUInt32LE(4 + i * 12);
 	const moves = ms.map((v, i) => i).filter(i => op(i) <= 5).sort((x, y) => ms[x] - ms[y]), other = ms.map((v, i) => i).filter(i => op(i) > 5).sort((x, y) => ms[x] - ms[y]);
 	const at = q => moves[Math.min(moves.length - 1, Math.floor(q * moves.length))], top = at(1), last = other[other.length - 1], r1 = v => v === undefined ? 0 : Math.round(v * 100) / 100;
 	// steps: a move with everything it sets off through "again" is several, shown over time; 0-4 are keys and 5 a tick
 	res.push({ game: name(f), ok: p.status === 0, moves: moves.length, typical: r1(ms[at(.5)]), p99: r1(ms[at(.99)]), worst: r1(ms[top]), step: top, insns: top === undefined ? 0 : rows[top][0], misses: top === undefined ? 0 : rows[top][1] + rows[top][2], over33: moves.filter(i => ms[i] > 33).length, over50: moves.filter(i => ms[i] > 50).length, other: r1(ms[last]) });
+	if (o.why) {
+		const cost = ([n, i, d, w]) => n * CPI + (i + d) * FILL + w * WRITE, fs_ = p.stderr.trim().split('\n').map(l => l.split(' ')).filter(l => l.length == 5).map(l => [l[0], ...l.slice(1).map(Number)]).filter(l => !/^(hash|main|\?)$/.test(l[0])), all = fs_.reduce((s, l) => s + cost(l.slice(1)), 0);
+		console.log(`${name(f)}: share of time, instructions, instruction and data misses`); for (const l of fs_.sort((x, y) => cost(y.slice(1)) - cost(x.slice(1))).slice(0, 12)) console.log('  ' + l[0].padEnd(24) + (cost(l.slice(1)) / all * 100).toFixed(1).padStart(6) + '%' + l.slice(1, 4).map(v => String(v).padStart(12)).join(''));
+	}
 	if (p.status !== 0) console.log('BAD', name(f), (p.stdout + p.stderr).trim().split('\n')[0]);
 }
 res.sort((x, y) => y.worst - x.worst);
