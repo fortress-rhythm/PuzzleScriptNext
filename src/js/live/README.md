@@ -54,6 +54,7 @@ More than the basics, for callers that need all of a game:
 
 - CRASH 4096: `engine.js` would throw here (a piece pushed two ways at once, or
   endless gosubs). Nothing after it means anything until the next `load`.
+- NOSAVE 8192: the turn asked not to be kept for undo.
 - MESSAGE and WIN may come together: in real play the win waits until the message is closed.
 - AGAIN and UNDO together: the engine tries out the next tick to see if anything would
   happen, and that try really undoes.
@@ -152,3 +153,10 @@ A worker that is silent for too long (6 s searching, 12 s reading a game) is
 replaced, and the level it was on is marked as given up.
 
 `node tools/live/ui-test.js` checks the panel in a real browser.
+
+## Text tools
+
+For working without a screen. Both refuse to open `drills/answers`.
+
+    node tools/live/panel-text.js game.txt [--level N] [--hint K] [--press "Next"]   // what the panel and the notes beside the levels say
+    node tools/live/play-text.js game.txt --level N --keys "rrdl"                     // the board after each key, from the real engine

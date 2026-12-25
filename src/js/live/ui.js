@@ -558,9 +558,9 @@ var LiveUI = (function () {
 					: r.shortest ? (n > 1 ? 'There is no shorter way.' : '') : 'There may be a shorter way.',
 			};
 		}
+		if (r && r.reason === 'no-win-condition') return { sign: 'off', text: 'No way to win yet', beside: 'No way to win yet: this game has no win condition', more: 'This game has no win condition, so there is nothing to check.', goalless: true };
 		if (r && r.status === 'impossible') {
 			var why = {
-				'no-win-condition': 'The game has no win condition yet, so no level can be won.',
 				'no-player': 'There is no player in this level.',
 				'no-moves': 'Nothing the player presses does anything in this game.',
 				'needed-object-missing': 'Winning needs something that isn\'t in this level, and no rule can make it.',
@@ -628,7 +628,7 @@ var LiveUI = (function () {
 			if (!words) return;
 			// Don't flash "still looking" at someone when the answer is about to arrive.
 			if (words.sign === 'looking' && c.text && Date.now() - lastKey < 700) { c.el.classList.add('live-old'); return; }
-			var text = words.text ? SIGNS[words.sign] + ' ' + words.text : '';
+			var text = words.text ? SIGNS[words.sign] + ' ' + (words.beside || words.text) : '';
 			if (words.sign === 'won' && game.status === 'ok' && !(painted && painted.differs && painted.index === l.index) && shortcutsOf(levels, i).length) text += ' \u00b7 there may be a shortcut';
 			c.el.classList.remove('live-old');
 			if (c.text === text && c.on === (i === selected)) return;
@@ -769,8 +769,9 @@ var LiveUI = (function () {
 		var n = { won: 0, impossible: 0, looking: 0, unknown: 0, off: 0 };
 		levels.forEach(function (l) { n[wordsFor(game, l.key).sign]++; });
 		var parts = [];
+		if (levels.every(function (l) { return wordsFor(game, l.key).goalless; })) return 'No win condition yet';
 		if (n.won) parts.push(n.won === levels.length ? (n.won === 1 ? '' : 'All ' + n.won + ' levels can be won') : n.won + ' can be won');
-		if (n.impossible) parts.push(n.impossible === levels.length && n.impossible > 1 ? 'None of the ' + n.impossible + ' levels can be won' : n.impossible + ' can\'t' + (n.won ? '' : ' be won'));
+		if (n.impossible && levels.length > 1) parts.push(n.impossible === levels.length && n.impossible > 1 ? 'None of the ' + n.impossible + ' levels can be won' : n.impossible + ' can\'t' + (n.won ? '' : ' be won'));
 		if (n.unknown) parts.push(n.unknown + ' not found yet');
 		if (n.looking) parts.push(n.looking + ' still looking');
 		return parts.filter(Boolean).join(', ');
@@ -874,9 +875,10 @@ var LiveUI = (function () {
 		levels.forEach(function (l) {
 			var res = answers.get(l.key) && answers.get(l.key).result;
 			if (res && res.status === 'won') won++;
-			if (res && res.status === 'impossible') no++;
+			if (res && res.status === 'impossible' && res.reason !== 'no-win-condition') no++;
 		});
 		var list = game.explanations.filter(function (e) {
+			if (e.kind === 'no-win' && levels.some(function (l) { return wordsFor(game, l.key).goalless; })) return false;   // the level says it
 			if (!/^level-/.test(e.kind || '')) return true;
 			var l = levelAt(levels, e.line);
 			return !(l && wordsFor(game, l.key).sign === 'impossible');
@@ -1339,6 +1341,7 @@ var LiveUI = (function () {
 				read: !!textIsRead(), showing: show ? show.at : null,
 				problem: problemShown && Object.assign({}, problemShown),
 				painted: painted && { words: wordsFor(painted.game, painted.key), differs: painted.differs },
+				beside: Array.from(chips.values()).map(function (c) { var at = c.mark.find(); return { line: at ? at.line + 2 : 0, text: c.text || '' }; }),
 				levels: levels.map(function (l, i) { return Object.assign({ warnings: shortcutsOf(levels, i), key: l.key, line: l.lineNumber, result: answers.get(l.key) && answers.get(l.key).result }, wordsFor(game, l.key)); }),
 			};
 		},

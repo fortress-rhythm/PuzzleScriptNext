@@ -230,6 +230,13 @@ async function main() {
 		check('leak pointed out: ' + k.note, r.ms !== null && r.s.levels.filter(l => l.warnings.length).length === 1, `after ${r.ms} ms, level ${at + 1}: ${at >= 0 && r.s.levels[at].warnings[0].text}`);
 	}
 
+	// ---- no win condition is not a fault
+	await loadText(fs.readFileSync(path.join(ROOT, 'drills/08-toggle-gates/starter.txt'), 'utf8'));
+	await page.waitForTimeout(1500);
+	said = await text();
+	check('no win condition: says so calmly, once', /No way to win yet/.test(said) && !/Can't be won/.test(said) && said.match(/no way to win/gi).length === 1 && !await page.$('.live-chip.live-impossible'), said.replace(/\n+/g, ' / '));
+	await shot(page, 'no-win-condition');
+
 	// ---- an answer first, whether it is the shortest later
 	await page.evaluate(t => {
 		window.seen = {};
