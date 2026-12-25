@@ -11,7 +11,8 @@ const EXTRA = `
 	const __F = { CHANGED: 1, WIN: 2, AGAIN: 4, CANCEL: 8, RESTART: 16, CHECKPOINT: 32, UNDO: 64, GOTO: 128, LINK: 256, QUIT: 512, MESSAGE: 1024, LOOPED: 2048 };
 	playSound = function () {};
 	let __live = false, __gone = false;
-	const __keep = { gotoLevel, gotoLink, goToTitleScreen, gotoLevelSelectScreen, goToPauseScreen, DoRestart, showTempMessage, DoWin, storage_set, DoUndo };
+	const __keep = { gotoLevel, gotoLink, goToTitleScreen, gotoLevelSelectScreen, goToPauseScreen, DoRestart, showTempMessage, DoWin, storage_set, DoUndo, processInput, logErrorCacheable };
+	let __depth = 0;
 	// Replaced only while a turn is being run for the adapter.
 	gotoLevel = function (i) { if (!__live) return __keep.gotoLevel(i); __flags |= __F.GOTO; __gone = true; };
 	gotoLink = function () { if (!__live) return __keep.gotoLink(); __flags |= __F.LINK; __gone = true; };
@@ -21,6 +22,13 @@ const EXTRA = `
 	DoRestart = function (f) { if (!__live) return __keep.DoRestart(f); __flags |= __F.RESTART; __gone = true; };
 	showTempMessage = function (m) { if (!__live) return __keep.showTempMessage(m); __flags |= __F.MESSAGE; };
 	storage_set = function (k, v) { if (!__live) return __keep.storage_set(k, v); };
+
+	processInput = function (a, b, c, d, e) { __depth++; try { return __keep.processInput(a, b, c, d, e); } finally { __depth--; } };
+	// Played only where a turn is really cancelled: not when require_player_movement takes it
+	// back with a cancel waiting, and not when the look-ahead for AGAIN cancels.
+	tryPlayCancelSound = function () { if (__live && __depth === 1) __flags |= __F.CANCEL; };
+	// The engine counts these and throws after a few hundred, which would end a long search.
+	logErrorCacheable = function (a, b, c) { if (!__live) return __keep.logErrorCacheable(a, b, c); __flags |= __F.LOOPED; };
 
 	function __board(width, height) {
 		const lev = new Level(0, width, height, state.collisionLayers.length, new Int32Array(width * height * STRIDE_OBJ), '');
@@ -47,7 +55,7 @@ const EXTRA = `
 				curLevelNo = 0;
 				let q = '';
 				const undo = DoUndo;
-				DoUndo = function (a, b2, c, d, e) { if (e) __flags |= __F.UNDO; else if (lev.commandQueue.indexOf('cancel') >= 0) __flags |= __F.CANCEL; return undo(a, b2, c, d, e); };
+				DoUndo = function (a, b2, c, d, e) { if (e) __flags |= __F.UNDO; return undo(a, b2, c, d, e); };
 				try { processInput(dir, undefined, undefined, undefined, coord); } finally { __live = false; DoUndo = undo; }
 				if (winning) __flags |= __F.WIN;
 				if (againing) __flags |= __F.AGAIN;

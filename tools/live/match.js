@@ -74,6 +74,7 @@ const same = (a, b) => {
 class Mismatch extends Error {}
 
 // ---- the fast side: one board, plus what a player's undo, restart and checkpoint need ----
+const used = new Set();	// which ways of running (wasm, js) the boards of this thread really had
 class FastSession {
 	constructor(program, bits, startRules) {
 		this.program = program;
@@ -83,6 +84,7 @@ class FastSession {
 	}
 	start(level, stream) {
 		const b = this.b = this.program.board(level.width, level.height);
+		used.add(b.backend || 'unnamed');
 		b.setRandom(stream.uniform);
 		b.load(level.objects);
 		this.stack = [];
@@ -570,11 +572,12 @@ function playChunk(task, options, pulse) {
 	let tape = tapeFor(task, m, options);
 	const done = extra => ({
 		task, stats, mismatches, ms: Date.now() - t0, levelCount: m.original ? m.original.levels.length : 0,
-		seen: m.seen ? m.seen.size : 0, ruleHits: tape && tape.playing ? tape.ruleHits : m.original ? [...m.original.ruleHits] : [], fromTape: !!(tape && tape.playing), ruleCount: m.original ? m.original.ruleLines.size : 0, ...extra,
+		seen: m.seen ? m.seen.size : 0, ruleHits: tape && tape.playing ? tape.ruleHits : m.original ? [...m.original.ruleHits] : [], fromTape: !!(tape && tape.playing), backends: [...used], ruleCount: m.original ? m.original.ruleLines.size : 0, ...extra,
 	});
 	if (m.compileError) return done({ compileError: m.compileError });
 	if (m.broken) return done({ broken: m.broken });
 	m.seen.clear();
+	used.clear();
 	if (task.game.startsWith(RECORDED)) {
 		const s = recordedSessions()[Number(task.game.slice(RECORDED.length))], script = { level: s.level, inputs: s.inputs, at: 0 };
 		for (let n = 0; n === 0 || (script.won && script.at < script.inputs.length); n++) {
@@ -666,10 +669,18 @@ function runTasks(tasks, options, onResult) {
 	});
 }
 
+// A rough guess at how slow a game is, to start with the slowest: rules times cells of a level.
+function slowness(game) {
+	const text = corpus.read(game), at = text.search(/^\s*levels\s*$/im);
+	if (at < 0) return 0;
+	const maps = text.slice(at).split(/\n\s*\n/).slice(1).filter(b => !/^\s*(message|=)/i.test(b));
+	return (text.match(/->/g) || []).length * maps.reduce((s, m) => s + m.length, 0) / Math.max(1, maps.length);
+}
 function makeTasks(games, options) {
 	const tasks = [];
 	if (options.recorded) return games.map(game => ({ game, chunk: 0, moves: 0 }));
-	for (const game of games) {
+	const slow = new Map(games.map(g => [g, slowness(g)]));
+	for (const game of [...games].sort((a, b) => slow.get(b) - slow.get(a))) {
 		const add = (total, first) => { for (let c = 0; total > 0; c++, total -= CHUNK) tasks.push({ game, chunk: first + c, moves: Math.min(total, CHUNK) }); };
 		add(options.moves, 0);
 		add(options.rearranged, REARRANGED);
@@ -678,7 +689,7 @@ function makeTasks(games, options) {
 }
 
 function addUp(games, results) {
-	const by = new Map(games.map(g => [g, { game: g, real: newStats(), rearranged: newStats(), mismatches: [], ruleHits: new Set(), ruleCount: 0, levelCount: 0, seen: 0, ms: 0, ran: false }]));
+	const by = new Map(games.map(g => [g, { game: g, real: newStats(), rearranged: newStats(), mismatches: [], ruleHits: new Set(), ruleCount: 0, levelCount: 0, seen: 0, ms: 0, backends: new Set(), ran: false }]));
 	for (const r of results) {
 		const g = by.get(r.task.game);
 		g.ran = true;
@@ -696,6 +707,7 @@ function addUp(games, results) {
 		g.levelCount = Math.max(g.levelCount, r.levelCount);
 		if (r.task.chunk < REARRANGED) g.seen += r.seen;	// positions counted once a chunk
 		g.ms += r.ms;
+		for (const b of r.backends || []) g.backends.add(b);
 		if (r.fromTape) g.taped = (g.taped || 0) + 1;
 	}
 	const list = [...by.values()].filter(g => g.ran);
@@ -739,6 +751,9 @@ function printSummary(list, options, seconds) {
 		console.log(`  mouse ${fmt(sum('mouseMoves'))}, ticks ${fmt(sum('ticks'))}, undo ${fmt(sum('undos'))}, restart ${fmt(sum('restarts'))}, random numbers ${fmt(sum('draws'))}, checks of move() ${fmt(sum('moveChecks'))}, of won() ${fmt(sum('wonChecks'))} (${fmt(sum('wonTrue'))} of them won)`);
 		console.log(`  turns that ended in: win ${fmt(flag('WIN'))}, cancel ${fmt(flag('CANCEL'))}, restart ${fmt(flag('RESTART'))}, checkpoint ${fmt(flag('CHECKPOINT'))}, undo ${fmt(flag('UNDO'))}, message ${fmt(flag('MESSAGE'))}; left the level ${fmt(sum('left'))}`);
 		const taped = group.reduce((s, g) => s + (g.taped || 0), 0);
+		const ways = new Map();
+		for (const g of group) { const w = [...g.backends].sort().join(' and '); if (w) ways.set(w, (ways.get(w) || 0) + 1); }
+		console.log(`  the fast engine ran as: ${[...ways].map(([w, n]) => `${w} in ${n}`).join(', ')}`);
 		if (taped) console.log(`  the original's side of ${taped} parts was read from --cache, not run again`);
 		const levels = group.reduce((s, g) => s + g.levelCount, 0), touched = group.reduce((s, g) => s + g.real.levels.size, 0);
 		const rules = group.reduce((s, g) => s + g.ruleCount, 0), hit = group.reduce((s, g) => s + g.ruleHits.size, 0);
