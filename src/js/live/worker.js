@@ -144,15 +144,10 @@ var LiveWorker = (function () {
 			}
 		}
 		keep(games, m.id, game, 3);
-		var explanations = [];
-		if (m.explain && typeof LiveExplain !== 'undefined') {
-			try { explanations = LiveExplain.explain(m.source, compiled) || []; } catch (e) { explanations = []; }
-		}
 		var p = game.program || {};
 		send({
 			type: 'compiled', id: m.id, ok: ok, levels: game.levels,
 			errors: compiled.errors.slice(0, 20), warnings: compiled.warnings.slice(0, 20),
-			explanations: explanations.slice(0, 10),
 			problem: game.problem, unsupported: p.unsupported || null, detail: game.detail || null,
 			usesRandom: !!p.usesRandom, usesMouse: !!p.usesMouse, isRealtime: !!p.isRealtime,
 		});
@@ -322,7 +317,13 @@ var LiveWorker = (function () {
 
 	function insight(m) {
 		var game = games.get(m.id), out = { type: 'insight', id: m.id, key: m.key, what: m.what, list: [] };
-		if (game && game.program && m.what === 'why') {
+		if (m.what === 'explain') {
+			// On the page's own thread it may only take a moment.
+			if (game && typeof LiveExplain !== 'undefined') {
+				try { out.list = (LiveExplain.explain(game.source, game.compiled, { compile: compileSource, budget: inWorker ? 600 : 120 }) || []).slice(0, 10); }
+				catch (e) { out.failed = String(e && e.message || e); }
+			}
+		} else if (game && game.program && m.what === 'why') {
 			try { out.list = whyNot(game, levelOf(game, m), m.result && m.result.reason); } catch (e) { out.failed = String(e && e.message || e); }
 		} else if (game && game.program && typeof LiveInsight !== 'undefined') {
 			try {
@@ -369,7 +370,7 @@ var LiveWorker = (function () {
 		if (job) finish(false, null, true);
 		if (m.type === 'game') {
 			try { openGame(m); }
-			catch (e) { send({ type: 'compiled', id: m.id, ok: false, levels: [], errors: [{ line: null, text: plain(e && e.message || e) }], warnings: [], explanations: [] }); }
+			catch (e) { send({ type: 'compiled', id: m.id, ok: false, levels: [], errors: [{ line: null, text: plain(e && e.message || e) }], warnings: [] }); }
 		}
 		else if (m.type === 'solve') solve(m);
 		else if (m.type === 'insight') insight(m);

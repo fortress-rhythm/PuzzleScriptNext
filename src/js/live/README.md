@@ -114,18 +114,18 @@ it is told, one thing at a time. Any message to it ends a search that is running
 
 To the worker:
 
-    {type:'game', id, source, rules, explain}      // read a game. It keeps the last 3 by id. rules: a hash of everything
+    {type:'game', id, source, rules}               // read a game. It keeps the last 3 by id. rules: a hash of everything
                                                    // a level's answer depends on besides the level; it starts each level's key
     {type:'solve', id, key, ms, first, room, levelIndex | level}   // first: stop soon after an answer is found, without proving it the shortest.
                                                    // room: how many times the usual memory. Search for about ms. level: {width, height, objects}, for a board being
                                                    // painted. The same key again carries on where that search stopped
-    {type:'insight', id, key, what, levelIndex | level, result}   // what: 'hints', 'shortcuts', or 'why' (why it can't be won)
+    {type:'insight', id, key, what, levelIndex | level, result}   // what: 'hints', 'shortcuts', 'why' (why it can't be won), or 'explain' (what is wrong with the game; key: any)
     {type:'stop'}
 
 From it:
 
     {type:'ready', engine, canBuild, missing}      // canBuild: false when the page may not use new Function
-    {type:'compiled', id, ok, errors, warnings, explanations, problem, unsupported, usesRandom, usesMouse, isRealtime,
+    {type:'compiled', id, ok, errors, warnings, problem, unsupported, usesRandom, usesMouse, isRealtime,
      levels:[{index, lineNumber, width, height, message, title, section, key}]}   // message: true for a line that isn't a level
     {type:'progress', id, key, positions, ms}      // about four times a second during a search
     {type:'found', id, key, result}                // the first answer, as soon as there is one. The search goes on

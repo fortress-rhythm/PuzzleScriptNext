@@ -34,10 +34,11 @@ function check(name, ok, detail) {
 }
 
 let browser;
-async function open(url = PAGE, { before, csp, viewport = { width: 1280, height: 800 } } = {}) {
+async function open(url = PAGE, { before, csp, explain, viewport = { width: 1280, height: 800 } } = {}) {
 	const context = await browser.newContext({ viewport });
 	if (before) await context.addInitScript(before);
 	if (csp) await context.route('**/live/worker.js', async r => { const got = await r.fetch(); await r.fulfill({ response: got, headers: { ...got.headers(), 'content-security-policy': csp } }); });
+	if (explain) await context.route('**/live/explain.js', r => r.fulfill({ contentType: 'text/javascript', body: 'var LiveExplain = { explain: ' + explain + ' };' }));
 	const page = await context.newPage();
 	page.errors = [];
 	page.on('pageerror', e => page.errors.push(e.message));
@@ -301,6 +302,27 @@ async function main() {
 		check(name + ': still works', r.ms !== null && r.s.kind === kind, `${r.ms} ms, ${r.s.kind}`);
 		await page.context().close();
 	}
+	// ---- a correction to several lines: change one, take one out, add one
+	page = await open(PAGE, { explain: `(source, compiled, options) => {
+		const l = source.split('\\n'), i = l.indexOf('RULES') + 1;
+		if (!/^Undo me/m.test(source) || typeof options.compile !== 'function') return [];
+		return [{ line: 2, kind: 'x', title: 'Three lines', text: 'Text.', confidence: 0.9, related: [{ line: 5, text: 'the other one' }],
+			fix: { line: 2, before: l[1], after: null, more: [{ line: 1, before: l[0], after: 'title One\\nauthor Two' }, { line: 4, before: l[3], after: '' }] } }];
+	}` });
+	await page.evaluate(t => loadGame('title First\nUndo me\n(a)\n(b)\n(c)\n' + t.replace(/^title.*\n/, '').replace(/^author.*\n/m, '')), crates);
+	await until(page, s => s.problem, 6000);
+	await page.waitForTimeout(200);
+	const old = await page.evaluate(() => editor.getValue());
+	check('a correction to several lines shows them all', (await page.$$eval('.live-fix > div', e => e.map(x => x.textContent))).length === 3, (await page.$$eval('.live-fix > div', e => e.map(x => x.textContent))).join(' | '));
+	check('and offers the related line', !!await page.$('[data-act=related0]'));
+	await shot(page, 'several-lines');
+	await page.click('[data-act=fix]');
+	const five = await page.evaluate(() => editor.getValue().split('\n').slice(0, 5).join('|'));
+	check('Put this right changes all of them', five === 'title One|author Two|(a)||(c)', five);
+	await page.keyboard.press('Control+z');
+	check('and one undo takes them all back', old === await page.evaluate(() => editor.getValue()));
+	await page.context().close();
+
 	page = await open(PAGE, { csp: "script-src 'self'" });
 	r = await until(page, s => s.blocked, 15000);
 	check('building code is refused: says so', !!r.s.blocked, r.s.blocked);
