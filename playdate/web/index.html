@@ -75,7 +75,11 @@ button,select,input,textarea{font:inherit;color:inherit}
 <div class="row"><button class="btn" id="go">Convert and play</button><button class="btn" id="open">Choose a file</button><button class="btn" id="forget" hidden>Forget this game</button><input type="file" id="file" accept=".txt,.ps,.puzzlescript,text/plain" hidden aria-label="Game file"></div>
 <p id="ostat" role="status"></p>
 <div id="found"></div>
-<div id="files" class="files" hidden><h3>Files for <span class="gname"></span></h3><p>The data file holds the game with your sprites and words in it. The Playdate app that reads it is not ready yet. The art and words files hold only what you made here.</p>
+<div id="files" class="files" hidden><h3>Playdate file for <span class="gname"></span></h3><p>This is the whole game, ready to put on a Playdate. Upload the zip in your account at play.date, under Sideload.</p>
+<div class="words" style="margin-bottom:14px"><label>Game id: a name nobody else uses, such as com.yourname.gamename. Never change it later.<input id="pid" autocomplete="off" spellcheck="false" placeholder="com.yourname.gamename"></label><label>Release number: one higher each time<input id="pbuild" type="number" min="1" step="1" value="1"></label></div>
+<div class="row"><button class="btn" id="getpdx">Playdate file</button><button class="btn" id="getpics">Add launcher pictures</button><input type="file" id="pics" accept="image/png" multiple hidden aria-label="Launcher pictures"></div>
+<p class="stat" id="pstat" role="status">Launcher pictures: card.png 350 by 155, icon.png 32 by 32, launchImage.png 400 by 240. The game runs without them, but the store needs them.</p>
+<h3 style="margin-top:32px">Working files</h3><p>The data file is the converted game alone. The art and words files hold only what you made here.</p>
 <div class="row"><button class="btn" id="getdata">Data file</button><button class="btn" id="getart">Art file</button><button class="btn" id="getwords">Words file</button></div><p class="stat" id="fstat" role="status"></p></div>
 </div></section>
 
@@ -84,7 +88,10 @@ button,select,input,textarea{font:inherit;color:inherit}
  <li><h3>Draw the sprites</h3><p>The store does not take AI-made art, so every sprite must be yours. Start with the ones on the first level. <a href="#draw">Draw here</a>, and the game above changes as you draw.</p></li>
  <li><h3>Write the words</h3><p>The same rule covers text. Check each title, message and menu line, and rewrite any you did not write yourself. <a href="#write">Words are here</a>.</p></li>
  <li><h3>Tell me who made the original art, sounds and words</h3><p>If AI helped make any sprite, sound or line in Charmroach or SokoBam, the store needs that replaced or left out.</p></li>
- <li><h3>Try it on a real Playdate</h3><p>Speed and sound still need a check on the device. If you have one, tell me; I will prepare the file to put on it.</p></li>
+ <li><h3>Try it on a real Playdate</h3><p>Speed and sound still need a check on the device. Allow downloads on this page, get the <a href="#files">Playdate file</a>, upload it at play.date, and tell me what feels slow or wrong.</p></li>
+ <li><h3>Check the things only colour told apart</h3><p>In black and white some objects need a new shape or pattern from you. In Charmroach: the four Dark overlays, and whether the floor should be white, as now, or dark. In SokoBam: Slag and Wood, the three Explosions, the three Relays, and Firework, Player and Wall.</p></li>
+ <li><h3>Shorten one menu line</h3><p>The Playdate menu cuts off "exit to title screen". Pick shorter words <a href="#write">here</a>.</p></li>
+ <li><h3>Say yes to a new repository</h3><p>The converter should live in its own one so other makers can use it. It is on a branch of PuzzleScriptNext for now. Tell me a name, or let me pick.</p></li>
 </ol></div></section>
 
 <section class="band" id="draw"><div class="in"><h2>Draw the sprites for <span class="gname"></span></h2>
@@ -102,14 +109,20 @@ button,select,input,textarea{font:inherit;color:inherit}
 <div class="words" id="words"></div></div></section>
 
 <section class="band" id="done"><div class="in"><h2>Where it stands</h2><div class="res" id="res">
-<div><b>123 of 125</b><p>open example games match the original engine in the checks so far, at 300 to 1,000 random moves each. The other two do not work in PuzzleScript Next itself. The goal is 120 of all 155.</p></div>
-<div><b>20,000 moves</b><p>is the test each game must pass. That run is going now for both your games and the 125 examples.</p></div>
+<div><b>123 of 125</b><p>open example games play exactly like the original in tests of up to 800 random moves each. So do Charmroach and SokoBam. The other two do not work in PuzzleScript Next itself. The goal is 120 of all 155.</p></div>
+<div><b>20,000 moves</b><p>is the test each game must pass. I run it on every game once the speed work is in, because that work changes the engine.</p></div>
 <div><b>30 games</b><p>are sealed away and will be tried once, at the end, as a fair test.</p></div>
-<div><b>Speed</b><p>is not measured yet. The goal is under 50 ms a move on the Playdate's processor, at 30 frames a second.</p></div>
-<div><b>Store check</b><p>is not done yet. The Playdate file and the store's checklist come after the speed work.</p></div>
-<div><b>Saves</b><p>work here: close the page and your level and board come back. Not yet tested on a device.</p></div>
-</div></div></section>
-<script src="player.js"></script><script src="sheet.js"></script><script src="runtime.js"></script>
+<div><b>7 games too slow</b><p>of 126 have at least one move over 50 ms. This is an estimate from an emulated Playdate chip, for a faster version that is not in this page yet. Charmroach takes at most about 19 ms and SokoBam about 4. A real device has not been timed. I am still working on the seven.</p></div>
+<div><b>Simulator</b><p>Both your games run in Panic's own Playdate Simulator, with undo by button, the system menu, and saves that bring back the same board. Sound and the crank have not been tried there yet.</p></div>
+<div><b>Store check</b><p>Saving, a title screen and a clear start are in place. The text is smaller than the store advises for long reading, so I still have to look at that. Also open: your art and words, launcher pictures, and a test on a real Playdate, which the store expects.</p></div>
+</div>
+<h2 style="margin-top:44px">What carries over</h2><div class="res">
+<div><b>The same</b><p>All rules, random and rigid ones included, late rules, again, checkpoints, links between levels, level select, real-time games, sounds, sliding moves, object animations, and flick, zoom and smooth screens.</p></div>
+<div><b>Different</b><p>Colours become black, white and patterns until you draw. Mouse games get a cursor moved with the d-pad. Boards too big to read follow the player. Long messages turn pages. After quitting, the board comes back but the undo steps before it do not.</p></div>
+<div><b>Left out</b><p>Custom fonts, web pictures, sprites drawn by code (draw your own instead), colours changed by rules, mouse obstacles, and the game's own controls text, which you write in the form above.</p></div>
+</div>
+</div></section>
+<script src="player.js"></script><script src="package.js"></script><script src="sheet.js"></script><script src="runtime.js"></script>
 <script>{
 const $ = i => document.getElementById(i), un64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const GAMES = [['charmroach', 'Charmroach'], ['sokobam', 'SokoBam!']], store = {}, ready = {}; // store[id] = {art:{name:rows}, words:{id:text}}; ready[id] = the converted game
@@ -226,6 +239,22 @@ async function give(stat, filename, data) { try { await disk.save({ filename, da
 const artFile = () => { const o = data.objects.filter(drawn); return `# Sprites for ${nameOf(cur)}: . see-through, 0 black, 1 white\ncell ${data.objects[0].w}x${data.objects[0].h}\n` + o.map(o => `\nsprite ${o.name}\n${drawn(o).join('\n')}\n`).join(''); };
 const wordsFile = () => `# Words for ${nameOf(cur)}\n` + data.texts.filter(t => load(cur).words[t.id]).map(t => `${t.id}: ${load(cur).words[t.id].replace(/\n/g, '\\n')}\n`).join('');
 $('getdata').onclick = () => give('fstat', fileName() + '.psd', new Blob([patchGame(data.bytes, ...mine())]));
+const pics = {}; // game -> [[name, picture]]
+$('getpics').onclick = () => $('pics').click(); $('pics').onchange = async e => {
+	const got = pics[cur] ||= []; for (const f of e.target.files) { const n = f.name.replace(/\.png$/i, ''), size = PACKAGE.SIZES[n]; let b; try { b = await createImageBitmap(f); } catch (x) { $('pstat').textContent = 'I could not read ' + f.name + '.'; return; }
+		if (!size || b.width != size[0] || b.height != size[1]) { $('pstat').textContent = size ? `${f.name} must be ${size[0]} by ${size[1]} pixels. Yours is ${b.width} by ${b.height}.` : `The Playdate has no use for a picture called ${f.name}.`; return; }
+		const c = document.createElement('canvas'); c.width = b.width; c.height = b.height; const g = c.getContext('2d'); g.drawImage(b, 0, 0); const d = g.getImageData(0, 0, b.width, b.height).data, w = b.width;
+		const at = got.findIndex(p => p[0] == n); got.splice(at < 0 ? got.length : at, at < 0 ? 0 : 1, [n, { w, h: b.height, px: (x, y) => { const i = (y * w + x) * 4; return d[i + 3] < 128 ? -1 : d[i] + d[i + 1] + d[i + 2] > 382 ? 1 : 0; } }]); }
+	e.target.value = ''; $('pstat').textContent = 'Added: ' + got.map(p => p[0]).join(', ') + '. They stay until you leave the page.';
+};
+const deflate = async b => new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+$('pid').onchange = () => mem.set('id-' + cur, { id: $('pid').value.trim(), build: $('pbuild').value }); $('pbuild').onchange = $('pid').onchange;
+$('getpdx').onclick = async () => {
+	try { const w = load(cur).words, text = id => w[id] || (data.texts.find(t => t.id == id) || {}).text || '';
+		const files = await PACKAGE.pack({ name: text('title').replace(/\n/g, ' '), author: text('author').replace(/^by /, ''), id: $('pid').value.trim(), build: $('pbuild').value, images: pics[cur], deflate, runtime: un64(PROGRAM), data: patchGame(data.bytes, ...mine()) });
+		await give('pstat', fileName() + '.pdx.zip', new Blob([PACKAGE.zip(files.map(([n, d]) => [fileName() + '.pdx/' + n, d]))], { type: 'application/zip' })); $('pid').onchange();
+	} catch (e) { const m = e.message || String(e); $('pstat').textContent = m[0].toUpperCase() + m.slice(1) + '.'; }
+};
 $('getart').onclick = () => data.objects.some(drawn) ? give('fstat', fileName() + '.art', new Blob([artFile()], { type: 'text/plain' })) : $('fstat').textContent = 'You have not drawn a sprite for this game yet.';
 $('getwords').onclick = () => data.texts.some(t => load(cur).words[t.id]) ? give('fstat', fileName() + '.words', new Blob([wordsFile()], { type: 'text/plain' })) : $('fstat').textContent = 'You have not changed any words in this game yet.';
 $('getsheet').onclick = () => makeSheet(data.objects, drawn).toBlob(b => give('sstat', fileName() + '-sprites.png', b)); $('putsheet').onclick = () => $('png').click(); $('png').onchange = e => { bring(e.target.files[0]); e.target.value = ''; };
