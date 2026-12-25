@@ -38,5 +38,5 @@ void EXPORT(saveNow)(void) { ui_saveNow(); }
 void EXPORT(pick)(int w) { ui_pick(w); }
 int EXPORT(menu)(int i) { return ui_menu(i); }
 static int boardHash(void) { uint32_t h = 0x811c9dc5u; for (int i = 0; i < G.n; i++) for (uint32_t w = 0; w < G.so; w++) { h = (h ^ ps_obj(i, (int)w)) * 0x01000193u; h ^= h >> 15; } return (int)h; }
-int EXPORT(info)(int k) { return k == 0 ? G.curLevel : k == 1 ? G.undoCount : k == 2 ? G.titleScreen : k == 3 ? G.w << 16 | G.hgt : k == 4 ? G.textMode | G.titleScreen << 1 | G.winning << 2 | G.againing << 3 : k == 5 ? ui_rows[0] << 16 | ui_rows[1] : k == 6 ? ui_cell[0] << 16 | ui_cell[1] : k == 7 ? boardHash() : (int)G.meta[(k - 100) % M_COUNT]; }
+int EXPORT(info)(int k) { return k == 0 ? G.curLevel : k == 1 ? G.undoCount : k == 2 ? G.titleScreen : k == 3 ? G.w << 16 | G.hgt : k == 4 ? G.textMode | G.titleScreen << 1 | G.winning << 2 | G.againing << 3 : k == 5 ? ui_rows[0] << 16 | ui_rows[1] : k == 6 ? ui_cell[0] << 16 | ui_cell[1] : k == 7 ? boardHash() : k == 8 ? ui_cursor() : (int)G.meta[(k - 100) % M_COUNT]; }
 void EXPORT(jump)(int l) { ui_jump(l); }

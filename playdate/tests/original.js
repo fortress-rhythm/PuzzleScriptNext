@@ -40,7 +40,7 @@ class Original {
 			{ const real=gotoLevelSelectScreen; gotoLevelSelectScreen=function(){ if(state.metadata.level_select){ const n=state.sections.findIndex(s=>s.firstLevel>curLevelNo); titleSelection=n<0?state.sections.length-1:Math.max(0,n-1); } real(); }; }
 			// an undo or restart ends the object animations; the original goes on showing them, objects that are gone included
 			{ const real=DoRestart; DoRestart=function(force){ real(force); if(!force) seedsToAnimate={}; }; }
-			{ const real=DoUndo; DoUndo=function(force,...a){ const r=real(force,...a); if(!force) seedsToAnimate={}; return r; }; }
+			{ const real=DoUndo; DoUndo=function(force,...a){ const any=backups.length, r=real(force,...a); if(!force&&any) seedsToAnimate={}; return r; }; }
 			prevent=function(){ return false; }; ULBS=function(){};
 			curLevelNo=0; curlevelTarget=null; solvedSections=[]; hasUsedCheckpoint=false; keybuffer=[]; keyRepeatIndex=0; keyRepeatTimer=0; textMode=true; titleScreen=true;
 			setGameState(__state); ignoreNotJustPressedAction=true; canvasResize(); __redraw();`);
@@ -72,6 +72,8 @@ class Original {
 		const cw = this.get('cellwidth'), ch = this.get('cellheight'), clip = this.get('[xoffset,yoffset,xoffset+screenwidth*cellwidth,yoffset+screenheight*cellheight]');
 		if (this.state.metadata.status_line) clip[3] += CH;
 		this.warped = false; // something is zoomed or turned, which the two round differently
+		// a smooth camera a whole number of pixels along: rounding errors tear the original's picture, some rows a pixel off
+		if (this.state.metadata.smoothscreen) this.warped = this.get('[cameraPosition.x%1*cellwidth,cameraPosition.y%1*cellheight]').some(v => v && Math.abs(v - Math.round(v)) < 1e-6);
 		for (const d of this.draws) { const s = conv.art.sprites[d.id]; if (d.turn || Math.abs(d.w - s.w * cw / conv.art.cellW) > 0.01) this.warped = true;
 			const w = Math.round(s.w * cw / conv.art.cellW), h = Math.round(s.h * ch / conv.art.cellH), n = Math.floor(d.alpha * 16);
 			for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {

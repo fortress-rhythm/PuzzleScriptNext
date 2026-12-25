@@ -6,6 +6,7 @@
 enum { UI_LEFT = 1, UI_RIGHT = 2, UI_UP = 4, UI_DOWN = 8, UI_B = 16, UI_A = 32 }; // same bits as the Playdate SDK
 #define UI_ROW 52      // bytes per screen row: 400 pixels, 1 = white, highest bit first, padded to 416
 extern int ui_cell[2]; // size of a cell on the screen now
+int  ui_cursor(void);  // cell the cursor is on, -1 for a game without one
 extern int ui_rows[2]; // first and last+1 screen row touched by the last redraw, for markUpdatedRows
 int  ui_open(const void *game, size_t len, const uint8_t *save, size_t saveLen);
 int  ui_frame(int ms, int held, float crank, uint8_t *screen); // returns 1 if the screen was redrawn

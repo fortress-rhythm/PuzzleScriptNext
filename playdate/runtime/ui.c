@@ -81,7 +81,7 @@ static void blit(uint8_t *fb, const Sprite *s, int x, int y) {
 	int r0 = y < clip[1] ? clip[1] - y : 0, r1 = y + s->h > clip[3] ? clip[3] - y : s->h, wd = x >> 5, sh = x & 31, n = s->wpr;
 	if (r0 >= r1 || x >= clip[2] || x + s->w <= clip[0]) return;
 	const uint32_t *mask = s->bits + r0 * n, *white = mask + s->h * n; uint8_t *row = fb + (y + r0) * UI_ROW;
-	if (n == 1 && wd >= 0 && wd < 13 && fade[0] == 0xffffffffu) { // nearly every sprite: one word wide, not see-through
+	if (n == 1 && wd >= 0 && wd < 13 && (fade[0] & fade[1] & fade[2] & fade[3]) == 0xffffffffu) { // nearly every sprite: one word wide, not see-through
 		uint32_t c = rowClip[wd], c2 = sh && wd < 12 ? rowClip[wd + 1] : 0; row += wd * 4; int up = 32 - sh;
 		if (sh && x + s->w > (wd + 1) * 32 && c2) for (int r = r1 - r0; r; r--, row += UI_ROW) { uint32_t m = *mask++, w = *white++, a = (m >> sh) & c, b = (m << up) & c2; wr(row, (rd(row) & ~a) | (w >> sh & a)); wr(row + 4, (rd(row + 4) & ~b) | (w << up & b)); }
 		else for (int r = r1 - r0; r; r--, row += UI_ROW) { uint32_t m = (*mask++ >> sh) & c; wr(row, (rd(row) & ~m) | (*white++ >> sh & m)); }
@@ -144,7 +144,7 @@ static void glide(int ms) { // the smooth camera, one step for each 60th of a se
 	if (G.meta[M_SMOOTH] == NONE || !G.camValid) return;
 	for (int n = (ms * 60 + 500) / 1000; n > 0; n--) for (int a = 0; a < 2; a++) {
 		double *c = a ? &camY : &camX, to = a ? G.camY : G.camX, v = to - *c; if (v == 0) continue;
-		if ((v < 0 ? -v : v) < 0.5 / (L.cw ? L.cw : 1)) *c = to; else *c += v * (double)G.meta[M_SMOOTH_SPEED] / 65536;
+		if ((v < 0 ? -v : v) < 0.5 / (L.cw ? L.cw : 1)) *c = to; else *c += v * (double)G.meta[M_SMOOTH_SPEED] / (1 << 30);
 		dirty = 2;
 	}
 }
@@ -159,7 +159,7 @@ static void layout(void) { // canvasResize, and the window part of redrawCellGri
 		else { x = floorD(camX) - w / 2; y = floorD(camY) - h / 2; if (x > G.w - w) x = G.w - w; if (y > G.hgt - h) y = G.hgt - h; if (x < 0) x = 0; if (y < 0) y = 0; }
 		if (have) { rc[0] = x; rc[1] = y; rc[2] = x + w < G.w ? x + w : G.w; rc[3] = y + h < G.hgt ? y + h : G.hgt; memcpy(G.flick, rc, sizeof G.flick); } else memcpy(rc, G.flick, sizeof G.flick);
 	} else if (G.meta[M_MIN_CELL] != NONE) least = clampi((int)G.meta[M_MIN_CELL], 8, 16); // meant for a browser window: taken literally it would show very little here
-	int high = 240 - L.status, k = 400 / (L.sw * S), k2 = high / (L.sh * C), small = 0; if (k2 < k) k = k2;
+	int high = L.status ? 221 : 240, /* the status line takes a 13th */ k = 400 / (L.sw * S), k2 = high / (L.sh * C), small = 0; if (k2 < k) k = k2;
 	L.cw = S * k; L.ch = C * k;
 	if (L.cw * L.ch < least * least) { // no whole number of pixels per pixel fits: shrink to fit, and below that show only what is around the player
 		L.cw = 400 / L.sw; L.ch = L.cw * C / S; if (L.ch * L.sh > high) { L.ch = high / L.sh; L.cw = L.ch * S / C; }
@@ -170,8 +170,8 @@ static void layout(void) { // canvasResize, and the window part of redrawCellGri
 	if (small) { // the original's min_cell_size does the same with its zoomscreen camera
 		int w = 400 / L.cw, h = high / L.ch; if (w > rc[2] - rc[0]) w = rc[2] - rc[0]; if (h > rc[3] - rc[1]) h = rc[3] - rc[1];
 		rc[0] = clampi(focusX - w / 2, rc[0], rc[2] - w); rc[1] = clampi(focusY - h / 2, rc[1], rc[3] - h); rc[2] = rc[0] + w; rc[3] = rc[1] + h; L.sw = w; L.sh = h;
-	} else if (s != NONE && f == NONE && z == NONE && G.camValid) { L.dx = floorD(-(camX - floorD(camX)) * L.cw); L.dy = floorD(-(camY - floorD(camY)) * L.ch); }
-	ui_cell[0] = L.cw; ui_cell[1] = L.ch; L.X = (400 - L.cw * L.sw) / 2; L.Y = (high - L.ch * L.sh) / 2;
+	} else if (s != NONE && f == NONE && z == NONE && G.camValid) { L.dx = floorD(1e-6 - (camX - floorD(camX)) * L.cw); L.dy = floorD(1e-6 - (camY - floorD(camY)) * L.ch); }
+	ui_cell[0] = L.cw; ui_cell[1] = L.ch; L.X = (400 - L.cw * L.sw) / 2; L.Y = L.status ? (2880 - 13 * L.ch * L.sh) / 26 : (240 - L.ch * L.sh) / 2;
 }
 
 // ---------------------------------------------------------------- animation
@@ -217,7 +217,7 @@ static int shownCells, shownStep, shownFx, shownCur; static uint32_t shownStatus
 static int fdiv(int a, int b) { return a >= 0 ? a / b : -((b - 1 - a) / b); }
 
 static void drawObjects(uint8_t *fb, int step) { // whatever touches the clip rectangle
-	const int *rc = L.rc; int edge = G.meta[M_SMOOTH] != NONE && (L.dx || L.dy), X = L.X + L.dx, Y = L.Y + L.dy, cw = L.cw, ch = L.ch, steps = snapSteps(), far = step ? 1 : 0;
+	const int *rc = L.rc; int edge = G.meta[M_SMOOTH] != NONE, X = L.X + L.dx, Y = L.Y + L.dy, cw = L.cw, ch = L.ch, steps = snapSteps(), far = step ? 1 : 0;
 	int i0 = clampi(rc[0] + fdiv(clip[0] - X - over[2], cw) - far, rc[0] - edge > 0 ? rc[0] - edge : 0, rc[2]), i1 = clampi(rc[0] + fdiv(clip[2] - 1 - X + over[0], cw) + 1 + far, i0, rc[2] + edge < G.w ? rc[2] + edge : G.w);
 	int j0 = clampi(rc[1] + fdiv(clip[1] - Y - over[3], ch) - far, rc[1] - edge > 0 ? rc[1] - edge : 0, rc[3]), j1 = clampi(rc[1] + fdiv(clip[3] - 1 - Y + over[1], ch) + 1 + far, j0, rc[3] + edge < G.hgt ? rc[3] + edge : G.hgt);
 	if (G.nFx) { i0 = rc[0]; i1 = rc[2]; j0 = rc[1]; j1 = rc[3]; }
@@ -259,6 +259,7 @@ static void wipe(uint8_t *fb) {
 static void noBox(int *b) { b[0] = b[1] = 1 << 20; b[2] = b[3] = -(1 << 20); }
 static void touch(int *b, int x, int y) { if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y; }
 static int curCell(void) { return cursor() ? curX * G.hgt + curY : -1; }
+int ui_cursor(void) { return curCell(); }
 static int drawBoard(uint8_t *fb) { // returns 0 if nothing on the screen would change
 	layout(); if (!makeSprites(L.cw, L.ch)) return 0;
 	int step = slideStep(), n = G.n * (int)G.so, all = dirty == 2 || !shown || shownCells != n || memcmp(&L, &shownL, sizeof L) || shownStatus != G.statusText || G.nFx || shownFx;
@@ -332,14 +333,13 @@ static int draw(uint8_t *fb) {
 static int savedLevel, savedSolved; static const void *savedCheckpoint; static int quiet;
 static void sound(int e) { uint32_t s = D[H->events + (uint32_t)e]; if (s != NONE) pl_sound((int)s); }
 static void save(void) { // updateLocalStorage, plus the board in play
-	if (ps_linked()) return;
 	size_t n = ps_saveSize(); uint8_t *b = pl_alloc(n); if (!b) return;
 	pl_save(b, ps_save(b)); pl_free(b); savedLevel = G.curLevel; savedSolved = G.nSolved; savedCheckpoint = G.checkpoint;
 }
 static void go(int s) {
 	screen = s; dirty = 2; leaving = 0; sel = top = page = nMenu = 0; mouseDown = 0;
 	if (s == S_TITLE) { // generateTitleScreen
-		int more = ps_hasContinue();
+		int more = resumable || ps_hasContinue(); // also in the first level, if its board was kept
 		if (!more) menu[nMenu++] = T_START;
 		else { menu[nMenu++] = T_CONTINUE; if (G.meta[M_LEVEL_SELECT] != NONE && G.meta[M_CONTINUE_IS_SELECT] == NONE) menu[nMenu++] = T_LEVELSELECT; menu[nMenu++] = T_NEWGAME; }
 	} else if (s == S_PAUSE) { menu[nMenu++] = T_RESUME; if (G.meta[M_NORESTART] == NONE) menu[nMenu++] = T_REPLAY; if (G.meta[M_LEVEL_SELECT] != NONE) menu[nMenu++] = T_TOSELECT; menu[nMenu++] = T_TOTITLE; }

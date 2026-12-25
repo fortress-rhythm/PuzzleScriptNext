@@ -771,17 +771,20 @@ static const uint32_t *getSnap(const uint32_t *o, const uint32_t *end, Snapshot 
 	memcpy(s->meta, o, sizeof s->meta); o += M_COUNT; s->nDiff = NONE; s->bytes = (uint32_t)(sizeof(Snapshot) + n * 4); memcpy(s->dat, o, n * 4); *out = s; return o + n;
 }
 static int inPlay(void) { return G.hasBoard && G.cell && !G.titleScreen && !G.winning && !nLinkStack && !D[D[H->levels + (uint32_t)G.curLevel]] && G.restartTarget; }
+// In a linked level the board to come back to is where the link was; a checkpoint made beyond the link is not its own.
+static Snapshot *linkBase(void) { return nLinkStack && !G.titleScreen ? linkStack[0].back : 0; }
+static Snapshot *savedCp(void) { Snapshot *b = linkBase(); return G.checkpoint && b && G.checkpoint->level != b->level ? 0 : G.checkpoint; }
 size_t ps_saveSize(void) {
-	size_t w = 8 + (size_t)G.nSolved; if (G.checkpoint) w += 10 + M_COUNT + (size_t)(G.checkpoint->w * G.checkpoint->h) * G.so;
-	if (inPlay()) w += 10 + M_COUNT + (size_t)G.n * G.so;
+	Snapshot *base = linkBase(); size_t w = 8 + (size_t)G.nSolved; if (savedCp()) w += 10 + M_COUNT + (size_t)(G.checkpoint->w * G.checkpoint->h) * G.so;
+	if (base) w += 10 + M_COUNT + (size_t)(base->w * base->h) * G.so; else if (inPlay()) w += 10 + M_COUNT + (size_t)G.n * G.so;
 	return w * 4;
 }
 size_t ps_save(uint8_t *out) {
-	uint32_t *o = (uint32_t *)(void *)out, *p = o; int play = inPlay();
-	*p++ = SAVE_MAGIC; *p++ = gameHash(); *p++ = (uint32_t)G.curLevel; *p++ = (uint32_t)G.nSolved; for (int i = 0; i < G.nSolved; i++) *p++ = G.solved[i];
-	*p++ = (G.checkpoint ? 1u : 0) | (play ? 2u : 0) | (G.hasUsedCheckpoint ? 4u : 0);
-	if (G.checkpoint) p = putSnap(p, G.checkpoint);
-	if (play) { Snapshot *s = backupLevel(); if (s) { p = putSnap(p, s); pl_free(s); } else o[4 + G.nSolved] &= ~2u; }
+	uint32_t *o = (uint32_t *)(void *)out, *p = o; Snapshot *base = linkBase(), *cp = savedCp(); int play = base || inPlay();
+	*p++ = SAVE_MAGIC; *p++ = gameHash(); *p++ = (uint32_t)(base ? base->level : G.curLevel); *p++ = (uint32_t)G.nSolved; for (int i = 0; i < G.nSolved; i++) *p++ = G.solved[i];
+	*p++ = (cp ? 1u : 0) | (play ? 2u : 0) | (cp && G.hasUsedCheckpoint ? 4u : 0);
+	if (cp) p = putSnap(p, cp);
+	if (base) p = putSnap(p, base); else if (play) { Snapshot *s = backupLevel(); if (s) { p = putSnap(p, s); pl_free(s); } else o[4 + G.nSolved] &= ~2u; }
 	return (size_t)(p - o) * 4;
 }
 // Returns 0 if the save is unusable, 1 if progress was read, 2 if a board in play was put back too.

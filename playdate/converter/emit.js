@@ -45,7 +45,7 @@ function metaValues(m) {
 	if (m.smoothscreen) {
 		const s = m.smoothscreen;
 		v[M.smooth] = dims(s.screenSize.width, s.screenSize.height); v[M.smoothBound] = dims(s.boundarySize.width, s.boundarySize.height);
-		v[M.smoothSpeed] = Math.round(s.cameraSpeed * 65536); v[M.smoothFlick] = s.flick ? 1 : 0;
+		v[M.smoothSpeed] = Math.round(s.cameraSpeed * 2 ** 30); v[M.smoothFlick] = s.flick ? 1 : 0;
 	}
 	if (m.local_radius !== undefined) { const r = parseInt(m.local_radius); if (!isNaN(r)) v[M.localRadius] = r; }
 	if (m.level_select_unlocked_ahead !== undefined) v[M.unlockAhead] = parseInt(m.level_select_unlocked_ahead) || 0;
