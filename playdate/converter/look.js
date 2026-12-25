@@ -43,6 +43,8 @@ function look(ctx, state) {
 			g.clear = [...g.px].some(c => c >= 0 && cols[c].rgba[3] < SOLID);
 			g.full = k == g.w * g.h && g.w >= S && g.h >= CH && !g.ox && !off.y;
 		}
+		// an object listed in two collision layers has two numbers, and the game only uses the last
+		if (o.id !== undefined && o.id != i) { g.twin = true; g.seen = false; }
 		objs.push(g);
 	}
 
