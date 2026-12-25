@@ -31,7 +31,7 @@ class Pair {
 		if (!(f & 2) && o.level() != p.x.info(0)) return `level ${o.level()} here ${p.x.info(0)}`;
 		if (!(f & 3) && o.board() != p.x.info(BOARD) >>> 0) return 'board';
 		const a = o.takeSounds().map(s => this.conv.sounds.indexOf(s)).join(), b = p.sounds.splice(0).join(); if (a != b) return `sounds ${a} here ${b}`;
-		if (this.vector && !(f & 1)) return '';
+		if (this.message() > 11 || this.vector && !(f & 1)) return ''; // the original cuts a long message off
 		if (!(f & 1)) { const [w, h, fits] = o.get('[cellwidth,cellheight,cellwidth*cellheight>=64&&screenwidth*cellwidth<=400&&screenheight*cellheight<=240]'), c = p.x.info(CELL); if (w != c >> 16 || h != (c & 0xffff)) return fits && !o.state.metadata.min_cell_size ? `cell ${w} here ${c >> 16}` : ''; }
 		const d = differ(o.paint(this.conv), p.pixels()); if (o.warped && !(f & 1)) return '';
 		this.pictures++; return d ? `${d} pixels` : '';
@@ -69,15 +69,16 @@ function cursorGame(name, src, seed) {
 	const click = (id, cell) => { if (id != null && !(o.flags() & 13)) o.get(`mouseInput(${id},${cell})`); }, at = () => p.x.info(CURSOR);
 	const same = () => fault || (o.flags() != p.x.info(FLAGS) ? `screen ${o.flags()} here ${p.x.info(FLAGS)}` : !(o.flags() & 3) && o.board() != p.x.info(BOARD) >>> 0 ? 'board' : '');
 	const settle = () => { for (let i = 0; i < 100 && !fault; i++) { o.frame('', 17); p.frame(0, 0, 17); fault = same(); if (!(o.flags() & 13) && i > 2) break; } };
+	const both = (b, ms, ...click_) => { if (fault) return; if (click_.length) click(...click_); o.frame('', ms); p.frame(b, 0, ms); fault = same(); };
 	while (n < opt.frames / 10 && !fault) {
 		if (o.flags() || !n) { const l = maps[rnd(maps.length)]; o.jump(l); p.x.jump(l); p.frame(0, 0, 0); settle(); }
-		n++; const q = rnd(10), clear = o.get('autotickinterval') > 0; if (clear) o.get('autotick=0');
-		if (q < 5) { p.press('lrud'[rnd(4)]); for (let i = 0; i < 8; i++) o.frame('', i ? 33 : 1); if (clear) break; }
+		n++; const q = rnd(10);
+		if (q < 5) { const k = BIT['lrud'[rnd(4)]]; for (let i = 0; i < 3; i++) both(k, 17); for (let i = 0; i < 5; i++) both(0, 17); }
 		else {
-			const right = q > 7 && ids.rdown != null, k = right ? 'b' : 'a', [down, drag, up] = right ? [ids.rdown, ids.rdrag, ids.rup] : [ids.ldown, ids.ldrag, ids.lup];
-			const from = at(); p.frame(BIT[k], 0, 1); o.frame('', 1); click(down, from); fault = same(); let last = -1;
-			if (rnd(2)) { p.frame(BIT[k] | BIT['lrud'[rnd(4)]], 0, 1); o.frame('', 1); const to = at(); if (to != from) for (const x of [from, to]) if (x != last) { last = x; click(drag, x); } fault = same(); }
-			p.frame(0, 0, 1); o.frame('', 1); click(up, at()); fault = fault || same(); settle();
+			const right = q > 7 && ids.rdown != null, b = BIT[right ? 'b' : 'a'], [down, drag, up] = right ? [ids.rdown, ids.rdrag, ids.rup] : [ids.ldown, ids.ldrag, ids.lup];
+			const from = at(); both(b, 1, down, from);
+			if (!fault && rnd(2)) { p.frame(b | BIT['lrud'[rnd(4)]], 0, 0); const to = at(); if (to != from) { click(drag, from); click(drag, to); } fault = same(); }
+			both(0, 1, up, at()); settle();
 		}
 	}
 	if (fault) { bad++; console.log(`FAIL ${name} seed ${seed}: ${fault} after ${n} clicks`); fs.writeFileSync(path.join(build, 'ui-cursor.png'), p.png()); } else { good++; console.log(`ok ${name}: cursor, ${n} clicks and moves`); }

@@ -407,7 +407,7 @@ int ui_menu(int i) {
 void ui_pick(int word) { if (word == T_RESTART) ui_restart(); else if (word == T_LEVELSELECT || word == T_TOTITLE) leave(word); }
 
 // ---------------------------------------------------------------- input and time
-static void undo(void) { if (screen != S_PLAY || G.winning) return; ps_undo(); follow(1); if (G.meta[M_TWIDDLE] != NONE) autoT = 0; recentre(); }
+static void undo(void) { if (screen != S_PLAY || G.winning || !G.undoCount || G.meta[M_NOUNDO] != NONE) return; ps_undo(); follow(1); if (G.meta[M_TWIDDLE] != NONE) autoT = 0; recentre(); }
 static void click(int m, int cell) { if (G.meta[m] == NONE || G.againing || G.winning || screen != S_PLAY) return; ps_click(cell, G.meta[m]); follow(0); } // mouseAction
 static void drag(int cell) { if (cell == dragCell) return; dragCell = cell; click(mouseDown == 1 ? M_MDRAG : M_MRDRAG, cell); }
 static int hasRight(void) { return G.meta[M_MRIGHT] != NONE; }
