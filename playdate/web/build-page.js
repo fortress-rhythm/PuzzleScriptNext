@@ -6,6 +6,8 @@ const here = f => path.join(__dirname, f), read = f => fs.readFileSync(f, 'utf8'
 const write = (f, s) => fs.writeFileSync(path.join(out, f), s);
 for (const f of ['index.html', 'player.js', 'sheet.js', 'worker.js']) fs.copyFileSync(here(f), path.join(out, f));
 write('runtime.js', 'const RUNTIME = "' + fs.readFileSync(here('../build/runtime.wasm')).toString('base64') + '";\n');
+const program = here('../build/pdx-runtime/pdex.bin'); // from build-playdate.sh, which needs the SDK
+write('package.js', '// converter/package.js, and the program every converted game shares (runtime/, built with the Playdate SDK).\nconst PACKAGE = (module => {\n' + read(here('../converter/package.js')).replace(/^#!.*/, '').replace(/\nif \(typeof process[^]*$/, '\n') + 'return module.exports; })({});\nconst PROGRAM = "' + (fs.existsSync(program) ? fs.readFileSync(program).toString('base64') : '') + '";\n');
 
 // ---- the converter's own files, each wrapped the way Node wraps a module
 const mine = [...fs.readdirSync(here('../converter')).filter(f => f.endsWith('.js')).map(f => here('../converter/' + f)), here('describe.js')].map(f => [path.basename(f), read(f).replace(/^#!.*/, '')]);
