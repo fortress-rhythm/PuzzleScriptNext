@@ -105,7 +105,9 @@ typedef struct { uint32_t still, reads, first, lack, count, tried, bound; } Know
 // lack: what a rule was missing altogether the last time (a filter entry); for a group, see groupLacks(). count: matches the last time.
 // tried: when a rule's matches were last looked for and then all applied (0 if never).
 // bound: with local_radius, a rule also depends on where the player is, and what was learned before "forgot" does not hold
-static struct { Known *group, *rule; } known[2]; static uint32_t nKnown; static uint32_t *readPool;
+static struct { Known *group, *rule, *block; } known[2]; // block: BLOCK groups in a row, with no loop among them if "first" is set
+#define BLOCK 32
+ static uint32_t nKnown; static uint32_t *readPool;
 static void forgetAll(void) { for (uint32_t i = 0; i < nKnown; i++) known[0].group[i].still = known[0].group[i].tried = 0; if (G.cell) { memset(wordAt, 0, G.s * 4); for (uint32_t i = 0; i < G.s * 32; i++) cnt[i].at = 0; } now = forgot = 1; }
 // If every rule of a group lacks something, the group can wait until one of those things appears. They are kept after its "reads".
 static inline int groupLacks(const Known *k) { const uint32_t *r = readPool + k->reads, *m; uint32_t n = *r++; for (m = r + n * 2; n; n--, r += 2) if (have[r[0]] & *m++) return 0; return 1; }
@@ -462,9 +464,10 @@ static __attribute__((noinline)) uint32_t matchNear(const uint32_t *r, const Kno
 	if (dir > 2 && found > 1) byLine(start, found);
 	return found;
 }
-static int tryApply(const uint32_t *r, Known *k) { // Rule.tryApply
+static int tryApply(const uint32_t *rule, Known *k) { // Rule.tryApply
 	if (k->lack && missing(D + k->lack)) return 0;
 	if (unchanged(k)) return 0;
+	const uint32_t *r = D + *rule;
 	uint32_t mark = arenaTop, then = now; Matches m; int res = 0;
 	k->lack = 0; m.count[0] = NONE;
 	if (k->first & LOCAL && k->tried && now - k->tried <= bw + 8 && now - k->tried < LOG) {
@@ -501,44 +504,48 @@ static __attribute__((noinline)) int applyRandomGroup(const uint32_t *rules, uin
 	kg->lack = 0; if (!total) { kg->still = now; noteLacks(kg, kr, n); return 0; }
 	uint32_t pick = rngBelow(total), i = 0;
 	while (pick >= kr[i].count) pick -= kr[i++].count;
-	if (!findMatches(D + rules[i], &m, kr + i)) { arenaTop = mark; return 0; }
+	if (!findMatches(D + rules[i], &m, kr + i)) { arenaTop = mark; return NOISY; }
 	Match t[MAX_ROWS]; for (uint32_t k = 0; k < m.n; k++) { t[k] = arena[m.start[k] + pick % m.count[k]]; pick /= m.count[k]; }
-	int res = applyAt(D + rules[i], t, 0); arenaTop = mark; queueCommands(D + rules[i]); return res;
+	int res = applyAt(D + rules[i], t, 0); arenaTop = mark; queueCommands(D + rules[i]); return res ? CHANGED : NOISY;
 }
 static int applyGroup(const uint32_t *g, Known *kg, Known *kr) { // applyRuleGroup
-	uint32_t n = g[1]; const uint32_t *rules = D + g[2];
 	if ((kg->lack && groupLacks(kg)) || wordsUnchanged(kg)) return 0;
+	uint32_t n = g[1]; const uint32_t *rules = D + g[2];
 	if (g[0]) return applyRandomGroup(rules, n, kg, kr + kg->first);
 	int any = 0, going = 1, loops = 0; int32_t quiet = -1; uint32_t still = 0; kr += kg->first;
 	while (going) {
 		if (++loops > LOOP_LIMIT) { G.runaway = 1; break; }
 		going = 0;
 		for (uint32_t i = 0; i < n; i++) {
-			const uint32_t *r = D + rules[i]; int did = tryApply(r, kr + i);
+			int did = tryApply(rules + i, kr + i);
 			if (did) still = 0; else still++;
-			if (did & CHANGED) { if (!(r[0] >> 8 & RULE_ONCE)) going = 1; quiet = 0; } else quiet++;
+			if (did & CHANGED) { if (!(D[rules[i]] >> 8 & RULE_ONCE)) going = 1; quiet = 0; } else quiet++;
 			if (quiet == (int32_t)n) break;
 		}
 		if (going) any = 1;
 	}
-	kg->lack = 0; if (still >= n) { kg->still = now; noteLacks(kg, kr, n); }
-	return any;
+	kg->lack = 0; if (still >= n) { kg->still = now; noteLacks(kg, kr, n); return any; }
+	return any ? CHANGED : NOISY;
 }
 static void applyRules(uint32_t set, const uint8_t *ban) { // applyRules
 	const uint32_t *s = D + set, *groups = D + s[1], *loop = D + s[2], *ends = D + s[3]; uint32_t n = s[0];
 	uint32_t stack[64]; int top = 0, prop = 0, loops = 0; uint32_t g = 0, end = ends[0];
-	Known *kg = known[set == H->late].group, *kr = known[set == H->late].rule;
+	Known *kg = known[set == H->late].group, *kr = known[set == H->late].rule, *kb = known[set == H->late].block; int quiet = 0; // quiet: every group since the start of this block did nothing
 	setLocal();
 	while (g < end) {
-		if (!(ban && ban[g])) prop |= applyGroup(groups + g * 3, kg + g, kr);
-		if (prop && loop[g] != NONE) { g = loop[g]; prop = 0; if (++loops > LOOP_LIMIT) { G.runaway = 1; break; } }
+		if (!(g % BLOCK) && !ban) { Known *b = kb + g / BLOCK; if (b->first && g + BLOCK < end && unchanged(b)) { g += BLOCK; continue; } quiet = 1; }
+		if (!(ban && ban[g])) {
+			int did = applyGroup(groups + g * 3, kg + g, kr); if (did) { prop |= did & CHANGED; quiet = 0; }
+			if (g % BLOCK == BLOCK - 1 && quiet) kb[g / BLOCK].still = now;
+		}
+		if (prop && loop[g] != NONE) { g = loop[g]; prop = quiet = 0; if (++loops > LOOP_LIMIT) { G.runaway = 1; break; } }
 		else if (gosubTarget != NONE) {
 			if (top == 64) { G.runaway = 1; gosubTarget = NONE; break; }
-			stack[top++] = g; g = gosubTarget; end = ends[g <= n ? g : n]; gosubTarget = NONE;
+			stack[top++] = g; g = gosubTarget; quiet = 0; end = ends[g <= n ? g : n]; gosubTarget = NONE;
 		} else {
 			g++;
-			if (g == end && prop && loop[g] != NONE) { g = loop[g]; prop = 0; if (++loops > LOOP_LIMIT) { G.runaway = 1; break; } }
-			while (g == end && top > 0) { g = stack[--top]; end = ends[g]; g++; }
+			if (g == end && prop && loop[g] != NONE) { g = loop[g]; prop = quiet = 0; if (++loops > LOOP_LIMIT) { G.runaway = 1; break; } }
+			while (g == end && top > 0) { g = stack[--top]; end = ends[g]; g++; quiet = 0; }
 		}
 	}
 }
@@ -949,16 +956,16 @@ static uint32_t putReads(const uint32_t *mask, uint32_t at, int write) {
 	return at + 1 + n * 2;
 }
 static int makeKnown(void) { // which parts of a cell each rule and group depends on
-	const uint32_t sets[2] = { H->early, H->late }; uint32_t ng[2], nr[2] = { 0, 0 }, at = 0;
+	const uint32_t sets[2] = { H->early, H->late }; uint32_t ng[2], nr[2] = { 0, 0 }, nb[2], at = 0;
 	for (int k = 0; k < 2; k++) { const uint32_t *s = D + sets[k], *g = D + s[1]; ng[k] = s[0]; for (uint32_t i = 0; i < ng[k]; i++) nr[k] += g[i * 3 + 1]; }
 	if (known[0].group) pl_free(known[0].group);
 	if (readPool) pl_free(readPool);
-	readPool = 0; nKnown = ng[0] + ng[1] + nr[0] + nr[1]; Known *a = known[0].group = zalloc(nKnown * sizeof(Known)); if (!a) return 0;
-	known[1].group = a + ng[0]; known[0].rule = known[1].group + ng[1]; known[1].rule = known[0].rule + nr[0];
+	readPool = 0; nb[0] = ng[0] / BLOCK + 1; nb[1] = ng[1] / BLOCK + 1; nKnown = ng[0] + ng[1] + nr[0] + nr[1] + nb[0] + nb[1]; Known *a = known[0].group = zalloc(nKnown * sizeof(Known)); if (!a) return 0;
+	known[1].group = a + ng[0]; known[0].rule = known[1].group + ng[1]; known[1].rule = known[0].rule + nr[0]; known[0].block = known[1].rule + nr[1]; known[1].block = known[0].block + nb[0];
 	for (int write = 0; write < 2; write++) {
 		if (write && !(readPool = pl_alloc(at * 4 + 4))) return 0;
 		at = 0;
-		for (int k = 0; k < 2; k++) for (uint32_t i = 0, ri = 0; i < ng[k]; i++) {
+		for (int k = 0; k < 2; k++) for (uint32_t i = 0, ri = 0, blk[64] = { 0 }; i < ng[k]; i++) {
 			const uint32_t *g = D + D[sets[k] + 1] + i * 3; uint32_t all[64] = { 0 }; known[k].group[i].first = ri;
 			for (uint32_t j = 0; j < g[1]; j++, ri++) {
 				const uint32_t *r = D + D[g[2] + j]; uint32_t mask[64] = { 0 }; int noisy = r[1] || (r[0] >> 16 & 255), sure = !(r[0] >> 8 & RULE_REPLACES), plain = r[0] >> 24 == 1 && !(D[r[3]] >> 8 & 255) ;
@@ -977,7 +984,10 @@ static int makeKnown(void) { // which parts of a cell each rule and group depend
 				for (uint32_t w = 0; w < G.s; w++) all[w] |= mask[w];
 				known[k].rule[ri].first = noisy ? NOISY : (sure ? 0 : MAY_IDLE) | (plain ? LOCAL : 0); known[k].rule[ri].reads = at; at = putReads(mask, at, write);
 			}
-			known[k].group[i].reads = at; at = putReads(all, at, write); for (uint32_t w = 0; w < G.s; w++) at += all[w] != 0;
+			known[k].group[i].reads = at; at = putReads(all, at, write); for (uint32_t w = 0; w < G.s; w++) { at += all[w] != 0; blk[w] |= all[w]; }
+			Known *b = known[k].block + i / BLOCK; if (i % BLOCK == 0) b->first = 1;
+			if (D[D[sets[k] + 2] + i] != NONE) b->first = 0;
+			b->bound |= known[k].group[i].bound; if (i % BLOCK == BLOCK - 1) { b->reads = at; at = putReads(blk, at, write); memset(blk, 0, sizeof blk); }
 		}
 	}
 	return 1;
