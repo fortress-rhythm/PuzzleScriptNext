@@ -472,10 +472,10 @@ var LiveSolver = (function () {
 		const spots = (mask, all) => {
 			const out = [], is = lookup(mask, all);
 			for (let i = 0; i < cells; i++) {
-				let open = is(base, i);
+				let open = is(base, i) || is(start, i);
 				for (let l = 0; l < g.layers && !open; l++) {
 					let mine = false, taken = false;
-					for (let k = 0; k < S; k++) { if (mask[k] & g.layerMask[l][k] & info.varying[k] & info.possible[k]) mine = true; if (base[i * S + k] & g.layerMask[l][k]) taken = true; }
+					for (let k = 0; k < S; k++) { if (mask[k] & g.layerMask[l][k] & (info.movers[k] | info.made[k]) & info.possible[k]) mine = true; if (base[i * S + k] & g.layerMask[l][k]) taken = true; }
 					if (mine && !taken) open = true;
 				}
 				if (open) out.push(i);
@@ -818,6 +818,27 @@ var LiveSolver = (function () {
 		}
 	}
 
+	// What was learnt about steps: two numbers for the surroundings, one for what happens.
+	class Known {
+		constructor() { this.size = 0; this.a = new Int32Array(4096); this.b = new Int32Array(4096); this.v = new Int8Array(4096).fill(-1); }
+		get(x, y) {
+			const { a, b, v } = this, m = v.length - 1;
+			for (let p = x & m; v[p] >= 0; p = (p + 1) & m) if (a[p] === x && b[p] === y) return v[p];
+			return -1;
+		}
+		set(x, y, r) {
+			if (this.size * 2 > this.v.length) {
+				const { a, b, v } = this, n = v.length * 2;
+				this.size = 0; this.a = new Int32Array(n); this.b = new Int32Array(n); this.v = new Int8Array(n).fill(-1);
+				for (let i = 0; i < v.length; i++) if (v[i] >= 0) this.set(a[i], b[i], v[i]);
+			}
+			const m = this.v.length - 1;
+			let p = x & m;
+			while (this.v[p] >= 0) p = (p + 1) & m;
+			this.a[p] = x; this.b[p] = y; this.v[p] = r; this.size++;
+		}
+	}
+
 	// ---- searching by pushes instead of steps ------------------------------------
 	// For games with one player: every place the player can walk to without changing
 	// anything counts as one position. What a step does is learnt from the engine and
@@ -834,7 +855,7 @@ var LiveSolver = (function () {
 			this.ids = new Int32Array(this.cells + 1);
 			this.ids[this.cells] = 0x5bd1e995;
 			this.look = job.program.inputs.map(d => this.reach(d));
-			this.known = new Map();
+			this.known = new Known();
 			this.dirs = job.program.inputs.slice();
 			this.seen = new Int32Array(this.cells * 8); this.stamp = 0;
 			this.stack = new Int32Array(this.cells * 8);
@@ -933,10 +954,9 @@ var LiveSolver = (function () {
 					let u = u0, v = v0;
 					for (let k = c * n, e = k + n; k < e; k++) { const id = ids[near[k]]; u = Math.imul(u ^ id, 0x01000193); u ^= u >>> 15; v = Math.imul(v, 0x5bd1e995) + id | 0; v ^= v >>> 13; }
 					let x = Math.imul(u ^ dir, 0x85ebca6b); x ^= x >>> 14;
-					const y = (Math.imul(v ^ (dir * 77), 0x9e3779b1) >>> 0) % 2097152;
-					const key = (x >>> 0) * 2097152 + y;
-					let r = known.get(key);
-					if (r === undefined) { r = this.learn(o, p, dir); known.set(key, r); }
+					const y = Math.imul(v ^ (dir * 77), 0x9e3779b1);
+					let r = known.get(x, y);
+					if (r < 0) { r = this.learn(o, p, dir); known.set(x, y, r); }
 					if (r === NOTHING) continue;
 					if (r === EVENT) { events.push(p * 8 + dir); continue; }
 					const to = ((r & 8 ? c + (dir === 0 ? -1 : dir === 1 ? -this.h : dir === 2 ? 1 : this.h) : c) << 3) | (r & 7);
@@ -1037,11 +1057,11 @@ var LiveSolver = (function () {
 	// Cheapest way to give every row its own column (Hungarian method). cost[r * m + c], n <= m.
 	const U = new Float64Array(80), V = new Float64Array(80), P = new Int32Array(80), WAY = new Int32Array(80), MINV = new Float64Array(80), USED = new Uint8Array(80);
 	function assign(cost, n, m) {
-		U.fill(0); V.fill(0); P.fill(0);
+		U.fill(0, 0, n + 1); V.fill(0, 0, m + 1); P.fill(0, 0, m + 1);
 		for (let i = 1; i <= n; i++) {
 			P[0] = i;
 			let j0 = 0;
-			MINV.fill(Infinity); USED.fill(0);
+			MINV.fill(Infinity, 0, m + 1); USED.fill(0, 0, m + 1);
 			do {
 				USED[j0] = 1;
 				const i0 = P[j0];
@@ -1188,9 +1208,6 @@ var LiveSolver = (function () {
 		}
 		addPosition(o, place, parent, edge, depth) {
 			const wk = this.walker, key = this.key;
-			const score = this.guide(o, place);
-			if (score < 0) return;
-			if (this.tables && parent >= 0 && this.jammed(o, this.cur)) return;
 			wk.flood(o, place);
 			let len = this.packer.pack(o, key);
 			key[len++] = wk.h1; key[len++] = wk.h2;
@@ -1198,6 +1215,9 @@ var LiveSolver = (function () {
 			if (id < 0) return;
 			if (id >= this.entry.length) { const a = new Int32Array(this.entry.length * 2); a.set(this.entry); this.entry = a; }
 			this.entry[id] = place;
+			// Positions that can't be won stay in the store, so they are judged once.
+			const score = this.guide(o, place);
+			if (score < 0 || (this.tables && parent >= 0 && this.jammed(o, this.cur))) return;
 			const w = this.novelty.rate(o, this.cur, this.open || 0) - 1;
 			this.queues.push(0, id, score * this.weight + depth);
 			this.queues.push(1, id, w * 600 + Math.min(score, 599));
@@ -1392,7 +1412,7 @@ var LiveSolver = (function () {
 					else if (s.kind === 'breadth') { this.finish('won', null, this.exact()); break; }
 				}
 				if (s.done && s.end === 'shortest') { this.finish('won', null, this.exact()); break; }
-				if (s.done && s.end === 'all') {
+				if (s.done && s.end === 'all' && (s.kind === 'breadth' || !this.hasMouse)) {   // the others leave out keys and unlikely clicks
 					if (this.best) { if (s.kind === 'breadth') this.finish('won', null, this.exact()); }
 					else if (this.exact() && !this.wrong) this.finish('impossible', 'all-positions-tried');
 					else { this.why = this.seen & (F.GOTO | F.LINK) ? 'leaves-level' : this.random.draws ? 'random' : 'inexact'; if (s.kind === 'breadth') this.finish('unknown', this.why); }

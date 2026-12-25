@@ -7,7 +7,7 @@ window.STATUS = {
 		{ goal: 'Answers within 2 seconds', note: 'Target: at least 9 in 10 of the example levels. There are 1,534 of them by my count; the plan said about 1,480.',
 			now: '60% on a first sample of 180 levels', pct: 60, target: 90 },
 		{ goal: 'Naming the real mistake', note: 'Target: at least 85 of 100 broken beginner games, written by a separate agent and kept sealed until the end.',
-			now: 'Sealed exam written, not taken yet' },
+			now: 'Sealed exam being marked now by two separate judges' },
 		{ goal: 'Beginners finish the course exercises alone', note: 'First with AI beginners who know nothing about the game, then with your students.',
 			now: 'Not started' },
 	],
@@ -19,7 +19,7 @@ window.STATUS = {
 		{ ask: 'May I update two of your other repositories?', why: 'charmroach and private-puzzle-archive have level checkers with the same slowness I fixed here. The fixes are ready and give the same output; charmroach level searches ran 7 to 13 times faster in tests. They touch one file in each. I will push them only if you say yes.' },
 	],
 	rough: [
-		'Hints and warnings about unintended shortcuts are still being built.',
+		'Warnings about unintended shortcuts are new. They were quiet on all 30 workshop and drill levels and caught the 6 leaks we planted, but have had no independent test.',
 		'It sometimes remarks on a game that is fine. Those remarks fold away under "Worth a look".',
 		'Long or crowded levels often say "Not found yet". That means it has not found out, not that the level is impossible.',
 		'This copy leaves out Export, Share and the map editor, and it may forget saved games when you close it. Copy your code to keep it.',

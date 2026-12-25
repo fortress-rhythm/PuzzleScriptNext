@@ -97,6 +97,7 @@ function playGame(name, source) {
 			({ width: w, height: h } = state.levels[level]);
 			T_load(level);
 			b = program.board(w, h);
+			if (b.backend && b.backend !== BACKEND) return { name, bad: `asked for ${BACKEND}, got ${b.backend}` };
 			b.load(state.levels[level].objects);
 			log.length = 0;
 			if (levels.length > 0 && 'run_rules_on_level_start' in state.metadata) { r.starts = true; }

@@ -48,8 +48,8 @@ More than the basics, for callers that need all of a game:
     b.after                                        // the board before it was put back. The engine keeps this one for an undo with nothing
                                                    // to undo and for a LINK with nowhere to go
     b.gotoTarget                                   // the level that GOTO asks for
-    b.width, b.height, b.code                      // code: the text the board runs, for looking at
-    program.backend                                // 'wasm' or 'js', the one in use. program.tables and program.wide force how
+    b.width, b.height, b.backend                   // backend: 'wasm', or 'js' where the page may not use WebAssembly
+    program.backend                                // 'wasm' or 'js', the one to try first. program.tables and program.wide force how
                                                    // rules are written. All three only for tests; set them before board()
 
 - CRASH 4096: `engine.js` would throw here (a piece pushed two ways at once, or
