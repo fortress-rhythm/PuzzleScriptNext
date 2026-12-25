@@ -73,7 +73,7 @@
 {"id": "later-72-museum", "base": "museum", "edit": [["All Pedestal on Statue", "All Pedestal on Alarm"]], "at": ["All Pedestal on Alarm"], "kinds": ["win-wrong-thing"], "silent": true},
 {"id": "later-73-museum", "base": "museum", "edit": [["All Pedestal on Statue", "All Pedestal on Player"]], "at": ["All Pedestal on Player"], "kinds": ["win-wrong-thing", "win-reversed"], "silent": true},
 {"id": "later-74-museum", "base": "museum", "edit": [["All Pedestal on Statue", "Some Pedestal on Floor"]], "at": ["Some Pedestal on Floor"], "kinds": ["win-wrong-thing", "win-already", "already-won"], "silent": true},
-{"id": "later-75-museum", "base": "museum", "edit": [["All Pedestal on Statue", "No Pedestal on Statue"]], "at": ["No Pedestal on Statue"], "kinds": ["already-won"], "silent": true},
+{"id": "later-75-museum", "base": "museum", "edit": [["All Pedestal on Statue", "No Pedestal on Statue"]], "at": ["No Pedestal on Statue"], "kinds": ["already-won", "win-already"], "silent": true},
 {"id": "later-76-museum", "base": "museum", "edit": [["All Pedestal on Statue", "No Pedestal"]], "at": ["No Pedestal"], "kinds": ["win-never"], "silent": true},
 {"id": "later-77-museum", "base": "museum", "edit": [["Pedestal, Alarm\nPlayer, Wall, Statue", "Alarm\nPlayer, Wall, Statue, Pedestal"]], "at": ["Player, Wall, Statue, Pedestal"], "kinds": ["same-layer"], "silent": true},
 {"id": "later-78-museum", "base": "museum", "edit": [["Pedestal, Alarm\nPlayer, Wall, Statue", "Pedestal, Alarm, Wall\nPlayer, Statue"]], "at": ["Pedestal, Alarm, Wall", "Player, Statue"], "kinds": ["wall-layer"], "silent": true},

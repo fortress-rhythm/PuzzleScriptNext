@@ -198,6 +198,59 @@ async function main() {
 	await shot(page, 'help');
 	await page.click('.live-link');
 
+	// ---- hints and shortcuts
+	const loadText = async t => { await page.evaluate(x => loadGame(x), t); return until(page, settled); };
+	const way = examples.find(e => e.name === 'An easy way out');
+	await show(way.name);
+	await page.waitForSelector('.live-warn', { timeout: 6000 }).catch(() => {});
+	said = await text();
+	check('an unintended way out is pointed out', /Level 2/.test(said) && /without touching/.test(said), said.split('\n')[2]);
+	check('and noted above that level only', await page.$$eval('.live-chip', e => e.filter(x => /shortcut/.test(x.textContent)).length) === 1);
+	check('all of it is in the panel once', said.split('without touching').length === 2);
+	await shot(page, 'shortcut');
+	await page.click('[data-act=spots]');
+	check('Show where marks the piece nobody needs', await page.$$eval('.live-cell', e => e.map(x => x.textContent).join()).then(t => /K/.test(t) && !/[#.*P]/.test(t)));
+	const steps = [];
+	for (let i = 0; i < 6 && await page.$('[data-act=hint]:not([aria-disabled])'); i++) {
+		await page.click('[data-act=hint]');
+		await page.waitForTimeout(400);
+		steps.push(await page.$$eval('.live-hints li', e => e.map(x => x.textContent)));
+	}
+	check('hints come one at a time and end with moves', steps.every((h, i) => h.length === i + 1) && /up|down|left|right/.test(steps[steps.length - 1].slice(-1)[0]) && !/(up|down|left|right)[,. ]/.test(steps[0][0]), steps.length && steps[steps.length - 1].join(' / '));
+	await shot(page, 'hints-all');
+	await page.click('[data-act=meant]');
+	check('That\'s on purpose puts the warning away', !await page.$('.live-warn') && !/shortcut/.test(await page.$$eval('.live-chip', e => e.map(x => x.textContent).join())));
+	r = await loadText(way.source.replace('#......O#', '#...#..O#').replace('Locked room', 'Locked room 2'));
+	await page.waitForTimeout(3500);
+	check('no warning once the gap is closed, and still winnable', r.s.levels[1].sign === 'won' && !/shortcut/.test(await page.$$eval('.live-chip', e => e.map(x => x.textContent).join())), r.s.levels[1].text);
+	for (const k of JSON.parse(fs.readFileSync(path.join(__dirname, 'insight-leaks.json'), 'utf8'))) {
+		await loadText(fs.readFileSync(path.join(ROOT, k.game), 'utf8').replace(k.find, () => k.put));
+		r = await until(page, s => s.levels.some(l => l.warnings.some(w => w.kind === k.kind)), 15000);
+		const at = r.s.levels.findIndex(l => l.warnings.length);
+		check('leak pointed out: ' + k.note, r.ms !== null && r.s.levels.filter(l => l.warnings.length).length === 1, `after ${r.ms} ms, level ${at + 1}: ${at >= 0 && r.s.levels[at].warnings[0].text}`);
+	}
+
+	// ---- an answer first, whether it is the shortest later
+	await page.evaluate(t => {
+		window.seen = {};
+		const old = LiveUI.look().levels.map(l => l.key);
+		const id = setInterval(() => LiveUI.look().levels.filter(l => !old.includes(l.key)).forEach(l => {
+			const now = l.sign === 'won' ? l.text + (l.result.shortest ? ' (shortest)' : '') : l.sign;
+			const had = seen[l.key] = seen[l.key] || [];
+			if (had[had.length - 1] !== now) had.push(now);
+		}), 5);
+		setTimeout(() => clearInterval(id), 14000);
+		loadGame(t);
+	}, fs.readFileSync(path.join(ROOT, 'src/demo/limerick.txt'), 'utf8').replace(/\r\n?/g, '\n'));
+	r = await until(page, settled, 14000);
+	await page.waitForTimeout(Math.max(0, 14000 - (r.ms || 14000)));
+	const tale = await page.evaluate(() => ({ seen }));
+	const words = Object.values(tale.seen).map(s => s.filter(x => !/looking|unknown/.test(x)));
+	check('an answer shows before it is known to be the shortest', words.some(w => w.length > 1 && !/shortest/.test(w[0])), words.map(w => w.join(' > ')).slice(0, 3).join(' | '));
+	check('the number does not count down before your eyes', words.every(w => new Set(w.map(x => x.replace(' (shortest)', ''))).size <= 3), 'most numbers for one level: ' + Math.max(...words.map(w => new Set(w.map(x => x.replace(' (shortest)', ''))).size)));
+	check('it never goes from an answer back to looking', Object.values(tale.seen).every(s => { const i = s.findIndex(x => /Winnable/.test(x)); return i < 0 || s.slice(i).every(x => /Winnable/.test(x)); }));
+	await shot(page, 'answers-first');
+
 	// ---- a level too big to finish
 	await page.evaluate(t => { loadGame(t); }, fs.readFileSync(path.join(ROOT, 'src/demo/plus/enigmash.txt'), 'utf8').replace(/\r\n?/g, '\n'));
 	r = await until(page, s => s.levels.length === 1 && s.levels[0].sign === 'unknown', 25000);

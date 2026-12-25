@@ -19,6 +19,8 @@
 // A case passes when the first explanation has one of the kinds and points at one
 // of the lines. Cases in set-aside-*.json were written after the explainer was tuned
 // on the others, and scored before anything was changed because of them.
+// tuned-2 to tuned-6 began as set-aside rounds too (82, 80, 84, 84 and 76% the first
+// time), and joined the tuned cases once their misses had been worked on.
 
 'use strict';
 const fs = require('fs');

@@ -4,7 +4,7 @@
 //
 //   node tools/live/match-dev.js [--moves 300] [--game text] [--backend js|wasm] [--part 1/2] [--seed 1] [--speed]
 //        [--fuzz 200 [--first 1] [--print]]  made-up games numbered from first instead of the examples
-//        [--seconds 5]  at most this long per game  [--tables | --no-tables]  force how rules are written
+//        [--seconds 5]  at most this long per game  [--tables | --no-tables]  force how rules are written  [--wide]  search as on big boards
 'use strict';
 const path = require('path');
 const { devGames, read } = require('./corpus.js');
@@ -81,6 +81,7 @@ function playGame(name, source) {
 	program.backend = BACKEND;
 	if (args.includes('--tables')) program.tables = true;
 	if (args.includes('--no-tables')) program.tables = false;
+	if (args.includes('--wide')) program.wide = true;		// search every board as a big one
 	const levels = state.levels.map((l, i) => i).filter(i => state.levels[i].objects && state.levels[i].objects.length);
 	const pick = rng(SEED * 7919 + name.length);
 	const T_turn = run('T_turn'), T_load = run('T_load'), objects = run('() => curLevel.objects');
@@ -242,7 +243,9 @@ function inventValid(seed) {
 	let text = inventGame(seed, new Set());
 	for (let tries = 0; tries < 12; tries++) {
 		const run = makeEngine('var T_lines = []; logError = function (t, line) { errorCount++; T_lines.push(line === undefined ? -1 : line); }; logErrorNoLine = function () { errorCount++; T_lines.push(-1); };');
-		try { run('unitTesting = true; s => { compile(["loadLevel", 0], s); }')(text); } catch (e) { return null; }
+		const compile = run('unitTesting = true; s => { compile(["loadLevel", 0], s); }');
+		// The original compiler can take for ever over a rule with many property names in it: give up on those.
+		try { require('vm').runInNewContext('compile(text)', { compile, text }, { timeout: 3000 }); } catch (e) { return null; }
 		const bad = [...new Set(run('T_lines'))].filter(x => x > 0);
 		if (!run('T_lines').length) return run('!!state.rules') ? text : null;
 		if (!bad.length) return null;

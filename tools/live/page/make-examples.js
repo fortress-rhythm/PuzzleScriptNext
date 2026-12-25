@@ -1,7 +1,7 @@
 // Writes examples.js for the cover page: one small game, and the ways it can go wrong.
 'use strict';
 const fs = require('fs'), path = require('path');
-const game = (title, push, win, levels) => `title ${title}
+const game = (title, push, win, levels, more = { objects: '', legend: '', floor: '', solid: '' }) => `title ${title}
 author Live level checker
 
 ========
@@ -47,7 +47,7 @@ darkblue
 .0.0.
 .000.
 .....
-
+${more.objects}
 =======
 LEGEND
 =======
@@ -58,7 +58,7 @@ P = Player
 * = Crate
 O = Target
 @ = Crate and Target
-
+${more.legend}
 =======
 SOUNDS
 =======
@@ -68,8 +68,8 @@ COLLISIONLAYERS
 ================
 
 Background
-Target
-Player, Wall, Crate
+Target${more.floor}
+Player, Wall, Crate${more.solid}
 
 ======
 RULES
@@ -92,6 +92,26 @@ ${levels}
 const push = '[ > Player | Crate ] -> [ > Player | > Crate ]', win = 'All Target on Crate';
 const A = '#########\n#.......#\n#.P.*.O.#\n#.......#\n#########';
 const B = '##########\n#...#....#\n#.*...O..#\n#.P.#.*O.#\n#...#....#\n##########';
+// The door is meant to be the only way through, but the wall has a gap in its bottom row.
+const door = {
+	objects: `
+Key
+yellow
+.....
+.00..
+.0000
+.00.0
+.....
+
+Door
+red darkred
+00000
+01110
+01110
+01110
+00000
+`, legend: 'K = Key\nD = Door\n', floor: ', Key', solid: ', Door' };
+const C = '#########\n#..K#...#\n#P*.D...#\n#...#...#\n#......O#\n#########';
 // the line to show: the row of the last level's crate, or the rule
 const at = (e, find) => ({ ...e, line: e.source.split('\n').findIndex(l => l.includes(find)) + 1 });
 const list = [
@@ -103,5 +123,7 @@ const list = [
 		source: game('Spelling', push.replace('| Crate', '| Craet'), win, `${A}\n\n${B}`), find: 'Craet' },
 	{ name: 'A rule that does nothing', say: 'This one starts without any error, but the crate will not move. An arrow is missing from the rule.',
 		source: game('Heavy crates', '[ > Player | Crate ] -> [ > Player | Crate ]', win, `${A}\n\n${B}`), find: '| Crate ] ->' },
+	{ name: 'An easy way out', say: 'In level 2 the key should open the door. There is a way to win without the key: see if you can spot it, then close it with a #.',
+		source: game('Locked room', push + '\nlate [ Player Key ] [ Door ] -> [ Player ] [ ]', win, `${A}\n\n${C}`, door), find: '#......O#' },
 ].map(({ find, ...e }) => at(e, find));
 fs.writeFileSync(path.join(process.argv[2] || __dirname, 'examples.js'), 'window.EXAMPLES = ' + JSON.stringify(list, null, 1) + ';\n');

@@ -1,0 +1,95 @@
+title Gold Mine
+author dig
+
+=======
+OBJECTS
+=======
+
+Background
+black
+
+Rock
+gray darkgray
+00100
+01110
+11011
+01110
+00100
+
+Player
+yellow blue
+.000.
+.000.
+11111
+.111.
+.1.1.
+
+Dirt
+brown
+
+Gold
+yellow
+
+Ladder
+white
+0...0
+00000
+0...0
+00000
+0...0
+
+======
+LEGEND
+======
+
+. = Background
+# = Rock
+P = Player
+D = Dirt
+G = Gold
+H = Ladder
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Ladder
+Gold
+Player, Rock, Dirt
+
+=====
+RULES
+=====
+
+(dig)
+[ > Player | Dirt ] -> [ > Player | ]
+(pick up gold)
+late [ Player Gold ] -> [ Player ]
+
+=============
+WINCONDITIONS
+=============
+
+No Gold
+All Player on Ladder
+
+======
+LEVELS
+======
+
+#########
+#PDDDG..#
+#.DD....#
+#..DDD.H#
+#########
+
+#########
+#H.DDG..#
+#..D#...#
+#GDD..P.#
+#########

@@ -34,10 +34,12 @@ var LiveSolver = (function () {
 			if (r.isOnce) once = true;
 			const cells = [];
 			let random = r.isRandom;
-			for (const row of r.patterns) for (const c of row) {
-				if (!c.objectsPresent) continue; // an ellipsis
+			let gap = false;
+			for (let ri = 0; ri < r.patterns.length; ri++) for (let at = 0; at < r.patterns[ri].length; at++) {
+				const c = r.patterns[ri][at];
+				if (!c.objectsPresent) { gap = true; continue; } // an ellipsis
 				const present = words(c.objectsPresent), missing = words(c.objectsMissing), any = c.anyObjectsPresent.map(words);
-				const cell = { present, missing, any, needs: [], reads: [], writes: null };
+				const cell = { row: ri, at, present, missing, any, needs: [], reads: [], writes: null };
 				const mp = c.movementsPresent.data, mm = c.movementsMissing.data;
 				if (!isEmpty(mp) || !isEmpty(mm)) for (let l = 0; l < layers; l++) {
 					const p = moveOf(mp, l);
@@ -74,7 +76,7 @@ var LiveSolver = (function () {
 				}
 				cells.push(cell);
 			}
-			rules.push({ source: r, cells, late, line: r.lineNumber, commands: r.commands.map(c => c[0]), random });
+			rules.push({ dir: r.direction, gap, source: r, cells, late, line: r.lineNumber, commands: r.commands.map(c => c[0]), random });
 		}));
 		take(state.rules, false);
 		take(state.lateRules, true);
@@ -259,17 +261,23 @@ var LiveSolver = (function () {
 		return false;
 	}
 
-	// ---- positions, packed into as few bits as the level allows ----------------
-	function makePacker(g, info, base, cells) {
-		const S = g.S, fields = [];
+	// ---- positions, made small --------------------------------------------------
+	// Two ways: every changeable layer of every cell in as few bits as it needs, or,
+	// for big boards, a list of the words that differ from the start.
+	function makePacker(g, info, base, start) {
+		const S = g.S, cells = base.length / S, fields = [];
+		const mask = info.varying.map((v, w) => v & info.matter[w] & info.possible[w]);
+		const which = [];
+		for (let w = 0; w < S; w++) if (mask[w]) which.push(w);
+		const from = start.map((v, i) => v & mask[i % S]);
 		let bit = 0, word = 0;
-		for (let i = 0; i < cells; i++) for (let l = 0; l < g.layers; l++) {
+		for (let i = 0; i < cells && word < 64; i++) for (let l = 0; l < g.layers; l++) {
 			// A layer that holds something unchangeable in this cell never changes here.
 			let fixed = false;
-			for (let w = 0; w < S; w++) if (base[i * S + w] & g.layerMask[l][w]) fixed = true;
+			for (const w of which) if (base[i * S + w] & g.layerMask[l][w]) fixed = true;
 			if (fixed) continue;
-			for (let w = 0; w < S; w++) {
-				const m = g.layerMask[l][w] & info.varying[w] & info.matter[w] & info.possible[w];
+			for (const w of which) {
+				const m = g.layerMask[l][w] & mask[w];
 				if (!m) continue;
 				const low = 31 - Math.clz32(m & -m), high = 31 - Math.clz32(m);
 				const size = 32 - Math.clz32(high - low + 1);
@@ -278,32 +286,50 @@ var LiveSolver = (function () {
 				bit += size;
 			}
 		}
+		const common = { start: from, mask, which: Int32Array.from(which), S, cells };
+		if (word >= 64) return Object.assign(common, {
+			room: cells * which.length * 2,
+			pack(o, out) {
+				let n = 0;
+				for (let q = 0; q < which.length; q++) {
+					const w = which[q], m = mask[w];
+					for (let i = w; i < o.length; i += S) { const v = o[i] & m; if (v !== from[i]) { out[n++] = i; out[n++] = v; } }
+				}
+				return n;
+			},
+			unpack(keys, at, end, o) {
+				o.set(base);
+				for (let q = 0; q < which.length; q++) for (let i = which[q]; i < o.length; i += S) o[i] |= from[i];
+				for (let k = at; k < end; k += 2) o[keys[k]] = base[keys[k]] | keys[k + 1];
+			},
+		});
 		const f = Int32Array.from(fields), n = f.length, W = word + 1;
-		return {
-			words: W, fields: f,
+		return Object.assign(common, {
+			room: W,
 			pack(objects, out) {
-				out.fill(0);
+				for (let k = 0; k < W; k++) out[k] = 0;
 				for (let k = 0; k < n; k += 6) {
 					const v = objects[f[k]] & f[k + 1];
 					if (v) out[f[k + 3]] |= (32 - Math.clz32(v) - f[k + 2]) << f[k + 4];
 				}
+				return W;
 			},
-			unpack(keys, at, objects) {
+			unpack(keys, at, end, objects) {
 				objects.set(base);
 				for (let k = 0; k < n; k += 6) {
 					const v = (keys[at + f[k + 3]] >>> f[k + 4]) & f[k + 5];
 					if (v) objects[f[k]] |= 1 << (v - 1 + f[k + 2]);
 				}
 			},
-		};
+		});
 	}
 
 	// Every position met, with how it was reached. Compared word for word.
 	class Store {
-		constructor(W, limitBytes) {
-			this.W = W; this.n = 0; this.size = 1024;
-			this.max = Math.max(256, Math.floor(limitBytes / (W * 4 + 40)));
-			this.keys = new Int32Array(this.size * W);
+		constructor(limitBytes) {
+			this.n = 0; this.size = 1024; this.limit = limitBytes;
+			this.keys = new Int32Array(16384);
+			this.at = new Int32Array(this.size + 1);
 			this.hash = new Int32Array(this.size);
 			this.parent = new Int32Array(this.size);
 			this.move = new Int32Array(this.size);
@@ -311,41 +337,49 @@ var LiveSolver = (function () {
 			this.table = new Int32Array(4096);
 		}
 		grow() {
-			const size = Math.min(this.size * 2, Math.max(this.max + 4096, this.size + 1024));
-			for (const k of ['keys', 'hash', 'parent', 'move', 'depth']) {
-				const a = new Int32Array(k === 'keys' ? size * this.W : size);
+			const size = this.size * 2;
+			for (const k of ['at', 'hash', 'parent', 'move', 'depth']) {
+				const a = new Int32Array(k === 'at' ? size + 1 : size);
 				a.set(this[k]); this[k] = a;
 			}
 			this.size = size;
-			const t = new Int32Array(1 << (33 - Math.clz32(size))), mask = t.length - 1;
+			const t = new Int32Array(size * 4), mask = t.length - 1;
 			for (let i = 0; i < this.n; i++) { let h = this.hash[i] & mask; while (t[h]) h = (h + 1) & mask; t[h] = i + 1; }
 			this.table = t;
 		}
 		// index of the position, or -1 - index when it was already there
-		add(key, parent, move, depth) {
-			const W = this.W;
+		add(key, len, parent, move, depth) {
 			let h = 0x9e3779b9 | 0;
-			for (let i = 0; i < W; i++) { h = Math.imul(h ^ key[i], 0x85ebca6b); h ^= h >>> 15; }
+			for (let i = 0; i < len; i++) { h = Math.imul(h ^ key[i], 0x85ebca6b); h ^= h >>> 15; }
 			h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
 			if (this.n === this.size) this.grow();
-			const mask = this.table.length - 1, keys = this.keys;
+			const mask = this.table.length - 1, at = this.at;
 			let p = h & mask, e;
 			while ((e = this.table[p])) {
 				if (this.hash[e - 1] === h) {
-					const at = (e - 1) * W;
-					let i = 0;
-					while (i < W && keys[at + i] === key[i]) i++;
-					if (i === W) return -e;
+					const a = at[e - 1];
+					if (at[e] - a === len) {
+						const keys = this.keys;
+						let i = 0;
+						while (i < len && keys[a + i] === key[i]) i++;
+						if (i === len) return -e;
+					}
 				}
 				p = (p + 1) & mask;
 			}
-			const n = this.n++;
+			const n = this.n++, a = at[n];
+			if (a + len > this.keys.length) {
+				const most = Math.max(this.limit >> 2, a + len);
+				const k = new Int32Array(Math.max(a + len, Math.min(this.keys.length * 2, most)));
+				k.set(this.keys); this.keys = k;
+			}
 			this.table[p] = n + 1;
 			this.hash[n] = h; this.parent[n] = parent; this.move[n] = move; this.depth[n] = depth;
-			keys.set(key, n * W);
+			for (let i = 0; i < len; i++) this.keys[a + i] = key[i];
+			at[n + 1] = a + len;
 			return n;
 		}
-		get full() { return this.n >= this.max; }
+		get full() { return this.at[this.n] * 4 + this.n * 36 >= this.limit; }
 	}
 
 	// Numbers for random rules, repeatable from the position and the move.
@@ -356,6 +390,73 @@ var LiveSolver = (function () {
 			return (r.x >>> 0) / 4294967296;
 		} };
 		return r;
+	}
+
+	// Games that win by a rule with `win`: what has to be true for it, worked out
+	// backwards. A marker that isn't there yet stands for whatever makes it; a rule
+	// that wipes it out, or stops the winning move, must not match. Only a guide.
+	// Returns ways to win: [{near: [[mask, mask...]...], none: [cell...]}]
+	function winningRules(g, info, start) {
+		const S = g.S, there = new Int32Array(S), LIMIT = 6;
+		for (let i = 0; i < start.length; i++) there[i % S] |= start[i];
+		const everywhere = new Int32Array(S).fill(-1);
+		for (let i = 0; i < start.length; i += S) for (let w = 0; w < S; w++) everywhere[w] &= start[i + w];
+		const single = m => { let n = 0; for (const v of m) for (let x = v; x; x &= x - 1) n++; return n; };
+		const rowsOf = r => { const rows = []; for (const c of r.cells) (rows[c.row] = rows[c.row] || []).push(c); return rows.filter(Boolean); };
+		const objectsOf = m => { const o = []; for (let i = 0; i < g.count; i++) if (has(m, i)) o.push(i); return o; };
+		const makers = o => info.live.filter(r => r.cells.some(c => c.writes && has(c.writes.made, o)) && !r.cells.some(c => has(c.present, o)));
+		const plain = m => meets(m, there) && !within(m, everywhere);
+		function against(o, none) {
+			for (const r of info.live) {
+				if (!r.cells.some(c => c.writes && has(c.writes.gone, o) && has(c.present, o))) continue;
+				for (const row of rowsOf(r)) if (row.length === 1 && !has(row[0].present, o) && (plain(row[0].present) || row[0].any.some(plain))) none.push(row[0]);
+			}
+		}
+		function expand(r, depth, seen) {
+			let ways = [{ near: [], none: [] }];
+			for (const row of rowsOf(r)) {
+				const sets = [];
+				for (const c of row) {
+					for (const o of objectsOf(c.present)) {
+						const one = new Int32Array(S); add(one, o);
+						if (has(everywhere, o)) continue;
+						if (has(there, o)) { sets.push(one); continue; }
+						if (seen.has(o) || depth > 4) continue;
+						const none = []; against(o, none);
+						const more = [], next = new Set(seen).add(o);
+						for (const m of makers(o).slice(0, LIMIT)) for (const w of expand(m, depth + 1, next)) more.push({ near: w.near, none: w.none.concat(none) });
+						if (more.length) ways = [].concat(...ways.map(a => more.slice(0, LIMIT).map(b => ({ near: a.near.concat(b.near), none: a.none.concat(b.none) })))).slice(0, LIMIT * 2);
+					}
+					for (const a of c.any) if (plain(a)) sets.push(a);
+				}
+				if (sets.length) for (const w of ways) w.near.push(sets);
+			}
+			return ways;
+		}
+		let ways = [];
+		for (const r of info.live) {
+			if (!r.commands.includes('win')) continue;
+			const found = expand(r, 0, new Set());
+			// Rules about the same things side by side that stop the move until something is done.
+			for (const w of found) for (const q of info.live) {
+				if (q === r || q.commands.includes('win')) continue;
+				const rows = rowsOf(q);
+				if (rows.length < 2 || !w.near.length) continue;
+				const about = w.near[0];
+				const hit = rows.find(row => about.length > 1 && about.every(m => row.some(c => meets(c.present, m) || c.any.some(a => meets(a, m)))));
+				if (!hit || !(q.commands.includes('cancel') || hit.some(c => c.needs.length && c.writes && !c.writes.moves.length))) continue;
+				for (const row of rows) if (row !== hit && row.length === 1 && (plain(row[0].present) || row[0].any.some(plain))) w.none.push(row[0]);
+			}
+			ways.push(...found);
+		}
+		const names = new Set();
+		ways = ways.filter(w => { const k = JSON.stringify([w.near.map(n => n.map(m => [...m])), w.none.map(c => [[...c.present], [...c.missing]])]); if (names.has(k)) return false; names.add(k); return w.near.length || w.none.length; });
+		for (const w of ways) {
+			const k = new Set();
+			w.none = w.none.filter(c => { const n = [c.present, c.missing, ...c.any].join('|'); if (k.has(n)) return false; k.add(n); return true; });
+			for (const n of w.near) n.sort((a, b) => single(a) - single(b));
+		}
+		return ways.slice(0, 12);
 	}
 
 	// ---- how far from won, as a guide only -------------------------------------
@@ -406,6 +507,72 @@ var LiveSolver = (function () {
 			return { kind: w.kind, inA, inB, field, spotsA: spots(w.a, w.allA), spotsB: spots(w.b, w.allB), playerA: meets(w.a, g.player) };
 		});
 		const players = [], as = [], bs = [];
+		const steps = new Map();
+		// steps from a cell to the nearest thing that never moves, round what never moves
+		const solid = new Int32Array(S);
+		for (let o = 0; o < g.count; o++) if (has(g.player, o) && has(info.movers, o)) orInto(solid, g.layerMask[g.layerOf[o]]);
+		const fieldTo = mask => {
+			const k = mask.join();
+			if (steps.has(k)) return steps.get(k);
+			let field = null;
+			if (!meets(and(mask, info.possible), info.varying)) {
+				const is = lookup(mask);
+				field = new Int32Array(cells).fill(FAR * 2);
+				const queue = [];
+				for (let i = 0; i < cells; i++) if (is(start, i)) { field[i] = 0; queue.push(i); }
+				for (let q = 0; q < queue.length; q++) {
+					const i = queue[q], x = (i / height) | 0, y = i % height;
+					for (const j of [x > 0 ? i - height : -1, x < width - 1 ? i + height : -1, y > 0 ? i - 1 : -1, y < height - 1 ? i + 1 : -1]) {
+						if (j < 0 || field[j] <= field[i] + 1) continue;
+						field[j] = field[i] + 1;
+						let shut = false;
+						for (let w = 0; w < S; w++) if (base[j * S + w] & solid[w]) shut = true;
+						if (!shut) queue.push(j);
+					}
+				}
+			}
+			steps.set(k, field);
+			return field;
+		};
+		const ways = (info.commands.has('win') ? winningRules(g, info, start) : []).map(w => ({
+			near: w.near.map(row => row.map(m => ({ is: lookup(m), spots: spots(m), field: fieldTo(m), player: meets(m, g.player) }))),
+			none: w.none.map(c => {
+				const want = [c.present, ...c.any].filter(m => !isEmpty(m)), miss = and(c.missing, info.possible);
+				return { want: want.map(m => lookup(m)), spots: spots(want[0]), miss: isEmpty(miss) ? null : lookup(miss), missSpots: isEmpty(miss) ? [] : spots(miss) };
+			}),
+		}));
+		const nearest = (o, m, i) => { if (m.field) return m.field[i]; let d = FAR; for (let q = 0; q < m.spots.length; q++) { const j = m.spots[q]; if (m.is(o, j)) { const e = dist(i, j); if (e < d) d = e; } } return d; };
+		function wayCost(o, w) {
+			let total = 0, open = 0;
+			for (const row of w.near) {
+				const a = row[0];
+				let best = FAR * row.length;
+				for (let q = 0; q < a.spots.length; q++) {
+					const i = a.spots[q];
+					if (!a.is(o, i)) continue;
+					let sum = 0;
+					for (let k = 1; k < row.length; k++) sum += nearest(o, row[k], i);
+					if (row.length === 1 && !a.player && players.length) { sum = FAR; for (const p of players) sum = Math.min(sum, dist(p, i)); }
+					if (sum < best) best = sum;
+				}
+				total += best * 2;
+			}
+			for (const c of w.none) {
+				let close = FAR;
+				for (let q = 0; q < c.spots.length; q++) {
+					const i = c.spots[q];
+					let ok = true;
+					for (const is of c.want) if (!is(o, i)) { ok = false; break; }
+					if (!ok || (c.miss && c.miss(o, i))) continue;
+					open++; total += 10;
+					if (c.miss) { let d = FAR; for (let k = 0; k < c.missSpots.length; k++) { const j = c.missSpots[k]; if (c.miss(o, j)) { const e = dist(i, j); if (e < d) d = e; } } total += d * 2; }
+					for (const p of players) close = Math.min(close, dist(p, i));
+				}
+				if (close < FAR) total += close;
+			}
+			guide.ruleOpen = open;
+			return total;
+		}
 		const guide = function (o) {
 			let total = 0, open = 0;
 			players.length = 0;
@@ -430,10 +597,15 @@ var LiveSolver = (function () {
 				if (w.kind === 0) { total += best * 2; if (best) open++; }
 				else if (near < FAR && !w.playerA) total += near;
 			}
+			if (ways.length) {
+				let least = Infinity, o2 = 0;
+				for (const w of ways) { const v = wayCost(o, w); if (v < least) { least = v; o2 = guide.ruleOpen; } }
+				if (!wins.length || least < total) { total = least; open = o2; }
+			}
 			guide.open = open;
 			return total;
 		};
-		guide.open = 0;
+		guide.open = 0; guide.ways = ways.length;
 		return guide;
 	}
 
@@ -479,40 +651,45 @@ var LiveSolver = (function () {
 	// How new a position is: 1 when some object is somewhere it has never been,
 	// 2 when some two objects are for the first time in their two places together,
 	// 3 otherwise. Judged among positions with the same number of goals still open.
+	// Things count by how the board differs from the start. Seen things are kept as
+	// single bits found by hashing: now and then something new looks old, which is harmless.
+	const PAIR_BITS = 23, ONE_BITS = 20;
 	class Novelty {
-		constructor(packer) {
-			const f = this.f = packer.fields;
-			this.first = new Int32Array(f.length / 6);
-			let n = 0;
-			for (let k = 0, q = 0; k < f.length; k += 6) { this.first[q++] = n; n += f[k + 5]; }
-			this.atoms = n; this.groups = new Map();
-			this.pairs = n <= 6000 ? 1 : 0;
-			this.now = new Int32Array(f.length / 6); this.size = 0; this.room = 48 * 1048576;
-		}
+		constructor(packer) { this.p = packer; this.groups = new Map(); this.now = new Int32Array(1024); }
 		rate(objects, before, group) {
-			const f = this.f, first = this.first, now = this.now;
+			const { start, mask, which, S } = this.p, now = this.now;
 			let g = this.groups.get(group);
 			if (!g) {
-				const bytes = this.pairs ? (this.atoms * this.atoms) >> 3 : 0;
-				this.size += bytes;
-				g = { one: new Uint8Array(this.atoms + 1), two: bytes && this.size < this.room ? new Uint8Array(bytes + 1) : null, fresh: true };
-				this.groups.set(group, g);
+				if (this.groups.size >= 40) g = this.groups.get(-1);
+				if (!g) this.groups.set(this.groups.size >= 40 ? -1 : group, g = { one: new Int32Array(1 << (ONE_BITS - 5)), two: new Int32Array(1 << (PAIR_BITS - 5)), fresh: true });
 			}
-			let n = 0, changed = 0, w = 3;
-			for (let k = 0, q = 0; k < f.length; k += 6, q++) {
-				const v = objects[f[k]] & f[k + 1];
-				if (!v) continue;
-				const a = first[q] + 31 - Math.clz32(v) - f[k + 2];
-				if (!g.fresh && (before[f[k]] & f[k + 1]) === v) now[n++] = a;
-				else { now[n++] = now[changed]; now[changed++] = a; }
+			let n = 0, fresh = 0, w = 3;
+			for (let q = 0; q < which.length; q++) {
+				const m = mask[which[q]];
+				for (let i = which[q]; i < objects.length; i += S) {
+					const v = objects[i] & m, s = start[i];
+					if (v === s) continue;
+					const was = before[i];
+					for (let d = v ^ s; d && n < 1000; d &= d - 1) {
+						const b = d & -d, a = i * 64 + (31 - Math.clz32(b)) + (v & b ? 0 : 32);
+						if (g.fresh || (was & b) !== (v & b)) { now[n++] = now[fresh]; now[fresh++] = a; } else now[n++] = a;
+					}
+				}
 			}
 			g.fresh = false;
-			for (let i = 0; i < changed; i++) if (!g.one[now[i]]) { g.one[now[i]] = 1; w = 1; }
-			if (g.two) for (let i = 0; i < changed; i++) {
+			const one = g.one, two = g.two;
+			for (let i = 0; i < fresh; i++) {
+				const h = Math.imul(now[i], 0x9e3779b1) >>> (32 - ONE_BITS);
+				if (!(one[h >> 5] & (1 << (h & 31)))) { one[h >> 5] |= 1 << (h & 31); w = 1; }
+			}
+			const few = Math.min(fresh, 64);
+			for (let i = 0; i < few; i++) {
 				const a = now[i];
 				for (let j = 0; j < n; j++) {
-					const b = now[j], bit = a < b ? a * this.atoms + b : b * this.atoms + a;
-					if (!(g.two[bit >> 3] & (1 << (bit & 7)))) { g.two[bit >> 3] |= 1 << (bit & 7); if (w > 2) w = 2; }
+					const b = now[j];
+					let h = a < b ? Math.imul(a, 0x9e3779b1) + b : Math.imul(b, 0x9e3779b1) + a;
+					h = Math.imul(h ^ (h >>> 15), 0x85ebca6b) >>> (32 - PAIR_BITS);
+					if (!(two[h >> 5] & (1 << (h & 31)))) { two[h >> 5] |= 1 << (h & 31); if (w > 2) w = 2; }
 				}
 			}
 			return w;
@@ -568,14 +745,14 @@ var LiveSolver = (function () {
 	class Search {
 		constructor(job, kind, limitBytes) {
 			this.job = job; this.kind = kind;
-			this.store = new Store(job.packer.words + (job.drags ? 1 : 0), limitBytes);
+			this.store = new Store(limitBytes);
 			this.next = 0;                // breadth first: the next position to open
 			this.done = false; this.end = null; this.win = null;
-			const extra = job.drags ? 1 : 0, W = this.W = job.packer.words + extra;
-			this.key = new Int32Array(W);
+			this.key = new Int32Array(job.packer.room + 1);
 			this.from = new Int32Array(job.start.length);
-			job.packer.pack(job.start, this.key);
-			this.store.add(this.key, -1, -1, 0);
+			let len = job.packer.pack(job.start, this.key);
+			if (job.drags) this.key[len++] = 0;
+			this.store.add(this.key, len, -1, -1, 0);
 			this.guided = kind !== 'breadth';
 			if (this.guided) {
 				this.orders = ORDERS[kind];
@@ -605,8 +782,9 @@ var LiveSolver = (function () {
 					if (this.kind === 'breadth') { this.done = true; this.end = 'shortest'; return; }
 					continue;
 				}
-				packer.unpack(store.keys, node * store.W, from);
-				const held = job.drags ? store.keys[node * store.W + store.W - 1] : 0;
+				const end = store.at[node + 1] - (job.drags ? 1 : 0);
+				packer.unpack(store.keys, store.at[node], end, from);
+				const held = job.drags ? store.keys[end] : 0;
 				for (let m = 0; m < inputs.length; m++) {
 					const input = inputs[m];
 					if (this.guided && job.hasMouse && this.kind !== 'keys' && input.dir >= 0 && input.dir < 5) continue; // the mouse alone may do
@@ -616,15 +794,17 @@ var LiveSolver = (function () {
 					random.seed(node * 131 + m + 1);
 					const flags = job.play(board, input);
 					if (flags & F.WIN) {
+						if (job.avoid && job.touches(from, board.objects)) continue;
 						this.win = this.path(node, m);
 						if (this.kind === 'breadth') { this.done = true; this.end = 'won'; }
 						return;
 					}
 					if (flags & LEAVES) { job.seen |= flags; continue; }
 					job.seen |= flags;
-					packer.pack(board.objects, key);
-					if (job.drags) key[store.W - 1] = job.held;
-					const id = store.add(key, node, m, depth);
+					if (job.avoid && job.touches(from, board.objects)) continue;
+					let len = packer.pack(board.objects, key);
+					if (job.drags) key[len++] = job.held;
+					const id = store.add(key, len, node, m, depth);
 					if (id < 0) continue;
 					if (this.guided) this.line(id, board.objects, from, depth);
 				}
@@ -653,13 +833,7 @@ var LiveSolver = (function () {
 			this.kinds = new Map(); this.kindBits = [];
 			this.ids = new Int32Array(this.cells + 1);
 			this.ids[this.cells] = 0x5bd1e995;
-			// neighbours: the eight around, then two steps along each direction
-			this.near = new Int32Array(this.cells * 12);
-			const DX = [-1, 0, 1, -1, 1, -1, 0, 1, 0, -2, 0, 2], DY = [-1, -1, -1, 0, 0, 1, 1, 1, -2, 0, 2, 0];
-			for (let i = 0; i < this.cells; i++) for (let k = 0; k < 12; k++) {
-				const x = ((i / this.h) | 0) + DX[k], y = i % this.h + DY[k];
-				this.near[i * 12 + k] = x < 0 || y < 0 || x >= this.w || y >= this.h ? this.cells : x * this.h + y;
-			}
+			this.look = job.program.inputs.map(d => this.reach(d));
 			this.known = new Map();
 			this.dirs = job.program.inputs.slice();
 			this.seen = new Int32Array(this.cells * 8); this.stamp = 0;
@@ -667,6 +841,33 @@ var LiveSolver = (function () {
 			this.back = new Int32Array(this.cells * 8);
 			this.events = []; this.turns = 0;
 			this.scratch = new Int32Array(this.cells * S);
+		}
+		// The cells (as steps from the player's) that a step in this direction can depend on:
+		// what the rules that mention the player look at, before the step and after it.
+		reach(dir) {
+			const { g, info } = this.job, h = this.h, w = this.w, bit = [1, 4, 2, 8, 16][dir];
+			const DX = { 1: 0, 2: 0, 4: -1, 8: 1 }, DY = { 1: -1, 2: 1, 4: 0, 8: 0 };
+			const ax = dir < 4 ? DX[bit] : 0, ay = dir < 4 ? DY[bit] : 0, found = new Map();
+			const want = (x, y) => { if (x || y) found.set(x + ',' + y, [x, y]); };
+			want(ax, ay); want(ax * 2, ay * 2);
+			for (const r of info.used) {
+				const rx = DX[r.dir] || 0, ry = DY[r.dir] || 0;
+				for (const c of r.cells) {
+					if (!meets(c.present, g.player) && !c.any.some(a => meets(a, g.player))) continue;
+					if (c.needs.some(([l, m]) => meets(g.layerMask[l], g.player) && !(m & bit))) continue;
+					for (const o of r.cells) if (o.row === c.row && Math.abs(o.at - c.at) < 4) {
+						const x = rx * (o.at - c.at), y = ry * (o.at - c.at);
+						if (!r.late) want(x, y);
+						want(x + ax, y + ay);
+					}
+				}
+			}
+			const steps = [...found.values()], near = new Int32Array(this.cells * steps.length);
+			for (let i = 0; i < this.cells; i++) steps.forEach(([dx, dy], k) => {
+				const x = ((i / h) | 0) + dx, y = i % h + dy;
+				near[i * steps.length + k] = x < 0 || y < 0 || x >= w || y >= h ? this.cells : x * h + y;
+			});
+			return { near, n: steps.length };
 		}
 		// Takes the player off the board; returns place * 8 + kind, or -1 when there isn't exactly one.
 		lift(o) {
@@ -683,6 +884,15 @@ var LiveSolver = (function () {
 		}
 		put(o, place) { const S = this.S, at = place >> 3, b = this.kindBits[place & 7]; for (let w = 0; w < S; w++) o[at * S + w] |= b[w]; }
 		same(a, b) { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true; }
+		beside(i, dir) {
+			const x = (i / this.h) | 0, y = i % this.h;
+			return [y > 0 ? i - 1 : -1, x > 0 ? i - this.h : -1, y < this.h - 1 ? i + 1 : -1, x < this.w - 1 ? i + this.h : -1][dir];
+		}
+		around(i) {
+			const x = (i / this.h) | 0, y = i % this.h, out = [];
+			for (let a = -1; a < 2; a++) for (let b = -1; b < 2; b++) if ((a || b) && x + a >= 0 && x + a < this.w && y + b >= 0 && y + b < this.h) out.push(i + a * this.h + b);
+			return out;
+		}
 		learn(o, place, dir) {
 			const { board, random } = this.job;
 			this.turns++;
@@ -693,7 +903,13 @@ var LiveSolver = (function () {
 			const r = this.scratch; r.set(board.objects);
 			const to = this.lift(r);
 			if (to < 0 || !this.same(r, o)) return EVENT;
-			if (to === place) return NOTHING;
+			if (to === place) {
+				// Blocked by something that might move another time: try again each time.
+				const j = this.beside(place >> 3, dir), m = this.job.info.movers;
+				if (dir > 3 || j < 0) return NOTHING;
+				for (let w = 0; w < this.S; w++) if (o[j * this.S + w] & m[w]) return EVENT;
+				return NOTHING;
+			}
 			const from = place >> 3, d = (to >> 3) - from, step = [-1, -this.h, 1, this.h, 0][dir];
 			if (d === 0) return WALK + (to & 7);
 			return d === step ? WALK + 8 + (to & 7) : EVENT;
@@ -701,7 +917,7 @@ var LiveSolver = (function () {
 		// Everywhere the player can walk from here. Leaves the steps that do something in this.events.
 		// Returns two numbers that identify the area.
 		flood(o, place) {
-			const S = this.S, ids = this.ids, near = this.near, { seen, stack, back, known } = this;
+			const S = this.S, ids = this.ids, look = this.look, { seen, stack, back, known } = this;
 			for (let i = 0; i < this.cells; i++) { let h = o[i * S]; for (let w = 1; w < S; w++) h = Math.imul(h, 0x01000193) ^ o[i * S + w]; ids[i] = h; }
 			const stamp = ++this.stamp, events = this.events;
 			events.length = 0;
@@ -711,14 +927,13 @@ var LiveSolver = (function () {
 				const p = stack[--top], c = p >> 3;
 				let a = Math.imul(p + 1, 0x9e3779b1); a ^= a >>> 15; a = Math.imul(a, 0x85ebca6b); a ^= a >>> 13;
 				h1 = (h1 + a) | 0; h2 = (h2 + Math.imul(a ^ (a >>> 7), 0xc2b2ae35)) | 0;
-				let u = ids[c] ^ (p & 7), v = Math.imul(ids[c], 31) + (p & 7);
-				const at = c * 12;
-				for (let k = 0; k < 8; k++) { const id = ids[near[at + k]]; u = Math.imul(u ^ id, 0x01000193); u ^= u >>> 15; v = Math.imul(v, 0x5bd1e995) + id | 0; v ^= v >>> 13; }
+				const u0 = ids[c] ^ (p & 7), v0 = Math.imul(ids[c], 31) + (p & 7);
 				for (let q = 0; q < this.dirs.length; q++) {
-					const dir = this.dirs[q];
-					const far = dir < 4 ? ids[near[at + 8 + dir]] : 0;
-					let x = Math.imul(u ^ far ^ dir, 0x85ebca6b); x ^= x >>> 14;
-					const y = (Math.imul(v ^ (far + dir * 77), 0x9e3779b1) >>> 0) % 2097152;
+					const dir = this.dirs[q], near = look[q].near, n = look[q].n;
+					let u = u0, v = v0;
+					for (let k = c * n, e = k + n; k < e; k++) { const id = ids[near[k]]; u = Math.imul(u ^ id, 0x01000193); u ^= u >>> 15; v = Math.imul(v, 0x5bd1e995) + id | 0; v ^= v >>> 13; }
+					let x = Math.imul(u ^ dir, 0x85ebca6b); x ^= x >>> 14;
+					const y = (Math.imul(v ^ (dir * 77), 0x9e3779b1) >>> 0) % 2097152;
 					const key = (x >>> 0) * 2097152 + y;
 					let r = known.get(key);
 					if (r === undefined) { r = this.learn(o, p, dir); known.set(key, r); }
@@ -851,13 +1066,12 @@ var LiveSolver = (function () {
 			const walker = this.walker = new Walker(job);
 			const o = Int32Array.from(job.start);
 			this.place0 = walker.lift(o);
-			if (this.place0 < 0 || job.program.isRealtime || job.inputs.some(i => i.dir > 4)) { this.done = true; this.end = 'unsuitable'; this.store = { n: 0 }; return; }
+			if (this.place0 < 0 || job.inputs.some(i => i.dir > 4)) { this.done = true; this.end = 'unsuitable'; this.store = { n: 0 }; return; }
 			const { g, info } = job;
 			const varying = minus(info.varying, g.player);
-			this.packer = makePacker(g, Object.assign({}, info, { varying }), o.map((v, i) => v & ~info.varying[i % g.S]), walker.cells);
-			this.W = this.packer.words + 2;
-			this.store = new Store(this.W, limitBytes);
-			this.key = new Int32Array(this.W);
+			this.packer = makePacker(g, Object.assign({}, info, { varying }), o.map((v, i) => v & ~info.varying[i % g.S]), o);
+			this.store = new Store(limitBytes);
+			this.key = new Int32Array(this.packer.room + 2);
 			this.entry = new Int32Array(1024);
 			this.cur = new Int32Array(o.length); this.nxt = new Int32Array(o.length);
 			this.orders = ['greedy', 'novel', 'star'];
@@ -934,7 +1148,7 @@ var LiveSolver = (function () {
 					for (let w = 0; w < S; w++) if (o[i * S + w] !== before[i * S + w]) fresh = true;
 					if (!fresh) continue;
 					const group = [i], inside = new Set(group);
-					for (let q = 0; q < group.length && group.length <= 12; q++) for (let k = 0; k < 8; k++) { const j = wk.near[group[q] * 12 + k]; if (j < cells && !inside.has(j) && is(j)) { inside.add(j); group.push(j); } }
+					for (let q = 0; q < group.length && group.length <= 12; q++) for (const j of wk.around(group[q])) { if (!inside.has(j) && is(j)) { inside.add(j); group.push(j); } }
 					if (group.length > 12) continue;
 					group.sort((a, b) => a - b);
 					const id = group.map(c => { let r = c; for (let w = 0; w < S; w++) r += '/' + (o[c * S + w] & t.mask[w]); return r; }).join();
@@ -954,8 +1168,8 @@ var LiveSolver = (function () {
 			for (const c of group) for (let w = 0; w < S; w++) alone[c * S + w] |= o[c * S + w] & t.mask[w];
 			const kind = this.place0 & 7, tried = new Set(), res = new Int32Array(alone.length);
 			for (const c of group) for (let dir = 0; dir < 4; dir++) {
-				const p = wk.near[c * 12 + [6, 4, 1, 3][dir]];      // the cell to push from
-				if (p >= wk.cells || tried.has(p * 4 + dir)) continue;
+				const p = wk.beside(c, [2, 3, 0, 1][dir]);      // the cell to push from
+				if (p < 0 || tried.has(p * 4 + dir)) continue;
 				tried.add(p * 4 + dir);
 				if (group.includes(p)) continue;
 				b.load(alone);
@@ -973,14 +1187,14 @@ var LiveSolver = (function () {
 			return true;
 		}
 		addPosition(o, place, parent, edge, depth) {
-			const wk = this.walker, key = this.key, W = this.W;
+			const wk = this.walker, key = this.key;
 			const score = this.guide(o, place);
 			if (score < 0) return;
 			if (this.tables && parent >= 0 && this.jammed(o, this.cur)) return;
 			wk.flood(o, place);
-			this.packer.pack(o, key.subarray(0, W - 2));
-			key[W - 2] = wk.h1; key[W - 1] = wk.h2;
-			const id = this.store.add(key, parent, edge, depth);
+			let len = this.packer.pack(o, key);
+			key[len++] = wk.h1; key[len++] = wk.h2;
+			const id = this.store.add(key, len, parent, edge, depth);
 			if (id < 0) return;
 			if (id >= this.entry.length) { const a = new Int32Array(this.entry.length * 2); a.set(this.entry); this.entry = a; }
 			this.entry[id] = place;
@@ -996,13 +1210,16 @@ var LiveSolver = (function () {
 				if (now() >= until) return;
 				const node = this.queues.pop();
 				if (node < 0) { this.done = true; this.end = 'none-left'; return; }
-				this.packer.unpack(this.store.keys, node * this.W, this.cur);
+				this.packer.unpack(this.store.keys, this.store.at[node], this.store.at[node + 1] - 2, this.cur);
 				walker.flood(this.cur, this.entry[node]);
-				const events = walker.events.slice(), depth = this.store.depth[node] + 1;
+				const events = walker.events.slice();
+				if (job.program.isRealtime) events.push(this.entry[node] * 8 + 7);   // waiting
+				const depth = this.store.depth[node] + 1;
 				for (const e of events) {
 					board.load(this.cur); walker.put(board.objects, e >> 3);
 					random.seed(1);
-					const f = board.move(e & 7);
+					const f = board.move((e & 7) === 7 ? -1 : e & 7);
+					if (job.avoid) { this.nxt.set(this.cur); walker.put(this.nxt, e >> 3); if (job.touches(this.nxt, board.objects)) continue; }
 					if (f & F.WIN) { this.win = this.path(node, e); if (this.win) return; continue; }
 					if (f & LEAVES) { job.seen |= f; continue; }
 					job.seen |= f;
@@ -1019,10 +1236,10 @@ var LiveSolver = (function () {
 			for (let n = node; this.store.parent[n] >= 0; n = this.store.parent[n]) chain.push([this.store.parent[n], this.store.move[n]]);
 			const out = [], { inputs } = this.job;
 			for (const [n, edge] of chain.reverse()) {
-				this.packer.unpack(this.store.keys, n * this.W, this.cur);
+				this.packer.unpack(this.store.keys, this.store.at[n], this.store.at[n + 1] - 2, this.cur);
 				const steps = this.walker.walk(this.cur, this.entry[n], edge >> 3);
 				if (!steps) return null;
-				for (const d of steps.concat(edge & 7)) out.push({ m: inputs.findIndex(i => i.dir === d), seed: 1 });
+				for (const d of steps.concat((edge & 7) === 7 ? -1 : edge & 7)) out.push({ m: inputs.findIndex(i => i.dir === d), seed: 1 });
 			}
 			return out;
 		}
@@ -1038,6 +1255,9 @@ var LiveSolver = (function () {
 			this.options = options = options || {};
 			const state = options.state || program.state;
 			this.program = program; this.level = level;
+			const g0 = readGame(state);
+			this.avoid = null;
+			if (options.avoid) { this.avoid = new Int32Array(g0.S); for (const o of options.avoid) add(this.avoid, o); }
 			this.answer = null; this.best = null; this.finished = false; this.seen = 0;
 			const g = this.g = readGame(state);
 			const engine = options.engine || (typeof FastEngine !== 'undefined' ? FastEngine : null);
@@ -1070,7 +1290,7 @@ var LiveSolver = (function () {
 			this.dragging();
 			this.start = this.first.map((v, i) => v & info.matter[i % S]);
 			const base = this.start.map((v, i) => v & ~info.varying[i % S]);
-			this.packer = makePacker(g, info, base, level.width * level.height);
+			this.packer = makePacker(g, info, base, this.start);
 			this.guide = makeGuide(g, info, base, this.start, level.width, level.height);
 			this.hasMouse = this.inputs.some(i => i.dir > 4);
 			this.filters = {};
@@ -1102,6 +1322,8 @@ var LiveSolver = (function () {
 			return list;
 		}
 		dragging() { this.held = 0; }
+		// Did a move change any of the things this search is to leave alone?
+		touches(a, b) { const m = this.avoid, S = m.length; for (let i = 0; i < a.length; i++) if ((a[i] ^ b[i]) & m[i % S]) return true; return false; }
 		// Is this mouse input possible, and worth trying, here? held is the cell under the held mouse + 1.
 		allowed(input, held, objects, guess) {
 			if (input.kind === 'press') {
@@ -1181,7 +1403,7 @@ var LiveSolver = (function () {
 		}
 		// Has every outcome of every move been looked at, with nothing guessed?
 		exact() {
-			return this.info.exact && !this.random.draws && !(this.seen & (F.GOTO | F.LINK | F.LOOPED))
+			return !this.avoid && this.info.exact && !this.random.draws && !(this.seen & (F.GOTO | F.LINK | F.LOOPED))
 				&& !((this.seen & F.RESTART) && (this.seen & F.CHECKPOINT))
 				&& this.g.mouse.drag === undefined && this.g.mouse.rdrag === undefined;
 		}
@@ -1197,6 +1419,34 @@ var LiveSolver = (function () {
 			return r;
 		}
 	}
-	return { start: (program, level, options) => new Job(program, level, options), readGame, readLevel, setClock(f) { now = f; } };
+	// Plays an answer again. Returns the board before the first move and after each one,
+	// and whether it won. moves may be another level's or board's: it just plays them.
+	function replay(program, level, movesDetail, state) {
+		const g = readGame(state || program.state), h = level.height, S = g.S;
+		const random = makeRandom(), board = program.board(level.width, h);
+		board.setRandom(random.next);
+		board.load(level.objects);
+		if (g.startTick) { random.seed(1); board.move(-1); }
+		const boards = [new Int32Array(board.objects)];
+		const player = { g, level, held: 0, drags: g.mouse.drag !== undefined, play: Job.prototype.play };
+		let won = false;
+		for (const m of movesDetail) {
+			random.seed(m.seed || 1);
+			const right = m.button === 'right';
+			const input = { dir: m.dir, coord: m.button ? m.x * h + m.y : undefined, kind: m.kind };
+			if (m.dir === 5) {
+				input.id = m.kind === 'release' ? g.mouse.up : m.kind === 'drag' ? g.mouse.drag : right ? g.mouse.right : g.mouse.left;
+				if (!m.kind) input.up = right ? g.mouse.rup : g.mouse.up;
+				if (m.kind === 'drag') { input.step = 0; player.held = input.coord + 2; }
+				if (m.kind === 'release') player.held = input.coord + 1;
+			}
+			const f = player.play(board, input);
+			boards.push(new Int32Array(board.objects));
+			if (f & F.WIN) { won = true; break; }
+			if (f & LEAVES) break;
+		}
+		return { boards, won, S };
+	}
+	return { winningRules, replay, start: (program, level, options) => new Job(program, level, options), readGame, readLevel, setClock(f) { now = f; } };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = LiveSolver;

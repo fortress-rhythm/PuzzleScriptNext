@@ -39,6 +39,32 @@ endless loop). `turn` leaves the board as the engine leaves it for CANCEL and
 require_player_movement (put back). For RESTART, UNDO, GOTO, LINK and QUIT the
 board is put back to the start of the turn and the caller acts on the flag.
 
+More than the basics, for callers that need all of a game:
+
+    b.turn(dir, coord, object)                     // object: what the mouse drops on the cell, with dir 5. dir 6 and 7 are the left and
+                                                   // right click, which move things only in games that use mouse_clicks or click rules
+    b.start()                                      // play the rules that run_rules_on_level_start runs. Call it after load, and after a restart,
+                                                   // when program.runsRulesOnLevelStart. A win here doesn't count, as in the engine
+    b.after                                        // the board before it was put back. The engine keeps this one for an undo with nothing
+                                                   // to undo and for a LINK with nowhere to go
+    b.gotoTarget                                   // the level that GOTO asks for
+    b.width, b.height, b.code                      // code: the text the board runs, for looking at
+    program.backend                                // 'wasm' or 'js', the one in use. program.tables and program.wide force how
+                                                   // rules are written. All three only for tests; set them before board()
+
+- CRASH 4096: `engine.js` would throw here (a piece pushed two ways at once, or
+  endless gosubs). Nothing after it means anything until the next `load`.
+- MESSAGE and WIN may come together: in real play the win waits until the message is closed.
+- AGAIN and UNDO together: the engine tries out the next tick to see if anything would
+  happen, and that try really undoes.
+- A few games let a late rule push in a random direction. That push carries over to the
+  next turn, so there the board alone doesn't say what comes next. `usesRandom` is true.
+- `setRandom` holds until it is set again. One `program` keeps its boards, so
+  two searches at once need a `program` each.
+
+The code runs as WebAssembly, or as plain JS where that is missing.
+`node tools/live/match-dev.js` compares it with `engine.js`, on the examples or on made-up games (`--fuzz`).
+
 ## LiveSolver
 
     const s = LiveSolver.start(program, level, options)   // level: {width, height, objects}
@@ -68,7 +94,9 @@ where `seed` repeats the luck of random rules.
 ## LiveInsight
 
     LiveInsight.hints(program, level, result)     // [{text, cells}] from vague to exact
-    LiveInsight.shortcuts(source, compileFn, levelIndex, ...)  // [{kind, text, moves}]
+    LiveInsight.shortcuts(source, compileFn, levelIndex, result)  // [{kind, text, moves, cells}]
+    LiveInsight.shortcutSteps(source, compileFn, levelIndex, result, {slice: 8})  // the same as a generator: yields
+                                                  // between stretches of searching of slice ms, returns the list
 
 ## LiveExplain
 
@@ -87,7 +115,8 @@ To the worker:
 
     {type:'game', id, source, rules, explain}      // read a game. It keeps the last 3 by id. rules: a hash of everything
                                                    // a level's answer depends on besides the level; it starts each level's key
-    {type:'solve', id, key, ms, room, levelIndex | level}   // room: how many times the usual memory. Search for about ms. level: {width, height, objects}, for a board being
+    {type:'solve', id, key, ms, first, room, levelIndex | level}   // first: stop soon after an answer is found, without proving it the shortest.
+                                                   // room: how many times the usual memory. Search for about ms. level: {width, height, objects}, for a board being
                                                    // painted. The same key again carries on where that search stopped
     {type:'insight', id, key, what, levelIndex | level, result}   // what: 'hints', 'shortcuts', or 'why' (why it can't be won)
     {type:'stop'}
@@ -98,8 +127,14 @@ From it:
     {type:'compiled', id, ok, errors, warnings, explanations, problem, unsupported, usesRandom, usesMouse, isRealtime,
      levels:[{index, lineNumber, width, height, message, title, section, key}]}   // message: true for a line that isn't a level
     {type:'progress', id, key, positions, ms}      // about four times a second during a search
+    {type:'found', id, key, result}                // the first answer, as soon as there is one. The search goes on
     {type:'result', id, key, result, spent, finished, stopped}
-    {type:'insight', id, key, what, list}          // list: [{text, cells, moves}]
+    {type:'insight', id, key, what, list}          // list: [{text, cells, moves}]. stopped: true when it was cut short
+
+The order of work: a first look at every level (the one being edited first), more
+time for levels without an answer, then whether each answer is the shortest. The level
+being edited is checked for shortcuts before other levels get more time; other levels
+are checked last, once the typing has stopped for a while.
 
 `why` goes through every position of a level that can't be won, notes what never
 moves and what is never reached, and says so. It says nothing unless it saw them all.

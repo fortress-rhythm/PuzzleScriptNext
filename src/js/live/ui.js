@@ -17,6 +17,9 @@ var LiveUI = (function () {
 	var FIRST_LOOK = 1500;           // ms of searching each level gets to begin with
 	var SECOND_LOOK = 6000;          // then, for those not answered yet
 	var CURRENT_LOOK = 12000;        // and the one being worked on
+	var PROOF_LOOK = 5000;           // for finding out whether an answer is the shortest
+	var PROOF_LOOK_OTHERS = 2500;    // the same, for levels nobody is looking at
+	var REST = 2500;                 // no typing for this long before looking for shortcuts in other levels
 	var LONG_LOOK = 60000;           // each press of Keep looking
 	var MOST_ROOM = 3;               // Keep looking may use this many times the usual memory
 	var SILENCE = { solve: 6000, game: 12000, insight: 20000 };   // a worker this quiet is stuck
@@ -29,9 +32,10 @@ var LiveUI = (function () {
 	var painted = null;              // the board in the level editor: { key, id, level, index }
 	var paintGame = null;            // the game that board belongs to, when it isn't `game`
 	var answers = new Map();         // level key -> { result, spent, final, hints, shortcuts, ... }
+	var shortcuts = new Map();       // level key and the levels before it -> { list, of }
 	var chips = new Map();           // place in the list of levels -> { mark, el }
 	var selected = 0;                // which level the panel is about (counting playable ones)
-	var nextId = 1, lastKey = 0, typeTimer = null, calmTimer = null, tickTimer = null, paintTimer = null;
+	var nextId = 1, lastKey = 0, typeTimer = null, calmTimer = null, tickTimer = null, paintTimer = null, restTimer = null;
 	var problemShown = null, problemStep = 0;
 	var unfolded = '';               // the remark being read in full
 	var hidden = {};                 // remarks on a working game that were waved away
@@ -229,7 +233,8 @@ var LiveUI = (function () {
 			a.result = { status: 'unknown', reason: 'stuck' };
 			a.final = true;
 		} else if (j && j.type === 'insight') {
-			answerFor(j.key)[j.what] = [];
+			if (j.what === 'shortcuts') shortcuts.set(j.as, { list: [], of: answerId(j.result) });
+			else answerFor(j.key)[j.what] = [];
 		} else if (j && j.type === 'game' && game && game.id === j.id) {
 			game.status = 'stuck';
 		}
@@ -242,7 +247,7 @@ var LiveUI = (function () {
 	function answerFor(key) {
 		var a = answers.get(key);
 		if (!a) {
-			a = { result: null, spent: 0, final: false, more: 0, room: 1, hints: null, shortcuts: null, why: null, shownHints: 0 };
+			a = { result: null, spent: 0, proof: 0, final: false, more: 0, room: 1, hints: null, warned: [], why: null, shownHints: 0 };
 			if (answers.size > 3000) answers.delete(answers.keys().next().value);
 			answers.set(key, a);
 		}
@@ -257,22 +262,34 @@ var LiveUI = (function () {
 	function timeFor(a, isCurrent, everyLevelTried) {
 		if (a.final || a.result && a.result.status === 'impossible') return 0;
 		// Won, but maybe not in the fewest moves: spend a little longer on that.
-		if (a.result && a.result.status === 'won') return isCurrent && !a.result.shortest && a.spent < 5000 ? 1000 : 0;
+		if (a.result && a.result.status === 'won') return a.result.shortest ? 0 : Math.max(0, (isCurrent ? PROOF_LOOK : PROOF_LOOK_OTHERS) - a.proof);
 		if (a.spent < FIRST_LOOK) return FIRST_LOOK - a.spent;
 		if (!everyLevelTried && !isCurrent) return 0;
 		var most = (isCurrent ? CURRENT_LOOK : SECOND_LOOK) + a.more;
 		return a.spent < most ? Math.min(most - a.spent, 5000) : 0;
 	}
 
-	// All the work there is, most wanted first.
+	// The levels before a level matter to what counts as a shortcut in it.
+	function shortcutKey(levels, i) {
+		var l = levels[i];
+		return l.as || (l.as = l.key + '|' + (i ? hash(shortcutKey(levels, i - 1)) : ''));
+	}
+	function answerId(r) { return r.moves + (r.shortest ? '!' : ''); }
+
+	// All the work there is, most wanted first: a first look at every level, more
+	// time for those without an answer, and only then whether answers are the shortest.
 	function wanted() {
 		var list = [];
+		var put = function (order, type, g, key, isCurrent, more, extra) {
+			list.push(Object.assign({ order: order, type: type, game: g, id: g.id, key: key, current: isCurrent, result: answers.get(key).result }, more, extra));
+		};
 		var add = function (g, key, isCurrent, tried, extra) {
-			var ms = timeFor(answerFor(key), isCurrent, tried);
-			var a = answers.get(key);
-			if (a.result && a.result.status === 'impossible' && (a.result.reason === 'all-positions-tried' || a.result.reason === 'too-few-targets') && a.why === null)
-				list.push(Object.assign({ type: 'insight', what: 'why', game: g, id: g.id, key: key, result: a.result, current: isCurrent }, extra));
-			if (ms) list.push(Object.assign({ type: 'solve', game: g, id: g.id, key: key, ms: ms, current: isCurrent }, extra));
+			var a = answerFor(key), r = a.result, ms = timeFor(a, isCurrent, tried);
+			if (r && r.status === 'impossible' && (r.reason === 'all-positions-tried' || r.reason === 'too-few-targets') && a.why === null)
+				put(isCurrent ? 0 : 1, 'insight', g, key, isCurrent, { what: 'why' }, extra);
+			if (!ms) return;
+			var proof = r && r.status === 'won';
+			put(proof ? (isCurrent ? 5 : 6) : a.spent < FIRST_LOOK ? (isCurrent ? 0 : 1) : isCurrent ? 2 : 4, 'solve', g, key, isCurrent, { ms: ms, first: !proof }, extra);
 		};
 		if (painted) {
 			var pg = painted.game;
@@ -280,16 +297,23 @@ var LiveUI = (function () {
 		}
 		if (game && game.status === 'ok' && !game.problem) {
 			var levels = playable(game);
-			var order = levels.slice(selected).concat(levels.slice(0, selected));
-			var tried = order.every(function (l) { var a = answers.get(l.key); return a && (a.spent >= FIRST_LOOK || a.final || a.result && a.result.status !== 'unknown'); });
-			order.forEach(function (l, i) { add(game, l.key, i === 0 && !painted, tried, { levelIndex: l.index }); });
-			if (!list.length) order.forEach(function (l) {
-				var a = answers.get(l.key);
-				if (a && a.result && a.result.status === 'won' && a.shortcuts === null)
-					list.push({ type: 'insight', what: 'shortcuts', game: game, id: game.id, key: l.key, levelIndex: l.index, result: a.result });
-			});
+			var tried = levels.every(function (l) { var a = answers.get(l.key); return a && (a.spent >= FIRST_LOOK || a.final || a.result && a.result.status !== 'unknown'); });
+			var rested = Date.now() - lastKey > REST;
+			for (var n = 0; n < levels.length; n++) {
+				var i = (selected + n) % levels.length, l = levels[i], here = n === 0 && !painted;
+				add(game, l.key, here, tried, { levelIndex: l.index });
+				var r = answers.get(l.key).result;
+				if (!r || r.status !== 'won' || !here && !rested) continue;
+				var as = shortcutKey(levels, i), known = shortcuts.get(as);
+				if (!known || known.of !== answerId(r)) put(here ? 3 : 7, 'insight', game, l.key, here, { what: 'shortcuts', as: as, levelIndex: l.index });
+			}
 		}
-		return list;
+		// Two levels drawn the same share an answer: once is enough.
+		var seen = {};
+		return list.sort(function (a, b) { return a.order - b.order; }).filter(function (j) {
+			var id = j.type + j.what + (j.as || j.key);
+			return seen[id] ? false : seen[id] = true;
+		});
 	}
 
 	function schedule() {
@@ -299,6 +323,7 @@ var LiveUI = (function () {
 		if (game && game.status === 'new') {
 			var reader = pool.find(function (w) { return !w.job; });
 			if (reader) { game.status = 'reading'; giveGame(reader, game, true); }
+			else stopSolving();
 		}
 		var list = wanted(), taken = pool.map(function (w) { return w.job && w.job.key; });
 		list = list.filter(function (j) { return taken.indexOf(j.key) < 0; });
@@ -310,10 +335,12 @@ var LiveUI = (function () {
 			give(w, list.splice(i, 1)[0]);
 		});
 		// Everyone is busy, and the level being worked on is still waiting: make room.
-		if (list.length && list[0].current && pool.every(function (w) { return w.job && w.job.type !== 'game' && !w.job.current; })) {
-			var w = pool.find(function (x) { return x.job.type === 'solve'; });
+		if (list.length && list[0].order <= 3 && list[0].current && pool.every(function (w) { return w.job && w.job.order > list[0].order; })) {
+			var w = pool.find(function (x) { return x.job.type === 'solve' || x.job.what === 'shortcuts'; });
 			if (w) w.port.post({ type: 'stop' });
 		}
+		clearTimeout(restTimer);
+		if (Date.now() - lastKey <= REST) restTimer = setTimeout(schedule, lastKey + REST + 50 - Date.now());
 		if (!tickTimer) tickTimer = setInterval(tick, 500);
 	}
 	function giveGame(w, g, explain) {
@@ -327,7 +354,7 @@ var LiveUI = (function () {
 		w.heard = Date.now();
 		if (j.type === 'solve') {
 			answerFor(j.key).holder = w;
-			w.port.post({ type: 'solve', id: j.id, key: j.key, ms: j.ms, room: answerFor(j.key).room, levelIndex: j.levelIndex, level: j.level });
+			w.port.post({ type: 'solve', id: j.id, key: j.key, ms: j.ms, first: j.first, room: answerFor(j.key).room, levelIndex: j.levelIndex, level: j.level });
 		} else {
 			w.port.post({ type: 'insight', id: j.id, key: j.key, what: j.what, levelIndex: j.levelIndex, level: j.level, result: j.result });
 		}
@@ -341,7 +368,7 @@ var LiveUI = (function () {
 		if (panel) render();
 	}
 	function stopSolving() {
-		pool.forEach(function (w) { if (w.job && w.job.type === 'solve') w.port.post({ type: 'stop' }); });
+		pool.forEach(function (w) { if (w.job && (w.job.type === 'solve' || w.job.what === 'shortcuts')) w.port.post({ type: 'stop' }); });
 	}
 
 	function hear(w, m) {
@@ -356,21 +383,39 @@ var LiveUI = (function () {
 			w.games = w.games.concat(m.id).slice(-3);
 			var g = currentGameOf(m.id);
 			if (g && g.status !== 'ok' && g.status !== 'broken') readGame(g, m);
+		} else if (m.type === 'found') {
+			// The first answer shows at once. A shorter one waits until this search
+			// ends, so that the number changes once and doesn't count down.
+			a = answerFor(m.key);
+			if (a.result && a.result.status !== 'unknown') return;
+			a.result = m.result;
+			render();
+			return;
 		} else if (m.type === 'result') {
+			var proving = w.job && !w.job.first;
 			w.job = null;
 			a = answerFor(m.key);
 			a.spent += m.spent || 0;
+			if (proving) a.proof += m.spent || 0;
 			if (a.result === null || a.result.status === 'unknown') a.result = m.result;
-			else if (a.result.status === 'won' && m.result.status === 'won' && a.result.moves !== m.result.moves) {
-				a.result = m.result;     // a shorter answer: what was said about the old one no longer holds
-				a.hints = a.shortcuts = null;
-				a.shownHints = 0;
-			} else if (a.result.status === 'won' && m.result.status === 'won') a.result = m.result;
+			else if (a.result.status === 'won' && m.result.status === 'won') {
+				if (moveCount(m.result) < moveCount(a.result)) {
+					a.result = m.result;
+					if (!a.shownHints) a.hints = null;     // hints being read stay: they still lead to a win
+				} else if (m.result.shortest) a.result.shortest = true;
+			}
 			if (m.finished || !m.stopped && m.result.reason && m.result.reason !== 'time') a.final = true;
 			if (m.finished || a.final) a.holder = null;
 		} else if (m.type === 'insight') {
+			var j = w.job;
 			w.job = null;
-			answerFor(m.key)[m.what] = m.list || [];
+			a = answerFor(m.key);
+			if (m.what !== 'shortcuts') a[m.what] = m.list || [];
+			else if (!m.stopped && j) {
+				if (shortcuts.size > 3000) shortcuts.delete(shortcuts.keys().next().value);
+				shortcuts.set(j.as, { list: m.list || [], of: answerId(j.result) });
+				a.warned = m.list || [];
+			}
 		} else if (m.type === 'ready') return;
 		schedule();
 		render();
@@ -508,8 +553,9 @@ var LiveUI = (function () {
 			if (!n) return { sign: 'won', text: 'Already won at the start', more: 'Nothing has to be moved to win this level.' };
 			return {
 				sign: 'won',
-				text: 'Winnable in ' + count(n, 'move') + (r.shortest === false ? ' or fewer' : '') + (r.luck ? ', with luck' : ''),
-				more: r.luck ? 'The rules use random, so the same moves may not work every time.' : '',
+				text: 'Winnable in ' + count(n, 'move') + (r.luck ? ', with luck' : ''),
+				more: r.luck ? 'The rules use random, so the same moves may not work every time.'
+					: r.shortest ? (n > 1 ? 'There is no shorter way.' : '') : 'There may be a shorter way.',
 			};
 		}
 		if (r && r.status === 'impossible') {
@@ -583,7 +629,7 @@ var LiveUI = (function () {
 			// Don't flash "still looking" at someone when the answer is about to arrive.
 			if (words.sign === 'looking' && c.text && Date.now() - lastKey < 700) { c.el.classList.add('live-old'); return; }
 			var text = words.text ? SIGNS[words.sign] + ' ' + words.text : '';
-			if (l && words.sign === 'won' && shortcutsOf(l.key).length) text += ' \u00b7 there may be a shortcut';
+			if (words.sign === 'won' && game.status === 'ok' && !(painted && painted.differs && painted.index === l.index) && shortcutsOf(levels, i).length) text += ' \u00b7 there may be a shortcut';
 			c.el.classList.remove('live-old');
 			if (c.text === text && c.on === (i === selected)) return;
 			c.text = text;
@@ -593,7 +639,12 @@ var LiveUI = (function () {
 			c.mark.changed();
 		});
 	}
-	function shortcutsOf(key) { var a = answers.get(key); return a && a.shortcuts || []; }
+	// Until the check has caught up with an edit, what it said last stays.
+	function shortcutsOf(levels, i) {
+		var known = shortcuts.get(shortcutKey(levels, i)), a = answers.get(levels[i].key);
+		return (known ? known.list : a && a.warned || []).filter(function (s) { return !hidden[shortcutName(s, i)]; });
+	}
+	function shortcutName(s, i) { return i + s.kind + s.text.replace(/\d+/g, ''); }
 
 	// ---- the panel -----------------------------------------------------------------------
 
@@ -622,7 +673,7 @@ var LiveUI = (function () {
 			'It keeps up as you type or paint. You don\'t have to press RUN.',
 			'Hint gives away a little at a time. Show me plays the answer; any key stops it.',
 			'Put this right changes the line for you. Undo (Ctrl+Z) puts it back.',
-			'Worth a look is only a suggestion. Your game works without it.',
+			'Worth a look, and a note about a shortcut, are only suggestions. Your game works without them.',
 			'Alt+L comes here from the code, Esc goes back. On/Off turns all this off.',
 		].forEach(function (t) { helpBox.appendChild(make('li', '', t)); });
 		switchEl = make('button', 'live-switch');
@@ -666,6 +717,7 @@ var LiveUI = (function () {
 		fit();
 	}
 
+	var toldNews = '';
 	var lastBody = '', lastStrip = '';
 	function render() {
 		if (!panel) return;
@@ -696,11 +748,16 @@ var LiveUI = (function () {
 			var target = painted || { game: game, key: levels[selected].key };
 			var w = wordsFor(target.game, target.key), a = answers.get(target.key);
 			if (w.sign === 'looking') return;
+			// The number may drop while a shorter way is looked for: that isn't news.
+			var news = target.key + w.sign + (a && a.shownHints) + !!problemShown;
+			if (news === toldNews) return;
+			toldNews = news;
 			text = 'Level ' + (selected + 1) + (painted && painted.differs ? ', as painted' : '') + ': ' + w.text;
 			var said = problemShown && !painted ? remarks(levels) : null;
 			if (said && said.lead) text = said.list[0].title + '. ' + text;
 			if (a && a.hints && a.shownHints) text = 'Hint ' + a.shownHints + ': ' + a.hints[a.shownHints - 1].text;
 		} else return;
+		if (game.status === 'broken') toldNews = '';
 		setText(tellEl, text);
 	}
 	function setText(el, text) { if (el.textContent !== text) el.textContent = el === sumEl ? el.title = text : text; }
@@ -873,7 +930,7 @@ var LiveUI = (function () {
 		var name = 'Level ' + (selected + 1) + (painted && painted.differs ? ', as painted' : '');
 		var shown = a.hints ? a.hints.slice(0, a.shownHints) : [];
 		var canUse = painted && painted.differs && placeForPainting();
-		var warn = painted ? [] : shortcutsOf(target.key);
+		var warn = painted || !won && !(r && r.status === 'won') ? [] : shortcutsOf(levels, selected);
 		var said = problemShown && !painted && game.status === 'ok' ? remarks(levels) : { list: [] };
 		if (!painted && w.sign === 'impossible' && w.vague) {    // the explainer may know why this level is stuck
 			var own = game.explanations.find(function (e) { return /^level-/.test(e.kind || '') && levelAt(levels, e.line) === levels[selected]; });
@@ -885,7 +942,7 @@ var LiveUI = (function () {
 			var line = bodyEl.appendChild(make('p', 'live-line live-' + w.sign));
 			line.appendChild(make('span', 'live-quiet', name + '  '));
 			line.appendChild(make('span', 'live-say', SIGNS[w.sign] + ' ' + w.text));
-			if (w.more) say('live-text', w.more);
+			if (w.more && !warn.length) say('live-text', w.more);
 			warn.slice(0, 2).forEach(function (s) { say('live-warn', s.text); });
 			if (shown.length) {
 				var ol = bodyEl.appendChild(make('ol', 'live-hints'));
@@ -897,9 +954,16 @@ var LiveUI = (function () {
 				var b = button(row, 'hint', a.waitingHint ? 'Thinking\u2026' : !left ? 'No more hints' : a.shownHints ? 'Next hint' : 'Hint', function () { hint(target); });
 				if (!left || a.waitingHint) b.setAttribute('aria-disabled', 'true');
 				button(row, 'show', 'Show me', function () { startShow(target); });
-				var s = warn.find(function (x) { return x.moves; });
+				var s = warn.find(function (x) { return x.moves !== r.moves && /^[uldrx.]+$/.test(x.moves); });
 				if (s) button(row, 'shortcut', 'Show the shortcut', function () { startShow(target, s.moves); });
 			}
+			var spots = [].concat.apply([], warn.map(function (x) { return x.cells || []; }));
+			if (spots.length) button(row, 'spots', 'Show where', function () { markCells(target, spots, true); });
+			if (warn.length) button(row, 'meant', 'That\'s on purpose', function () {
+				warn.forEach(function (x) { hidden[shortcutName(x, selected)] = true; });
+				clearHintCells();
+				render();
+			});
 			if (w.cells && !painted) button(row, 'where', 'Show where', function () {
 				markCells(target, [].concat.apply([], a.why.map(function (x) { return x.cells; })), true);
 			});
@@ -988,7 +1052,7 @@ var LiveUI = (function () {
 				return;
 			}
 			if (!w.job) give(w, ask());
-			else if (w.job.type === 'solve') w.port.post({ type: 'stop' });
+			else if (w.job.type === 'solve' || w.job.what === 'shortcuts') w.port.post({ type: 'stop' });
 			setTimeout(wait, 40);
 		})();
 	}
@@ -1230,6 +1294,7 @@ var LiveUI = (function () {
 			clearInterval(tickTimer);
 			clearTimeout(typeTimer);
 			clearTimeout(calmTimer);
+			clearTimeout(restTimer);
 			tickTimer = null;
 			stopWorkers();
 			clearChips();
@@ -1274,7 +1339,7 @@ var LiveUI = (function () {
 				read: !!textIsRead(), showing: show ? show.at : null,
 				problem: problemShown && Object.assign({}, problemShown),
 				painted: painted && { words: wordsFor(painted.game, painted.key), differs: painted.differs },
-				levels: levels.map(function (l) { return Object.assign({ key: l.key, line: l.lineNumber, result: answers.get(l.key) && answers.get(l.key).result }, wordsFor(game, l.key)); }),
+				levels: levels.map(function (l, i) { return Object.assign({ warnings: shortcutsOf(levels, i), key: l.key, line: l.lineNumber, result: answers.get(l.key) && answers.get(l.key).result }, wordsFor(game, l.key)); }),
 			};
 		},
 	};

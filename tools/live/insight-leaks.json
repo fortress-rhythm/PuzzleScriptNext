@@ -1,0 +1,44 @@
+[
+	{
+		"game": "drills/answers/07-keys-doors.txt",
+		"note": "a gap in the wall beside the door",
+		"find": "#....D.G#\n#.k..#..#",
+		"put": "#....D.G#\n#.k.....#",
+		"kind": "piece-not-needed"
+	},
+	{
+		"game": "workshop/games/crate-yard.txt",
+		"note": "a gap beside the hole",
+		"find": "#.P.#...#\n#########",
+		"put": "#.P.....#\n#########",
+		"kind": "piece-not-needed"
+	},
+	{
+		"game": "drills/answers/01-push.txt",
+		"note": "the crate starts on the target",
+		"find": "#.P*.O#",
+		"put": "#.P..@#",
+		"kind": "won-at-start"
+	},
+	{
+		"game": "drills/answers/03-chain-push.txt",
+		"note": "one push wins, with no use of the barrel",
+		"find": "#.P*B*.O#",
+		"put": "#.P*O*.B#",
+		"kind": "first-move"
+	},
+	{
+		"game": "drills/answers/12-capstone-bridges.txt",
+		"note": "a path round the water",
+		"find": "#.$.W...#",
+		"put": "#.$.....#",
+		"kind": "piece-not-needed"
+	},
+	{
+		"game": "workshop/games/crumble.txt",
+		"note": "the last level has the gem and the stairs beside the player",
+		"find": "#*::.::*#\n#:H:::H:#\n#::*P*::#\n#:H:::H:#\n#*::E::*#",
+		"put": "#.::.::.#\n#:H:::H:#\n#::.PGE:#\n#:H:::H:#\n#.::.::.#",
+		"kind": "much-shorter"
+	}
+]

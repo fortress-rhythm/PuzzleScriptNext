@@ -1,0 +1,109 @@
+title Picnic Rush
+author Lena
+
+=======
+OBJECTS
+=======
+
+Background
+lightgreen
+
+Bush
+darkgreen green
+.000.
+00100
+01010
+00100
+.000.
+
+Player
+brown red
+..0..
+.000.
+.111.
+.111.
+.1.1.
+
+Basket
+yellow brown
+.....
+.000.
+11111
+10101
+11111
+
+Blanket
+red white
+01010
+10101
+01010
+10101
+01010
+
+Ant
+black
+.....
+.0.0.
+..0..
+.0.0.
+.....
+
+======
+LEGEND
+======
+
+. = Background
+# = Bush
+P = Player
+B = Basket
+R = Blanket
+A = Ant
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Blanket
+Ant
+Player, Bush, Basket
+
+=====
+RULES
+=====
+
+(push the basket)
+[ > Player | Basket ] -> [ > Player | > Basket ]
+
+(squash ants)
+late [ Player Ant ] -> [ Player ]
+
+=============
+WINCONDITIONS
+=============
+
+All Blanket on Basket
+No Ant
+
+======
+LEVELS
+======
+
+message Squash the ants, bring the basket
+
+#########
+#P..A...#
+#..B..R.#
+#...A...#
+#########
+
+#########
+#..A.#..#
+#.PB....#
+#....#.R#
+#.A..#..#
+#########

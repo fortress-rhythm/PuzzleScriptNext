@@ -66,10 +66,10 @@ var LiveExplain = (function () {
 	// Words an object can't sensibly be called, because rules use them for something else.
 	const RESERVED = new Set([...MOVES, ...PREFIXES, ...COMMANDS, 'no', 'all', 'some', 'any', 'on', 'and', 'or', 'randomdir', ...SECTIONS]);
 	// What people nearly always use these letters for.
-	const USUAL = { '#': /wall|brick|stone|rock|tree|fence|hedge/, 'p': /player|hero/, '.': /background|floor|grass|ground/, '*': /crate|box|block|boulder|gem|log|barrel/, 'o': /target|goal|spot|hole|flag|exit|plate|button|star|pad/, '@': /and/ };
+	const USUAL = { '#': /wall|brick|stone|rock|tree|fence|hedge|bush/, 'p': /player|hero/, '.': /background|floor|grass|ground/, '*': /crate|box|block|boulder|gem|log|barrel/, 'o': /target|goal|spot|hole|flag|exit|plate|button|star|pad/, '@': /and/ };
 	const DEADLY = /destroy|kill|dead|death|spike|lava|fire|flame|hole|pit|enemy|monster|ghost|trap|bomb|laser|snake|shark|bear|wolf|spider/;
 	const GOAL = /target|goal|exit|flag|spot|hole|pedestal|pad|plate|button|nest|home|finish|mark|socket|basket|pen$|bed$/;
-	const WALLISH = /wall|brick|fence|hedge|border|rock|stone|tree|cliff/;
+	const WALLISH = /wall|brick|fence|hedge|bush|border|rock|stone|tree|cliff/;
 
 	const esc = s => String(s).replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&');
 	const letters = w => w.replace(/[^a-z]/g, '');
@@ -965,6 +965,14 @@ var LiveExplain = (function () {
 		const order = [...m.unknown].sort((a, b) => b.uses.length - a.uses.length);
 		for (const u of order) {
 			const first = u.uses[0], lines = [...new Set(u.uses.map(x => x.line))];
+			if (m.low(u.name) === 'not' && first.where === 'rules') {
+				E('word', first.line, 0.96, 'Write "no" instead of "not"', 'To say that something must not be there, the word is "no", as in  no Wall .', { after: raw(first.line).replace(/\bnot\b/gi, 'no') });
+				continue;
+			}
+			if (/^(the|a|an|is|are|be|every|each|must|then|when|if|of|to)$/i.test(u.name) && u.uses.length === 1) {
+				E('name-missing', first.line, 0.94, 'Leave out the word "' + u.name + '"', 'The game only knows the names of your objects and a few words of its own, and "' + u.name + '" isn\'t one of them. Take it out.', { after: raw(first.line).replace(new RegExp('\\s+' + u.name + '(?=\\s|$)', 'i'), '') });
+				continue;
+			}
 			if (m.low(u.name) === 'late' && first.where === 'rules') {
 				E('rule-late-place', first.line, 0.95, '"late" goes at the start', 'The word "late" has to come first, before the [ bracket. Move it to the front of the rule.', { after: raw(first.line).replace(/\blate\s+/i, '').replace(/^(\s*)/, '$1late ') });
 				continue;
@@ -1730,6 +1738,9 @@ var LiveExplain = (function () {
 		})));
 	}
 
+	// Looks like a place to get to: by its name, and because things can be on it.
+	const goalish = (m, o) => GOAL.test(o.key) && !(m.players && [...m.players][0] && o.layer !== null && o.layer === [...m.players][0].layer);
+	const rules2 = m => m.rules.filter(r => !r.special && r.lhs.length);
 	const isPlayerName = (m, name) => { const g = m.meaning(name); return !!g && g.op !== 'and' && g.objs.every(o => m.players.has(o)); };
 	const sameObjs = (m, a, b) => { const x = m.meaning(a), y = m.meaning(b); return !!x && !!y && x.objs.length === y.objs.length && x.objs.every(o => y.objs.includes(o)); };
 
@@ -1752,7 +1763,7 @@ var LiveExplain = (function () {
 			// the right side is exactly the left side
 			if (r.rhs.length && !hasCommand(r) && ruleText({ prefix: [], lhs: r.lhs, rhs: [], commands: [] }).toLowerCase() === ruleText({ prefix: [], lhs: r.rhs, rhs: [], commands: [] }).toLowerCase()) {
 				const pushed = pushPair(m, r);
-				if (pushed) say('no-arrow-right', 0.94, 'This rule doesn\'t push ' + pushed.name, 'The two sides of this rule are the same, so it changes nothing: ' + pushed.name + ' stays where it is and blocks the way. To push it, ' + pushed.name + ' has to be moving on the right side too. Put a > in front of the second ' + pushed.name + '.', edited(r, c => { c.rhs[pushed.g][pushed.c][pushed.k].dir = r.lhs[pushed.g][pushed.pc][pushed.pk].dir; }));
+				if (pushed && !/door|gate|lock/.test(m.low(pushed.name))) say('no-arrow-right', 0.94, 'This rule doesn\'t push ' + pushed.name, 'The two sides of this rule are the same, so it changes nothing: ' + pushed.name + ' stays where it is and blocks the way. To push it, ' + pushed.name + ' has to be moving on the right side too. Put a > in front of the second ' + pushed.name + '.', edited(r, c => { c.rhs[pushed.g][pushed.c][pushed.k].dir = r.lhs[pushed.g][pushed.pc][pushed.pk].dir; }));
 				else say('rule-nothing', 0.93, 'This rule changes nothing', 'The part after the -> is the same as the part before it, so the rule has no effect. Change the right side to show what should be different.');
 				continue;
 			}
@@ -1797,7 +1808,7 @@ var LiveExplain = (function () {
 					say('no-arrow-left', 0.88, 'This rule works even when nobody pushes', 'On the left side ' + p + ' has no arrow, so the rule happens whenever ' + p + ' is next to ' + x + ', even walking past or away. Put a ' + toward + ' in front of the first ' + p + '.', setBoth(toward, rp.dir === toward ? null : toward, null));
 				}
 				// player or crate gone from the right side
-				if (!rp && !px && P.dir && !flatR.some(y => y.dir !== 'no' && (m.meaning(y.name) || { objs: [] }).objs.some(o => m.players.has(o)))) say('player-gone', DEADLY.test(m.low(x)) ? 0.35 : 0.93, p + ' disappears in this rule', p + ' is on the left side but not on the right. Whatever isn\'t on the right side is removed, so ' + p + ' vanishes. Write it on the right side too.', edited(r, c => { c.rhs[pair.g][pair.pc].unshift({ dir: P.dir, name: p }); }));
+				if (!rp && !px && P.dir && !flatR.some(y => y.dir !== 'no' && (m.meaning(y.name) || { objs: [] }).objs.some(o => m.players.has(o)))) say('player-gone', DEADLY.test(m.low(x)) ? 0.35 : 0.93, p + ' disappears in this rule', p + ' is on the left side but not on the right. Whatever isn\'t on the right side is removed, so ' + p + ' vanishes. Write it on the right side too.', edited(r, c => { if (xp && !rx) { c.rhs[pair.g][pair.c] = c.rhs[pair.g][pair.pc]; c.rhs[pair.g][pair.pc] = []; } c.rhs[pair.g][pair.pc].unshift({ dir: P.dir, name: p }); }));
 				if (rp && !rx && !xp && P.dir === toward && !hasCommand(r)) {
 					const others = flatR.filter(y => y !== rp && y.name !== '...' && y.dir !== 'no');
 					const xg = m.meaning(X.name);
@@ -1805,11 +1816,15 @@ var LiveExplain = (function () {
 					const swapTo = r.rhs[pair.g][pair.c].find(y => y.dir && y.dir !== 'no' && !isPlayerName(m, y.name));
 					const twice = r.rhs[pair.g][pair.c].find(y => isPlayerName(m, y.name));
 					if (twice) say('wrong-object', 0.9, 'The right side has ' + p + ' twice', 'On the left side the second square has ' + x + ', but on the right side it has ' + twice.name + ' again, so ' + x + ' turns into another ' + p + '. Change the second ' + twice.name + ' to ' + x + '.', edited(r, c => { const z = c.rhs[pair.g][pair.c].find(q => isPlayerName(m, q.name)); z.name = x; }));
-					else if (swapTo) say('wrong-object', 0.86, x + ' turns into ' + swapTo.name, 'The left side has ' + x + ' in the second square, but the right side has ' + swapTo.name + ' there. So pushing ' + x + ' changes it into ' + swapTo.name + '. If you only want it to move, write ' + x + ' on both sides.', edited(r, c => { c.rhs[pair.g][pair.c].find(q => m.low(q.name) === m.low(swapTo.name)).name = x; }));
+					else if (swapTo) say('wrong-object', wanted ? 0.95 : 0.86, x + ' turns into ' + swapTo.name, 'The left side has ' + x + ' in the second square, but the right side has ' + swapTo.name + ' there. So pushing ' + x + ' changes it into ' + swapTo.name + '. If you only want it to move, write ' + x + ' on both sides.', edited(r, c => { c.rhs[pair.g][pair.c].find(q => m.low(q.name) === m.low(swapTo.name)).name = x; }));
 					else if (wanted) say('thing-gone', rules.some(o => { const q = o !== r && pushPair(m, o, true); return q && xg.objs.some(b => (m.meaning(q.name) || { objs: [] }).objs.includes(b) && o.gives.has(b)); }) ? 0.4 : 0.9, x + ' disappears in this rule', x + ' is on the left side but not on the right. Whatever isn\'t on the right side is removed, so ' + x + ' vanishes when ' + p + ' touches it, and you need it to win (' + quote(m.wins.find(w => [w.a, w.b].some(n => n && (m.meaning(n) || { objs: [] }).objs.some(o => xg.objs.includes(o)))).line) + '). Write  ' + toward + ' ' + x + '  on the right side.', edited(r, c => { c.rhs[pair.g][pair.c].unshift({ dir: toward, name: x }); }));
 					else if (xg && !others.length && r.lhs.length === 1 && r.lhs[0].length === 2) say('thing-gone', 0.3, x + ' disappears in this rule', x + ' isn\'t on the right side, so it is removed when ' + p + ' walks into it. That is fine if you want it picked up or broken.', edited(r, c => { c.rhs[pair.g][pair.c].unshift({ dir: toward, name: x }); }));
 				}
-				if (rx && px === undefined && xp === undefined && !rp) { /* covered above */ }
+				if (rp && !rx && !xp && !px && P.dir === away && rp.dir === away && !hasCommand(r) && (m.meaning(x) || { objs: [] }).objs.some(o => needed.has(o) && !m.madeByRules.has(o)))
+					say('thing-gone', 0.93, x + ' disappears in this rule', x + ' is on the left side but not on the right. Whatever isn\'t on the right side is removed, so ' + x + ' vanishes when ' + p + ' walks away from it. To pull it along, write  ' + away + ' ' + x + '  on the right side.', edited(r, c => { c.rhs[pair.g][pair.c].unshift({ dir: away, name: x }); }));
+				// the thing you need is gone in some other way: next to the player in a late rule, or replaced by the player
+				const needIt = (m.meaning(x) || { objs: [] }).objs.some(o => needed.has(o) && !m.madeByRules.has(o) && o.layer === [...m.players][0].layer) && !m.wins.some(w => w.kind === 'no' && !w.b && sameObjs(m, w.a, x));
+				if (needIt && !rx && !xp && !hasCommand(r) && (r.late && !P.dir && rp && !px || px && !rp) && !r.rhs[pair.g][pair.c].some(y => y !== px && y.dir !== 'no')) say('thing-gone', 0.95, x + ' disappears in this rule', x + ' is on the left side but not on the right. Whatever isn\'t on the right side is removed, so ' + (px ? p + ' walks into ' + x + ' and it is gone' : x + ' vanishes as soon as ' + p + ' is next to it') + '. But you need it to win. Write ' + x + ' on the right side too.', edited(r, c => { if (px) c.rhs[pair.g][pair.pc].push({ dir: P.dir, name: p }); c.rhs[pair.g][pair.c] = [{ dir: px ? toward : '', name: x }]; }));
 				if (px && xp && P.dir) say('swapped', 0.6, p + ' and ' + x + ' swap places', 'On the right side the two things have changed places, so ' + p + ' jumps over ' + x + '. If you want to push, keep them in the same order on both sides.', edited(r, c => { const A = c.rhs[pair.g][pair.pc], B = c.rhs[pair.g][pair.c]; c.rhs[pair.g][pair.pc] = B; c.rhs[pair.g][pair.c] = A; }));
 			}
 
@@ -1824,6 +1839,15 @@ var LiveExplain = (function () {
 					const { g, c, x } = findCell(r.lhs, y => y.dir !== 'no' && isPlayerName(m, y.name));
 					say('player-gone', becomes && !enemy ? 0.6 : deadly ? 0.35 : enemy ? 0.9 : 0.94, 'The player disappears', x.name + ' is on the left side of this rule but not on the right. Whatever isn\'t on the right side is removed, so ' + (enemy ? 'the player vanishes as soon as it meets ' + enemy.name : 'the player vanishes as soon as this rule happens') + '. Write ' + x.name + ' on the right side as well.', r.rhs[g] && r.rhs[g][c] ? edited(r, k => { k.rhs[g][c].unshift({ dir: x.dir, name: x.name }); }) : {}).check = { gone: enemy && m.meaning(enemy.name) ? m.meaning(enemy.name).objs[0] : true };
 				}
+			}
+
+			// one thing turned into a second copy of its neighbour
+			if (!pair && r.rhs.length === r.lhs.length) for (let g = 0; g < r.lhs.length; g++) for (let c = 0; c < r.lhs[g].length; c++) {
+				const x = r.lhs[g][c][0], y = r.lhs[g].length === (r.rhs[g] || []).length && r.lhs[g][c].length === 1 && r.rhs[g][c].length === 1 && r.rhs[g][c][0];
+				if (!y || x.dir === 'no' || y.dir === 'no' || x.name === '...' || y.name === '...' || sameObjs(m, x.name, y.name)) continue;
+				const gx = m.meaning(x.name);
+				if (!gx || !m.wins.some(w => w.b && [w.a, w.b].some(n => sameObjs(m, n, x.name))) || gx.objs.some(o => m.madeByRules.has(o)) || isPlayerName(m, y.name) || flatR.some(z => sameObjs(m, z.name, x.name)) || !r.lhs[g].some((cell, k) => k !== c && cell.some(z => sameObjs(m, z.name, y.name)))) continue;
+				say('wrong-object', 0.93, 'The right side has ' + y.name + ' twice', 'On the left side this square has ' + x.name + ', but on the right side it has another ' + y.name + '. So ' + x.name + ' turns into ' + y.name + '. Write ' + x.name + ' there instead.', edited(r, k => { k.rhs[g][c][0].name = x.name; }));
 			}
 
 			// things needed to win that a rule removes by the way
@@ -1850,8 +1874,8 @@ var LiveExplain = (function () {
 			// pushing a goal or an obstacle while the thing that has to move stays put
 			if (pair && r.gives.size && m.objectMap.has(m.low(r.lhs[pair.g][pair.c][pair.k].name))) {
 				const x = m.meaning(r.lhs[pair.g][pair.c][pair.k].name).objs[0], solid = [...m.players][0].layer;
-				const still = [...m.objectMap.values()].filter(o => o !== x && needed.has(o) && o.layer === solid && !m.players.has(o) && !m.moved.has(o) && m.drawnAnywhere.has(o) && !GOAL.test(o.key) && !WALLISH.test(o.key));
-				if (still.length === 1 && r.gives.has(x) && (GOAL.test(x.key) || !needed.has(x) || x.layer !== solid)) say('wrong-object', 0.94, 'This rule pushes ' + x.name, 'Here the player pushes ' + x.name + ', but to win it is ' + still[0].name + ' that has to move, and no rule pushes that. Change ' + x.name + ' to ' + still[0].name + ' on both sides.', { after: swapWord(raw(r.line), r.lhs[pair.g][pair.c][pair.k].name, still[0].name) });
+				const still = [...m.objectMap.values()].filter(o => o !== x && needed.has(o) && o.layer === solid && !m.players.has(o) && !m.moved.has(o) && o !== m.wall && m.drawnAnywhere.has(o) && !goalish(m, o) && !WALLISH.test(o.key));
+				if (still.length === 1 && r.gives.has(x) && (goalish(m, x) || !needed.has(x) || x.layer !== solid)) say('wrong-object', 0.94, 'This rule pushes ' + x.name, 'Here the player pushes ' + x.name + ', but to win it is ' + still[0].name + ' that has to move, and no rule pushes that. Change ' + x.name + ' to ' + still[0].name + ' on both sides.', { after: swapWord(raw(r.line), r.lhs[pair.g][pair.c][pair.k].name, still[0].name) });
 			}
 			// a rule that stops the player at the very thing to be reached
 			if (pair && r.rhs.length && !r.late) {
@@ -1874,6 +1898,9 @@ var LiveExplain = (function () {
 				const x = flatL.find(q => !isPlayerName(m, q.name)), g = x && x.dir !== 'no' && m.meaning(x.name);
 				const w = g && m.wins.find(q => q.b && q.kind !== 'no' && [q.a, q.b].some(n => sameObjs(m, n, x.name)));
 				const left = w && m.wins.filter(q => q.kind === 'no' && !q.b).flatMap(q => (m.meaning(q.a) || { objs: [] }).objs).find(o => !m.removed.has(o) && m.drawnAnywhere.has(o));
+				const spareThing = !w && g && !m.wins.some(q => q.a && sameObjs(m, q.a, x.name)) && rules.some(o => o !== r && [...o.lhs, ...o.rhs].flat(2).some(q => sameObjs(m, q.name, x.name)))
+					&& m.wins.filter(q => q.kind === 'no' && !q.b).flatMap(q => (m.meaning(q.a) || { objs: [] }).objs).find(o => o !== m.wall && !m.removed.has(o) && m.drawnAnywhere.has(o));
+				if (spareThing) say('wrong-object', 0.91, 'This rule may take away the wrong thing', 'It removes ' + x.name + ' when the player stands on it. But to win, every ' + spareThing.name + ' has to be gone, and no rule removes that. Change ' + x.name + ' to ' + spareThing.name + '.', { after: swapWord(raw(r.line), x.name, spareThing.name) });
 				if (left) say('wrong-object', 0.94, 'This rule takes away the wrong thing', 'It removes ' + x.name + ' when the player stands on it, but you need ' + x.name + ' to win (' + quote(w.line) + '). And no rule removes ' + left.name + ', which has to be gone. Change ' + x.name + ' to ' + left.name + '.', { after: swapWord(raw(r.line), x.name, left.name) });
 			}
 
@@ -1885,7 +1912,7 @@ var LiveExplain = (function () {
 				const rx = (r.rhs[pair.g] || [])[pair.c] && r.rhs[pair.g][pair.c].find(y => sameObjs(m, y.name, x.name));
 				const isFree = ['up', 'down', 'left', 'right'].includes(only[0]);
 				if (!others.length && rx && ARROWS.includes(rx.dir) && !rules.some(o => o !== r && !o.prefix.length && pushPair(m, o, true) && sameObjs(m, pushPair(m, o, true).name, x.name)))
-					say('one-direction', isFree ? 0.62 : rules.length < 5 && !rules.some(o => o !== r && o.gives && m.meaning(x.name).objs.some(q => o.gives.has(q))) ? 0.56 : 0.48, x.name + ' can only be pushed ' + ({ horizontal: 'left and right', vertical: 'up and down' }[only[0]] || only[0]), 'The word "' + only[0] + '" at the start means this rule only works in ' + (isFree ? 'that direction' : 'those directions') + '. Take it out and the rule works all four ways.', edited(r, k => { k.prefix = k.prefix.filter(p => p === 'late'); }));
+					say('one-direction', isFree ? 0.62 : rules.length < 5 && !/gravity|fall/i.test(m.raw.join(' ')) && !rules.some(o => o !== r && o.gives && m.meaning(x.name).objs.some(q => o.gives.has(q))) ? 0.56 : 0.48, x.name + ' can only be pushed ' + ({ horizontal: 'left and right', vertical: 'up and down' }[only[0]] || only[0]), 'The word "' + only[0] + '" at the start means this rule only works in ' + (isFree ? 'that direction' : 'those directions') + '. Take it out and the rule works all four ways.', edited(r, k => { k.prefix = k.prefix.filter(p => p === 'late'); }));
 			}
 		}
 
@@ -1982,7 +2009,7 @@ var LiveExplain = (function () {
 			}
 			if (need && !arrow && !objs.includes(need) && !objs.some(o => m.players.has(o)) && r.gives.size && [...r.gives].some(o => objs.includes(o))) {
 				const odd = objs.every(o => !m.drawnAnywhere.has(o)) || objs.includes(m.wall) || objs.every(o => WALLISH.test(o.key));
-				S('list-wrong', e.line, otherMover && !objs.every(o => WALLISH.test(o.key)) ? 0.6 : odd ? 0.98 : 0.9, need.name + ' isn\'t on the list ' + e.shown, 'The rule on line ' + r.line + ' pushes what is on the list ' + e.shown + ', and the list says ' + list(e.names) + '. ' + need.name + ' isn\'t on it, so ' + need.name + ' can\'t be moved, but you need that to win. Write: ' + e.shown + ' = ' + need.name, { after: raw.replace(/=.*/, '= ' + (odd ? '' : e.names.join(' or ') + ' or ') + need.name), related: [{ line: r.line, text: 'the rule that uses the list' }] });
+				S('list-wrong', e.line, !/crate|box|block|ball|boulder|stone|toy|barrel|statue|egg|pig|sheep|cart|sled/.test(need.key) || otherMover && !objs.every(o => WALLISH.test(o.key)) ? 0.6 : odd ? 0.98 : 0.9, need.name + ' isn\'t on the list ' + e.shown, 'The rule on line ' + r.line + ' pushes what is on the list ' + e.shown + ', and the list says ' + list(e.names) + '. ' + need.name + ' isn\'t on it, so ' + need.name + ' can\'t be moved, but you need that to win. Write: ' + e.shown + ' = ' + need.name, { after: raw.replace(/=.*/, '= ' + (odd ? '' : e.names.join(' or ') + ' or ') + need.name), related: [{ line: r.line, text: 'the rule that uses the list' }] });
 				return;
 			}
 		}
@@ -2066,9 +2093,11 @@ var LiveExplain = (function () {
 			S('wall-layer', lineOf(wall), m.wall || !m.layers[player.layer].objs.some(o => WALLISH.test(o.key)) ? 0.94 : 0.4, 'The player can walk through ' + wall.name, 'Things only bump into each other when they are on the same line of COLLISIONLAYERS. ' + wall.name + ' is on this line, and ' + player.name + ' is on line ' + target.line + ', so ' + player.name + ' walks straight through. Put them on the same line: ' + (raw(target.line).trim().replace(/[\s,]*$/, '') + ', ' + wall.name) + '.', Object.assign({ fixLine: target.line, related: [{ line: target.line, text: player.name + ' is here' }], check: { walk: wall } }, joinLayer(wall, target)));
 		}
 		// doors that don't stop anybody
+		const halts = (who, what) => m.rules.some(r => !r.special && r.lhs.flat(2).some(x => x.dir && x.dir !== 'no' && (m.meaning(x.name) || { objs: [] }).objs.includes(who)) && r.lhs.flat(2).some(x => (m.meaning(x.name) || { objs: [] }).objs.includes(what))
+			&& (r.commands.some(c => c[0] === 'cancel') || r.rhs.flat(2).some(x => !x.dir && (m.meaning(x.name) || { objs: [] }).objs.includes(who)) && r.rhs.flat(2).some(x => (m.meaning(x.name) || { objs: [] }).objs.includes(what))));
 		const inWin = o => m.wins.some(w => [w.a, w.b].some(n => n && (m.meaning(n) || { objs: [] }).objs.includes(o)));
 		if (player) for (const o of m.objectMap.values()) {
-			if (o === wall || o.layer === null || o.layer === player.layer || !/door|gate|shutter|lock|barrier|fence|curtain/.test(o.key) || /open|unlock|key|block/.test(o.key) || !m.drawnAnywhere.has(o) || inWin(o) || stops(player, o) || /outdoor|indoor|background|floor/.test(o.key)) continue;
+			if (o === wall || o.layer === null || o.layer === player.layer || !/door|gate|shutter|lock|barrier|fence|curtain/.test(o.key) || /open|unlock|key|block/.test(o.key) || !m.drawnAnywhere.has(o) || inWin(o) || halts(player, o) || /outdoor|indoor|background|floor/.test(o.key)) continue;
 			if (!wall || wall.layer !== player.layer) break;
 			const target = m.layers[player.layer];
 			S('wall-layer', lineOf(o), 0.85, 'The player can walk through ' + o.name, 'Things only bump into each other when they are on the same line of COLLISIONLAYERS. ' + o.name + ' is on this line, and ' + player.name + ' is on line ' + target.line + ', so ' + o.name + ' doesn\'t stop anyone. Move it to the line with ' + player.name + '.', Object.assign({ fixLine: target.line, related: [{ line: target.line, text: player.name + ' is here' }], check: { walk: o } }, joinLayer(o, target)));
@@ -2169,16 +2198,20 @@ var LiveExplain = (function () {
 				const alt = [...m.drawnAnywhere].filter(o => !flat(o) && !m.players.has(o) && o !== m.wall && !m.moved.has(o) && !m.wins.some(q => [q.a, q.b].some(n => n && m.meaning(n) && m.meaning(n).objs.includes(o))));
 				const letter = [...m.legendMap.values()].find(e => e.key.length === 1 && m.meaning(e.key) && m.meaning(e.key).objs.some(o => m.meaning(none).objs.includes(o)));
 				const every = w.kind === 'all' && none === w.a;
+				if (letter && (!alt.length || GOAL.test(m.low(none)) && !alt.some(o => GOAL.test(o.key))) && !every && (GOAL.test(m.low(none)) || m.moved.has(m.meaning(none).objs[0]))) {
+					S('level-count', levels[0].line, 0.9, 'There is no ' + none + ' in ' + (levels.length > 1 ? 'any level' : 'the level'), 'To win, ' + text + ' has to come true. But there is no ' + none + ' here, so it can\'t. Put a ' + letter.shown + ' somewhere in the level: that is the letter for ' + none + '.', { related: [{ line: w.line, text: 'the win condition' }] });
+					continue;
+				}
 				S('win-absent', w.line, every && m.wins.length > 1 ? 0.45 : 0.9, 'There is no ' + none + ' in any level', text + ' is about ' + none + ', but none of your levels has one' + (letter ? ' (its letter is ' + letter.shown + ')' : ', and the LEGEND has no letter for it') + '. ' + (every ? 'With no ' + none + ' left to check, the game says you have won straight away. ' : 'So this can never come true. ') + (alt.length === 1 ? 'Did you mean ' + alt[0].name + '?' : 'Draw a ' + none + ' in the level, or change this line.'), alt.length === 1 ? { after: swapWord(raw(w.line), none, alt[0].name) } : {});
 				continue;
 			}
 			if (!b) {
 				if (w.kind === 'no' && A.every(o => !m.removed.has(o)) && A.some(o => m.drawnAnywhere.has(o))) {
-					S('win-never', w.line, book.notes.some(n => n.confidence > 0.5 && /player-gone|rule-nothing|next-to|wrong-object/.test(n.kind) && m.rules.some(r => r.line === n.line && r.lhs.flat(2).some(x => m.meaning(x.name) && m.meaning(x.name).objs.some(o => A.includes(o))))) ? 0.6 : 0.88, 'Nothing ever removes ' + w.a, text + ' means you win when every ' + w.a + ' is gone. But no rule takes ' + w.a + ' away, so you can never win. ' + (m.players.has(A[0]) || A.includes(m.wall) ? 'Is ' + w.a + ' the thing you meant?' : 'Add a rule that removes it, like:  late [ Player ' + w.a + ' ] -> [ Player ]'));
+					S('win-never', w.line, book.notes.some(n => n.confidence > 0.5 && /player-gone|rule-nothing|next-to|wrong-object/.test(n.kind) && m.rules.some(r => r.line === n.line && r.lhs.flat(2).some(x => m.meaning(x.name) && m.meaning(x.name).objs.some(o => A.includes(o))))) ? 0.6 : A.includes(m.wall) ? 0.95 : 0.88, 'Nothing ever removes ' + w.a, text + ' means you win when every ' + w.a + ' is gone. But no rule takes ' + w.a + ' away, so you can never win. ' + (m.players.has(A[0]) || A.includes(m.wall) ? 'Is ' + w.a + ' the thing you meant?' : 'Add a rule that removes it, like:  late [ Player ' + w.a + ' ] -> [ Player ]'));
 				}
 				if (w.kind === 'some' && A.every(o => m.removed.has(o) && !m.players.has(o)) && levels.every(l => l.count(w.a) > 0)) S('win-already', w.line, 0.88, '"Some" should probably be "No"', text + ' means there has to be at least one ' + w.a + ' left. But your rules take ' + w.a + ' away, so it looks as if you win by removing all of them. That is written  No ' + w.a + ' .', { after: raw(w.line).replace(/\bsome\b/i, 'No') });
 				else if (w.kind === 'some' && levels.every(l => l.count(w.a) > 0)) S('win-already', w.line, m.wins.length === 1 ? 0.85 : 0.55, 'This is true from the start', text + ' means "at least one ' + w.a + ' is in the level", and there is one from the start, so you win at once. Say where it has to be, like  Some Player on ' + (A.some(o => m.players.has(o)) ? 'Exit' : w.a) + ' , or use "No" if it has to be gone.');
-				if (w.kind === 'all') S('win-short', w.line, 0.75, 'All ' + w.a + ' ... where?', text + ' doesn\'t say what every ' + w.a + ' has to be on, so it is always true. Write something like  All ' + w.a + ' on ' + (m.objects.find(o => /target|goal|exit/.test(o.key)) || { name: 'Target' }).name + '.');
+				if (w.kind === 'all') S('win-short', w.line, 0.75, 'All ' + w.a + ' ... where?', text + ' doesn\'t say what every ' + w.a + ' has to be on, so it is always true. ' + (A.every(o => m.removed.has(o)) ? 'Your rules take ' + w.a + ' away, so you probably want:  No ' + w.a : 'Write something like  All ' + w.a + ' on ' + (m.objects.find(o => goalish(m, o)) || { name: 'Target' }).name + '.'), A.every(o => m.removed.has(o)) ? { after: raw(w.line).replace(/\S.*$/, 'No ' + w.a) } : {});
 				continue;
 			}
 			// can either of them ever move or change?
@@ -2195,6 +2228,12 @@ var LiveExplain = (function () {
 				S('win-wrong-thing', w.line, mover.length ? 0.92 : [w.a, w.b].some(n => /crate|box|block|gem|ball|boulder|stone/.test(m.low(n))) ? 0.4 : 0.82, 'Neither ' + w.a + ' nor ' + w.b + ' ever moves', text + ' needs ' + w.a + ' and ' + w.b + ' on the same square, but no rule moves either of them, so it can never come true. ' + (pick ? 'Did you mean ' + pick.name + ' instead of ' + wrong + '?' : ''), pick && !both ? Object.assign({ noProof: !mover.length }, { after: swapWord(raw(w.line), wrong, pick.name) }) : {});
 				continue;
 			}
+			const pushedOnes = [...m.moves].filter(o => !m.players.has(o) && m.drawnAnywhere.has(o) && o.layer === [...m.players][0].layer);
+			const still = n => (m.meaning(n) || { objs: [] }).objs.every(o => !m.moved.has(o) && !m.madeByRules.has(o));
+			if (isPlayerName(m, w.b) && still(w.a) && !m.removed.has(A[0]) && w.kind !== 'no' && pushedOnes.length === 1 && !m.wins.some(q => [q.a, q.b].some(n => n && (m.meaning(n) || { objs: [] }).objs.includes(pushedOnes[0]))) && !rules2(m).some(r => !pushPair(m, r, true) && [...r.lhs, ...r.rhs].flat(2).some(x => (m.meaning(x.name) || { objs: [] }).objs.includes(pushedOnes[0]))))
+				S('win-wrong-thing', w.line, 0.7, pushedOnes[0].name + ' doesn\'t matter for winning', 'Your rules let the player push ' + pushedOnes[0].name + ', but ' + text + ' only needs the player to get there. Did you mean ' + pushedOnes[0].name + ' instead of ' + w.b + '?', { after: swapWord(raw(w.line), w.b, pushedOnes[0].name) });
+			if (w.kind === 'no' && b && pushedOnes.length === 1 && [w.a, w.b].some(n => sameObjs(m, n, pushedOnes[0].name)) && [w.a, w.b].some(still) && levels.length && levels.every(l => !l.together(w.a, w.b)) && !m.wins.some(q => q !== w && q.b))
+				S('win-already', w.line, 0.8, '"No" should probably be "All"', text + ' is true from the start, because no ' + w.a + ' is on ' + w.b + ' yet. If you win by bringing them together, write:  ' + raw(w.line).trim().replace(/^no\b/i, 'All'), { after: raw(w.line).replace(/\bno\b/i, 'All') });
 			if (w.kind === 'no') {
 				const goal = isPlayerName(m, w.a) ? w.b : isPlayerName(m, w.b) ? w.a : null;
 				if (goal && GOAL.test(m.low(goal)) && levels.every(l => l.count(goal) && !l.together(w.a, w.b))) S('win-already', w.line, 0.8, 'This is true from the start', text + ' means the player must not be on ' + goal + ', and that is so from the first moment. If you have to reach it, write:  Some Player on ' + goal, { after: raw(w.line).replace(/\bno\b/i, 'Some') });
@@ -2205,6 +2244,12 @@ var LiveExplain = (function () {
 				const gone = lacking.count(w.b) ? w.a : w.b, letter = [...m.legendMap.values()].find(e => e.key.length === 1 && !e.op && m.meaning(e.key) && m.meaning(e.key).objs.some(o => m.meaning(gone).objs.includes(o)));
 				S('level-count', lacking.line, 0.92, (m.maps.length > 1 ? 'Level ' + lacking.number : 'The level') + ' has no ' + gone, 'To win, ' + text + ' has to come true. But there is no ' + gone + ' in ' + (m.maps.length > 1 ? 'this level' : 'the level') + ', so it can\'t be won.' + (letter ? ' Put a ' + letter.shown + ' somewhere in it.' : ''), { related: [{ line: w.line, text: 'the win condition' }] });
 				continue;
+			}
+			// one level without the thing that has to be covered: that part is won at once
+			if (w.kind === 'all' && !A.some(o => m.madeByRules.has(o) || m.players.has(o))) {
+				const bare = levels.find(l => !l.count(w.a) && l.count(w.b));
+				const letter = bare && [...m.legendMap.values()].find(e => e.key.length === 1 && !e.op && m.meaning(e.key) && sameObjs(m, e.key, w.a));
+				if (bare && letter && levels.some(l => l.count(w.a))) S('level-count', bare.line, 0.85, 'Level ' + bare.number + ' has no ' + w.a, text + ' is one of the things needed to win. There is no ' + w.a + ' in this level, so that is true from the start and ' + w.b + ' has nowhere to go. Put a ' + letter.shown + ' somewhere in it.', { related: [{ line: w.line, text: 'the win condition' }] });
 			}
 			// the player is not what has to be there
 			if (w.kind === 'all' && B.every(o => m.players.has(o) && !m.madeByRules.has(o)) && !A.some(o => m.players.has(o)) && levels.some(l => l.count(w.a) > l.count(w.b))) {
@@ -2284,13 +2329,21 @@ var LiveExplain = (function () {
 			if (!o || o.layer === null || !(GOAL.test(o.key) || needed.has(o)) || [...m.legendMap.values()].some(q => q !== e && q.key.length === 1 && core(q) === o)) continue;
 			S('legend-wrong', e.line, 0.86, 'Every ' + o.name + ' is inside a wall', 'This line says ' + e.shown + ' is ' + o.name + ' and ' + m.wallByName.name + ' on the same square. So nothing can ever get onto ' + o.name + '. Take ' + m.wallByName.name + ' out of this line.', { after: raw(e.line).replace(/=.*/, '= ' + o.name) });
 		}
+		const loose = m.objects.filter(o => !o.phantom && o.layer !== null && !m.madeByRules.has(o) && !m.drawnAnywhere.has(o) && !m.drawable.has(o));
+		if (loose.length === 1 && m.rules.length < 12 && !wanted.some(n => m.low(n) === loose[0].key)) wanted.push(loose[0].name);
 		if (!swapped) for (const n of new Set(wanted)) {
 			const g = n && m.meaning(n);
 			if (!g || g.op || m.drawnAnywhere.has(g.objs[0]) || m.madeByRules.has(g.objs[0])) continue;
 			const single = [...m.legendMap.values()].filter(e => e.key.length === 1 && core(e));
 			if (single.some(e => core(e) === g.objs[0])) continue;
 			const twins = single.filter(e => single.some(q => q !== e && core(q) === core(e)));
+			const odd = single.find(e => e.key === m.low(n)[0] && core(e).key[0] !== e.key && core(e) !== m.wallByName);
+			if (!twins.length && odd && !book.notes.some(x => x.kind === 'legend-wrong')) {
+				S('legend-wrong', odd.line, 0.9, 'The letter ' + odd.shown + ' stands for the wrong thing', 'This line says ' + odd.shown + ' is ' + core(odd).name + '. No letter stands for ' + n + ', so no level has one, and the rules and the win condition need it. It should probably be:  ' + odd.shown + ' = ' + n, { after: swapWord(raw(odd.line), core(odd).name, n) });
+				continue;
+			}
 			const initial = e => e.key === core(e).key[0];
+			if (n === (loose[0] || {}).name && !twins.some(e => /[a-z#]/.test(e.key))) continue;
 			const bad = twins.find(e => e.key === m.low(n)[0]) || twins.find(e => !initial(e) && twins.some(q => initial(q) && core(q) === core(e))) || twins[twins.length - 1];
 			if (!bad || book.notes.some(x => x.kind === 'legend-wrong')) continue;
 			const other = twins.find(e => e !== bad && core(e) === core(bad));
@@ -2445,7 +2498,7 @@ var LiveExplain = (function () {
 				else if (c.gone) {
 					if (!m.rules.some(r => r.line === n.line)) continue;
 					const r = sim.scene([c.gone === true ? null : c.gone], true);
-					if (r.alive) n.confidence *= r.fired.size && [...r.fired].some(q => q.line === n.line) ? 0.35 : 0.7;
+					if (r.alive) n.confidence *= r.fired.size && [...r.fired].some(q => q.line === n.line) ? 0.35 : r.fired.size && r.player !== 0 ? 0.7 : 0.95;
 					else n.confidence = Math.max(n.confidence, 0.92);
 				} else if (c.late) { const r = sim.scene([c.late], true); if ([...r.fired].some(q => q.line === n.line)) n.confidence *= 0.3; }
 			} catch (e) { /* no evidence either way */ }
@@ -2470,7 +2523,7 @@ var LiveExplain = (function () {
 				if (x.name === '...' || x.dir === 'no') return;
 				for (const d of ['>', '<', '']) if (d !== x.dir && !r.late) {
 					const q = copyRule(r); q[side][g][c][k].dir = d;
-					lineTry('arrow-wrong', r.line, 0.7, indent(r) + ruleText(q), 'Check the arrow on ' + x.name, a => 'As it is, ' + (m.maps.length > 1 ? 'a level' : 'the level') + ' can\'t be won. With ' + (d ? '"' + d + ' ' + x.name + '"' : 'no arrow on ' + x.name) + ' on the ' + (side === 'lhs' ? 'left' : 'right') + ' side it can:  ' + a.trim());
+					lineTry('arrow-wrong', r.line, 0.75, indent(r) + ruleText(q), 'Check the arrow on ' + x.name, a => 'As it is, ' + (m.maps.length > 1 ? 'a level' : 'the level') + ' can\'t be won. With ' + (d ? '"' + d + ' ' + x.name + '"' : 'no arrow on ' + x.name) + ' on the ' + (side === 'lhs' ? 'left' : 'right') + ' side it can:  ' + a.trim());
 				}
 			})));
 			const q = copyRule(r);
@@ -2620,6 +2673,8 @@ var LiveExplain = (function () {
 			const size = m.rules.length;
 			n.confidence *= size > 40 ? 0.5 : size > 22 ? 0.65 : size > 14 ? 0.9 : 1;
 		}
+		const inRule = notes.some(n => n.family === 'silent' && n.confidence >= 0.8 && /^(thing-gone|wrong-object|no-arrow-right|arrow-wrong|rule-nothing|swapped)$/.test(n.kind));
+		if (inRule) for (const n of notes) if (/^Neither /.test(n.title)) n.confidence *= 0.85;
 		const solid = notes.filter(n => n.family === 'error' && n.confidence >= 0.5);
 		if (complained && !solid.length) translate(m, compiled, book);
 		// While the game doesn't even start, what it does wrong can wait.

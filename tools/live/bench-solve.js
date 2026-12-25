@@ -1,5 +1,5 @@
 // How many levels of the example games get an answer within a time budget.
-//   node tools/live/bench-solve.js [--dev] [--ms 2000] [--sample N] [--jobs 2] [--game text] [--check] [--original] [--strategy a,b] [--list] [--cpu]
+//   node tools/live/bench-solve.js [--dev | --lessons] [--ms 2000] [--sample N] [--jobs 2] [--game text] [--check] [--original] [--strategy a,b] [--list] [--cpu]
 // --check replays every answer in the original engine and searches small "impossible" levels with it.
 // Only totals are printed for games outside the tuning list.
 'use strict';
@@ -74,6 +74,13 @@ function exhaust(g, level, budget) {
 	return false;
 }
 
+// The games people are taught with. Every level of these must be answered well inside the budget.
+const ROOT = path.join(__dirname, '..', '..');
+function lessonGames() {
+	const out = [];
+	for (const dir of ['workshop/games', 'drills/answers']) for (const f of fs.readdirSync(path.join(ROOT, dir))) if (f.endsWith('.txt')) out.push('../../' + dir + '/' + f);
+	return out;
+}
 function runGame(name) {
 	const source = corpus.read(name), t0 = clock();
 	const g = original.load(source);
@@ -109,7 +116,7 @@ if (process.send) {
 	process.on('message', name => { let out; try { out = runGame(name); } catch (e) { out = [{ name, status: 'unknown', reason: 'crash: ' + e.message }]; } process.send(out); });
 } else {
 	const dev = new Set(corpus.devGames());
-	let games = flag('dev') ? [...dev] : corpus.allGames();
+	let games = flag('lessons') ? lessonGames() : flag('dev') ? [...dev] : corpus.allGames();
 	if (value('game')) games = games.filter(g => g.includes(value('game')));
 	if (value('sample')) { const n = +value('sample'); games = games.filter((g, i) => i % Math.ceil(games.length / n) === 0); }
 	const all = [], waiting = games.slice();
@@ -118,7 +125,7 @@ if (process.send) {
 	const report = () => {
 		const n = all.length, by = f => { const m = {}; all.forEach(r => { const k = f(r); m[k] = (m[k] || 0) + 1; }); return m; };
 		const answered = r => r.status !== 'unknown';
-		if (games.every(g => dev.has(g))) {
+		if (flag('lessons') || games.every(g => dev.has(g))) {
 			for (const g of games) {
 				const rs = all.filter(r => r.name === g), bad = rs.filter(r => !answered(r));
 				if (rs.length && (bad.length || flag('list'))) console.log(g.padEnd(40), `${rs.length - bad.length}/${rs.length}`, rs[0].slow ? '(original engine)' : '', bad.slice(0, 12).map(r => `${r.level}:${r.size}:${r.reason}:${r.positions}`).join(' '));
@@ -128,6 +135,11 @@ if (process.send) {
 		console.log('status', by(r => r.status), 'reasons', by(r => r.reason && r.reason.replace(/:.*/, '') || 'won' + (r.luck ? ' with luck' : '')));
 		console.log(`answered ${all.filter(answered).length} of ${n}: ${(100 * all.filter(answered).length / n).toFixed(1)}% within ${ms} ms${flag('cpu') ? ' of processor time' : ''}; counting compile time ${(100 * all.filter(r => answered(r) && r.ms + r.compileMs <= ms).length / n).toFixed(1)}%`);
 		if (flag('check')) console.log('wrong answers', all.filter(r => r.wrong).length, ' impossible answers confirmed by exhaustive search', all.filter(r => r.checked).length);
+		if (flag('lessons')) {
+			const slowest = all.reduce((a, b) => (b.ms > a.ms ? b : a));
+			console.log(`slowest: ${slowest.name} level ${slowest.level}, ${slowest.ms.toFixed(0)} ms`);
+			if (!all.every(answered) || slowest.ms > ms / 2 || all.some(r => r.wrong)) { console.log('FAILED: every level of these games should be answered in half the budget'); process.exitCode = 1; }
+		}
 		if (value('out')) fs.writeFileSync(value('out'), JSON.stringify(all));
 	};
 	for (let i = 0; i < jobs; i++) {

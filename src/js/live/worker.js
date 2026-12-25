@@ -59,6 +59,7 @@ var LiveWorker = (function () {
 	var sessions = new Map();   // key -> a search that can go on, newest last
 	var big = null;             // the key of the one that was given extra room
 	var job = null;             // the search being run
+	var checking = null;        // the look for shortcuts being run
 	var missing = [];
 
 	function send(message) {
@@ -160,11 +161,12 @@ var LiveWorker = (function () {
 	// ---- solving -------------------------------------------------------------
 
 	var channel = typeof MessageChannel !== 'undefined' ? new MessageChannel() : null;
-	if (channel) channel.port1.onmessage = function () { turn(); };
+	if (channel) channel.port1.onmessage = next;
 	function again() {
 		if (inWorker && channel) channel.port2.postMessage(0);
-		else setTimeout(turn, 4);
+		else setTimeout(next, 4);
 	}
+	function next() { if (job) turn(); else look(); }
 
 	function levelOf(game, m) {
 		return m.level || game.compiled.state.levels[m.levelIndex];
@@ -201,6 +203,11 @@ var LiveWorker = (function () {
 		var now = performance.now();
 		j.spent += now - before;
 		if (failed !== null || done || j.spent >= j.m.ms) return finish(done, failed);
+		// An answer is told at once. What is left is to prove that it is the shortest.
+		if (!j.won && (j.won = j.search.result().status === 'won')) {
+			send({ type: 'found', id: j.m.id, key: j.m.key, result: j.search.result() });
+			if (j.m.first) j.m.ms = Math.min(j.m.ms, j.spent + SLICE);   // other levels are waiting for theirs
+		}
 		if (now - j.told > 250) {
 			j.told = now;
 			var r = j.search.result();
@@ -320,6 +327,11 @@ var LiveWorker = (function () {
 		} else if (game && game.program && typeof LiveInsight !== 'undefined') {
 			try {
 				if (m.what === 'hints') out.list = LiveInsight.hints(game.program, levelOf(game, m), m.result) || [];
+				else if (LiveInsight.shortcutSteps) {
+					checking = { out: out, steps: LiveInsight.shortcutSteps(game.source, compileSource, m.levelIndex, m.result, { slice: SLICE }) };
+					again();
+					return;
+				}
 				else if (LiveInsight.shortcuts) out.list = LiveInsight.shortcuts(game.source, compileSource, m.levelIndex, m.result) || [];
 			} catch (e) {
 				out.failed = String(e && e.message || e);
@@ -327,9 +339,32 @@ var LiveWorker = (function () {
 		}
 		send(out);
 	}
+	// Looking for shortcuts takes a while, so it goes in steps and can be stopped.
+	function look() {
+		var c = checking;
+		if (!c) return;
+		var end = performance.now() + SLICE, step = null;
+		try {
+			do step = c.steps.next(); while (!step.done && performance.now() < end);
+		} catch (e) {
+			c.out.failed = String(e && e.message || e);
+			step = { done: true };
+		}
+		if (!step.done) { again(); return; }
+		checking = null;
+		c.out.list = step.value || [];
+		send(c.out);
+	}
+	function stopLooking() {
+		if (!checking) return;
+		checking.out.stopped = true;
+		send(checking.out);
+		checking = null;
+	}
 
 	function receive(m) {
 		if (!m || !m.type) return;
+		stopLooking();
 		if (m.type === 'stop') { if (job) finish(false, null, true); return; }
 		if (job) finish(false, null, true);
 		if (m.type === 'game') {
