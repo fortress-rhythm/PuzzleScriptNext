@@ -1,0 +1,81 @@
+title Save test
+author Test
+
+========
+OBJECTS
+========
+
+Background
+LightGreen
+
+Target
+DarkBlue
+.....
+.000.
+.0.0.
+.000.
+.....
+
+Wall
+Brown
+
+Player
+Black Orange White Blue
+.000.
+01110
+22222
+.333.
+.3.3.
+
+Crate
+Orange
+
+=======
+LEGEND
+=======
+
+. = Background
+# = Wall
+P = Player
+* = Crate
+O = Target
+
+=======
+SOUNDS
+=======
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Target
+Player, Wall, Crate
+
+======
+RULES
+======
+
+[ > Player | Crate ] -> [ > Player | > Crate ]
+
+==============
+WINCONDITIONS
+==============
+
+All Target on Crate
+
+=======
+LEVELS
+=======
+
+message Hello there
+
+#####
+#P*O#
+#####
+
+message Well done
+
+######
+#P*.O#
+######

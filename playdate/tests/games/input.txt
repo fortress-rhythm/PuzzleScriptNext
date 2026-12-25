@@ -1,0 +1,111 @@
+title Level input
+author Test
+level_select
+
+========
+OBJECTS
+========
+
+Background
+Green
+
+Goal
+Blue
+
+Wall
+Brown
+
+Player
+Orange
+
+Crate
+Yellow
+
+DoorA
+Red
+
+DoorB
+Purple
+
+Sand
+White
+
+=======
+LEGEND
+=======
+
+. = Background
+# = Wall
+P = Player
+* = Crate
+O = Goal
+A = DoorA
+B = DoorB
+S = Sand
+
+=======
+SOUNDS
+=======
+
+sfx0 1234502
+undo 5432104
+restart 7654304
+startlevel 1111100
+endlevel 2222203
+showmessage 3333300
+closemessage 4444404
+player move 1717107
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Goal, DoorA, DoorB
+Player, Wall, Crate, Sand
+
+======
+RULES
+======
+
+[ > Player | Crate ] -> [ > Player | > Crate ]
+down [ stationary Sand | no Player no Wall no Crate no Sand ] -> [ | Sand ] again
+[ action Player ] -> goto third
+
+==============
+WINCONDITIONS
+==============
+
+All Goal on Player
+
+=======
+LEVELS
+=======
+
+section first
+message Start
+
+input right,right,undo,tick,down
+######
+#P..O#
+#..S.#
+#....#
+######
+
+section second
+
+input right,restart,action
+######
+#P*O.#
+#....#
+######
+
+section third
+
+input left,left,up
+#######
+#O..P.#
+#S....#
+#..*..#
+#.....#
+#######

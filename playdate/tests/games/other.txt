@@ -1,0 +1,50 @@
+title Another game
+author Test
+
+========
+OBJECTS
+========
+
+Background
+Black
+
+Wall
+Grey
+
+Player
+White
+
+=======
+LEGEND
+=======
+
+. = Background
+# = Wall
+P = Player
+
+=======
+SOUNDS
+=======
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Player, Wall
+
+======
+RULES
+======
+
+==============
+WINCONDITIONS
+==============
+
+=======
+LEVELS
+=======
+
+#####
+#P..#
+#####

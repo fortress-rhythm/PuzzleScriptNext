@@ -16,7 +16,7 @@ function convert(ctx, src, opt = {}) {
 	const a = art.build(ctx, state, opt.art);
 	const e = emit(ctx, state, a, parseWords(opt.words));
 	const data = pack(e, opt.silent ? e.sounds.map(() => ({ data: Buffer.alloc(0), rate: 11025 })) : sound.render(ctx, e.sounds));
-	return { data, state, art: a, sounds: e.sounds, texts: e.texts, errors, rules: [...state.rules, ...state.lateRules].reduce((n, g) => n + g.length, 0) };
+	return { data, gameId: e.gameId, state, art: a, sounds: e.sounds, texts: e.texts, errors, rules: [...state.rules, ...state.lateRules].reduce((n, g) => n + g.length, 0) };
 }
 module.exports = { convert, makeEngine, parseWords };
 

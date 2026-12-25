@@ -4,7 +4,7 @@
 #define PSD_FORMAT_H
 #include <stdint.h>
 #define PSD_MAGIC 0x44505350u
-#define PSD_VERSION 1u
+#define PSD_VERSION 2u
 #define NONE 0xffffffffu
 
 typedef struct {
@@ -19,6 +19,9 @@ typedef struct {
 	uint32_t text, sprites, cellW, cellH, groups, font, meta, hasRandom;
 	uint32_t nSounds, sounds, bgWhite, paperWhite; // paperWhite: menus and borders are white
 	            // sounds: {byte offset, byte length, rate}
+	uint32_t gameId;       // hash of what a saved board depends on: object names, layers and maps
+	uint32_t inputs;       // moves the game plays itself on entering a level: {n, {level, count, ops...}...}
+	uint32_t check;        // hash of the words; stays the last field, see usable() in engine.c
 } PsdHeader;
 
 // ruleset: {nGroups, groups, loopPoints, ends}; group: {random, nRules, rules}

@@ -1,0 +1,100 @@
+title Settings and chance
+author Test
+runtime_metadata_twiddling
+status_line
+realtime_interval 0.3
+flickscreen 4x3
+
+========
+OBJECTS
+========
+
+Background
+Green
+
+Goal
+Blue
+
+Wall
+Brown
+
+Player
+Orange
+
+Crate
+Yellow
+
+DoorA
+Red
+
+DoorB
+Purple
+
+Sand
+White
+
+=======
+LEGEND
+=======
+
+. = Background
+# = Wall
+P = Player
+* = Crate
+O = Goal
+A = DoorA
+B = DoorB
+S = Sand
+
+=======
+SOUNDS
+=======
+
+sfx0 1234502
+undo 5432104
+restart 7654304
+startlevel 1111100
+endlevel 2222203
+showmessage 3333300
+closemessage 4444404
+player move 1717107
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Goal, DoorA, DoorB
+Player, Wall, Crate, Sand
+
+======
+RULES
+======
+
+[ > Player | Crate ] -> [ > Player | > Crate ]
+[ action Player ] -> flickscreen 3x3 status Small
+[ > Player | Sand ] -> [ > Player | ] flickscreen default again_interval 0.05 status Wide
+random [ Crate | no Wall no Player no Crate no Sand ] -> [ | Crate ]
+[ Crate Goal ] -> noundo set
+
+==============
+WINCONDITIONS
+==============
+
+All Goal on Player
+No Crate on Goal
+
+=======
+LEVELS
+=======
+
+########
+#P.*..O#
+#.S..S.#
+#......#
+########
+
+######
+#PS*O#
+#....#
+######

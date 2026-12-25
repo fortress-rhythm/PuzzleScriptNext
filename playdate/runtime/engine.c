@@ -25,7 +25,6 @@ static Snapshot *undoTop; static uint32_t undoBytes;
 static uint32_t *board, *cnt; static uint32_t bw;  // one bit per cell, for every object and movement bit
 static uint32_t *rigidGI, *rigidMA;
 static uint16_t *xOf, *yOf;
-static uint32_t *startCells; static uint32_t *turnStart;
 static int *movers; static int nMovers;
 static uint32_t *cand; static uint16_t *playersAtStart;
 static uint8_t *banned;
@@ -69,20 +68,22 @@ static void rebuildBoards(void) {
 static inline uint32_t movOf(uint32_t i, uint32_t layer) { return G.cell[i * G.s + G.so + (layer >> 2)] >> ((layer & 3) * 8) & 255u; }
 
 static void freeBoard(void) {
-	void *p[] = { G.cell, board, cnt, rigidGI, rigidMA, xOf, yOf, startCells, turnStart, movers, cand, playersAtStart, G.moved };
+	void *p[] = { G.cell, board, cnt, rigidGI, rigidMA, xOf, yOf, movers, cand, playersAtStart, G.moved };
 	for (unsigned i = 0; i < sizeof p / sizeof *p; i++) if (p[i]) pl_free(p[i]);
-	G.cell = 0; board = cnt = rigidGI = rigidMA = 0; xOf = yOf = 0; startCells = turnStart = 0; movers = 0; cand = 0; playersAtStart = 0; G.moved = 0;
+	G.cell = 0; board = cnt = rigidGI = rigidMA = 0; xOf = yOf = 0; movers = 0; cand = 0; playersAtStart = 0; G.moved = 0;
 }
-static void makeBoard(int w, int h) { // RebuildLevelArrays
-	if (G.cell && G.w == w && G.hgt == h) return;
+static int makeBoard(int w, int h) { // RebuildLevelArrays. 0 if there is no memory for it: then there is no board at all
+	if (G.cell && G.w == w && G.hgt == h) return 1;
 	freeBoard();
 	G.w = w; G.hgt = h; G.n = w * h; bw = (uint32_t)(G.n + 31) >> 5;
 	size_t n = (size_t)G.n;
 	G.cell = zalloc(n * G.s * 4); board = zalloc((size_t)G.s * 32 * bw * 4); cnt = zalloc((size_t)G.s * 32 * 4);
 	if (H->nRigid) { rigidGI = zalloc(n * G.sm * 4); rigidMA = zalloc(n * G.sm * 4); }
-	xOf = zalloc(n * 2); yOf = zalloc(n * 2); startCells = zalloc(n * G.s * 4); turnStart = zalloc(n * G.so * 4);
+	xOf = zalloc(n * 2); yOf = zalloc(n * 2);
 	movers = zalloc(n * sizeof(int)); cand = zalloc(bw * 4); playersAtStart = zalloc(n * 2); G.moved = zalloc(n * H->nLayers);
+	if (!G.cell || !board || !cnt || (H->nRigid && (!rigidGI || !rigidMA)) || !xOf || !yOf || !movers || !cand || !playersAtStart || !G.moved) { freeBoard(); G.w = G.hgt = G.n = 0; G.hasBoard = 0; G.anyMoved = 0; return 0; }
 	for (int i = 0; i < G.n; i++) { xOf[i] = (uint16_t)(i / h); yOf[i] = (uint16_t)(i % h); }
+	return 1;
 }
 static int hasPlayer(uint32_t i) { const uint32_t *p = D + H->playerMask, *c = G.cell + i * G.s; for (uint32_t w = 0; w < G.so; w++) if (c[w] & p[w]) return 1; return 0; }
 int ps_player(void) { for (int i = 0; i < G.n; i++) if (hasPlayer((uint32_t)i)) return i; return -1; }
@@ -386,13 +387,12 @@ static int resolveMovements(uint8_t *ban, int dry) { // resolveMovements
 }
 
 // ---------------------------------------------------------------- snapshots and undo
-static Snapshot *snapFrom(const uint32_t *objs) {
-	size_t n = (size_t)G.n * G.so * 4; Snapshot *s = pl_alloc(sizeof(Snapshot) + n); if (!s) return 0;
+static void stamp(Snapshot *s) { // everything but the board
 	s->prev = 0; s->w = G.w; s->h = G.hgt; s->level = G.curLevel; memcpy(s->flick, G.flick, sizeof G.flick); s->camX = G.camX; s->camY = G.camY; s->camValid = G.camValid;
-	memcpy(s->meta, G.meta, sizeof G.meta); s->nDiff = NONE; s->bytes = (uint32_t)(sizeof(Snapshot) + n); memcpy(s->dat, objs, n); return s;
+	memcpy(s->meta, G.meta, sizeof G.meta); s->nDiff = NONE; s->bytes = (uint32_t)(sizeof(Snapshot) + (size_t)G.n * G.so * 4);
 }
 static void gatherObjects(uint32_t *out) { const uint32_t *c = G.cell; for (int i = 0; i < G.n; i++, c += G.s) for (uint32_t w = 0; w < G.so; w++) *out++ = c[w]; }
-static Snapshot *backupLevel(void) { gatherObjects(startCells); return snapFrom(startCells); }
+static Snapshot *backupLevel(void) { Snapshot *s = pl_alloc(sizeof(Snapshot) + (size_t)G.n * G.so * 4); if (s) { stamp(s); gatherObjects(s->dat); } return s; }
 static void setRestartTarget(Snapshot *s) { if (G.restartTarget && G.restartTarget != G.checkpoint) pl_free(G.restartTarget); G.restartTarget = s; }
 static void setCheckpoint(Snapshot *s) { if (G.checkpoint && G.checkpoint != G.restartTarget) pl_free(G.checkpoint); G.checkpoint = s; }
 
@@ -418,21 +418,20 @@ static void addUndo(Snapshot *s) { // addUndoState. Only the newest is kept whol
 	if (undoBytes > UNDO_BUDGET) trimUndo();
 }
 static void popUndo(void) {
-	Snapshot *s = undoTop, *o = s->prev;
-	if (o && o->nDiff != NONE) { // make the next one whole again
-		uint32_t n = (uint32_t)(s->w * s->h) * G.so; Snapshot *c = pl_alloc(sizeof(Snapshot) + n * 4);
-		if (c) { memcpy(c, o, sizeof(Snapshot)); c->nDiff = NONE; c->bytes = (uint32_t)(sizeof(Snapshot) + n * 4); memcpy(c->dat, s->dat, n * 4);
-			for (uint32_t i = 0; i < o->nDiff; i++) c->dat[o->dat[i * 2]] = o->dat[i * 2 + 1];
-			undoBytes += c->bytes - o->bytes; pl_free(o); o = c; }
+	Snapshot *s = undoTop, *o = s->prev; uint32_t gone = s->bytes;
+	if (o && o->nDiff != NONE) { // make the next one whole again, in the place of this one so that it cannot fail
+		gone = o->bytes; for (uint32_t i = 0; i < o->nDiff; i++) s->dat[o->dat[i * 2]] = o->dat[i * 2 + 1];
+		uint32_t whole = s->bytes; memcpy(s, o, sizeof(Snapshot)); s->nDiff = NONE; s->bytes = whole; Snapshot *t = o; o = s; s = t;
 	}
-	undoBytes -= s->bytes; pl_free(s); undoTop = o; G.undoCount--;
+	undoBytes -= gone; pl_free(s); undoTop = o; G.undoCount--;
 }
 static void clearMoved(void) { if (G.anyMoved && G.moved) memset(G.moved, 0, (size_t)G.n * H->nLayers); G.anyMoved = 0; }
 
 static void restoreLevel(const Snapshot *s, int resetTween) { // restoreLevel
 	if (resetTween) clearMoved();
 	if (s->level >= 0) G.curLevel = s->level;
-	makeBoard(s->w, s->h); memcpy(G.flick, s->flick, sizeof G.flick);
+	if (!makeBoard(s->w, s->h)) { G.oom = 1; ps_toTitle(); return; }
+	memcpy(G.flick, s->flick, sizeof G.flick);
 	const uint32_t *p = s->dat; uint32_t *c = G.cell;
 	for (int i = 0; i < G.n; i++, c += G.s) { for (uint32_t w = 0; w < G.so; w++) c[w] = *p++; for (uint32_t w = G.so; w < G.s; w++) c[w] = 0; }
 	if (rigidMA) { memset(rigidMA, 0, (size_t)G.n * G.sm * 4); memset(rigidGI, 0, (size_t)G.n * G.sm * 4); }
@@ -443,9 +442,9 @@ static void restoreLevel(const Snapshot *s, int resetTween) { // restoreLevel
 }
 
 // links: where a "link" jump came from
-#define MAX_LINKS 16
+#define MAX_LINKS 64
 static struct { Snapshot *back; int top; } linkStack[MAX_LINKS]; static int nLinkStack;
-static void clearLinks(void) { while (nLinkStack) pl_free(linkStack[--nLinkStack].back); }
+void ps_clearLinks(void) { while (nLinkStack) pl_free(linkStack[--nLinkStack].back); }
 
 static void simple(int event) { uint32_t s = D[H->events + (uint32_t)event]; if (s != NONE) pl_sound((int)s); } // tryPlaySimpleSound
 
@@ -467,13 +466,15 @@ static void doUndo(int force, int skipSame, int resetTween, int forceSfx) { // D
 void ps_undo(void) { doUndo(0, 1, 1, 0); }
 
 static int restarting;
+static void loadData(int index);
 static int procInput(int dir, int dontWin, int dry);
 static void doRestart(int force) { // DoRestart
-	if (restarting) return;
+	if (restarting || !G.cell) return;
 	if (!force && G.meta[M_NORESTART] != NONE) return;
 	if (G.againing) doUndo(force, 1, 1, 0);
 	restarting = 1;
 	if (!force) addUndo(backupLevel());
+	if (!G.restartTarget) { loadData(G.curLevel); restarting = 0; return; } // there was no memory to keep one
 	restoreLevel(G.restartTarget, 1); initCamera(); simple(E_RESTART);
 	if (G.meta[M_RUN_ON_START] != NONE) procInput(-1, 1, 0);
 	nQueue = 0; restarting = 0;
@@ -507,7 +508,7 @@ static void updateCamera(void) {
 }
 
 // ---------------------------------------------------------------- winning and changing level
-static int runOnStart;
+static int runOnStart, bare; // bare: leave out the rules that run on entering a level
 static int holds(const uint32_t *c, const uint32_t *m, int all) { if (all) { for (uint32_t w = 0; w < G.so; w++) if ((c[w] & m[w]) != m[w]) return 0; return 1; } for (uint32_t w = 0; w < G.so; w++) if (c[w] & m[w]) return 1; return 0; }
 static void returnLink(void);
 static void doWin(void) { // DoWin
@@ -533,8 +534,9 @@ static uint32_t levelSection(int l) { const uint32_t *p = D + D[H->levels + (uin
 int ps_isSolved(int s) { for (int i = 0; i < G.nSolved; i++) if (G.solved[i] == (uint32_t)s) return 1; return 0; }
 static void solve(uint32_t s) { if (s != NONE && !ps_isSolved((int)s) && G.nSolved <= (int)H->nSections) G.solved[G.nSolved++] = s; } // setSectionSolved
 
+static int resumed; // a board from a save is waiting behind the title screen
 void ps_toTitle(void) { // goToTitleScreen
-	G.againing = 0; G.messageText = 0; G.statusText = 0; G.titleScreen = 1; G.textMode = 1;
+	resumed = 0; G.againing = 0; G.messageText = 0; G.statusText = 0; G.titleScreen = 1; G.textMode = 1;
 	memcpy(G.meta, D + H->meta, sizeof G.meta); G.wantScreen = SCREEN_TITLE; G.titleMode = ps_hasContinue();
 }
 static void toSelect(void) { // gotoLevelSelectScreen
@@ -553,7 +555,8 @@ static void loadData(int index) { // loadLevelFromLevelDat
 	const uint32_t *l = D + D[H->levels + (uint32_t)index];
 	if (l[0] == 1) { simple(E_SHOWMESSAGE); G.textMode = 1; G.messageText = l[1]; return; }
 	if (l[0] == 2) { solve(levelSection(G.curLevel)); ps_gotoLevel((int)l[1]); return; }
-	G.textMode = 0; makeBoard((int)l[1], (int)l[2]); G.hasBoard = 1; clearMoved();
+	if (!makeBoard((int)l[1], (int)l[2])) { clearUndo(); if (!makeBoard((int)l[1], (int)l[2])) { G.oom = 1; ps_toTitle(); return; } }
+	G.textMode = 0; G.hasBoard = 1; clearMoved();
 	const uint32_t *p = l + 6; uint32_t *c = G.cell;
 	for (int i = 0; i < G.n; i++, c += G.s) { for (uint32_t w = 0; w < G.so; w++) c[w] = *p++; for (uint32_t w = G.so; w < G.s; w++) c[w] = 0; }
 	rebuildBoards(); nQueue = 0;
@@ -561,10 +564,10 @@ static void loadData(int index) { // loadLevelFromLevelDat
 	initCamera();
 	if (G.meta[M_ALLOW_UNDO_LEVEL] == NONE) clearUndo();
 	setRestartTarget(backupLevel());
-	if (G.meta[M_RUN_ON_START] != NONE) { runOnStart = 1; procInput(-1, 1, 0); runOnStart = 0; }
+	if (G.meta[M_RUN_ON_START] != NONE && !bare) { runOnStart = 1; procInput(-1, 1, 0); runOnStart = 0; }
 }
 void ps_loadLevel(int index) { // loadLevelFromState
-	G.curLevel = index; setCheckpoint(0);
+	G.curLevel = index; setCheckpoint(0); resumed = 0;
 	if (index >= 0 && index < (int)H->nLevels && D[D[H->levels + (uint32_t)index]] != 1) simple(E_STARTLEVEL);
 	loadData(index);
 }
@@ -574,22 +577,38 @@ static void loadTarget(void) { // loadLevelFromStateTarget
 	loadData(l); restoreLevel(t, 1);
 	setRestartTarget(t);
 }
+static uint8_t *inputDone;
+static void levelInput(void) { // processLevelInput: an INPUT line in the level, played once
+	if (!H->inputs || bare || !G.cell || G.curLevel >= (int)H->nLevels || inputDone[G.curLevel]) return;
+	const uint32_t *p = D + H->inputs; uint32_t k = *p++; while (k && p[0] != (uint32_t)G.curLevel) { p += 2 + p[1]; k--; }
+	if (!k) return;
+	inputDone[G.curLevel] = 1;
+	uint32_t n = p[1]; p += 2;
+	for (; n && G.cell; n--, p++) {
+		if (*p == 6) ps_undo(); else if (*p == 7) ps_restart(); else procInput(*p == 5 ? -1 : (int)*p, 0, 0);
+		for (int i = 0; G.againing && G.cell && i < 1000; i++) procInput(-1, 0, 0);
+	}
+}
+static int jumps; // a level can jump on from its own start, so stop a circle before the stack is full
 void ps_gotoLevel(int index) { // gotoLevel, with the section already looked up
 	if ((uint32_t)index == NONE) return;
-	G.againing = 0; G.messageText = 0; G.statusText = 0; ps_loadLevel(index); resetFlick(G.meta[M_FLICK]);
+	if (jumps > 24) { G.runaway = 1; ps_toTitle(); return; }
+	jumps++; G.againing = 0; G.messageText = 0; G.statusText = 0; ps_loadLevel(index); resetFlick(G.meta[M_FLICK]); levelInput(); jumps--;
 }
 static void gotoLink(void) {
 	const uint32_t *l = D + D[H->levels + (uint32_t)G.curLevel]; if (l[0]) return;
 	for (int i = 0; i < G.n; i++) if (hasPlayer((uint32_t)i)) for (int k = (int)l[4] - 1; k >= 0; k--) {
 		const uint32_t *q = D + H->links + k * 2;
 		if (q[0] == NONE || !(ps_obj(i, (int)(q[0] >> 5)) >> (q[0] & 31) & 1)) continue;
-		if (nLinkStack < MAX_LINKS) { linkStack[nLinkStack].back = backupLevel(); linkStack[nLinkStack++].top = G.undoCount; }
+		Snapshot *b = backupLevel(); if (!b) return;
+		if (nLinkStack == MAX_LINKS) { pl_free(linkStack[0].back); nLinkStack--; for (int j = 0; j < nLinkStack; j++) linkStack[j] = linkStack[j + 1]; } // forget the oldest
+		linkStack[nLinkStack].back = b; linkStack[nLinkStack++].top = G.undoCount;
 		ps_gotoLevel((int)q[1]); return;
 	}
 }
 static void returnLink(void) {
 	Snapshot *b = linkStack[--nLinkStack].back; int top = linkStack[nLinkStack].top;
-	while (G.undoCount > top) popUndo();
+	while (undoTop && G.undoCount > top) popUndo();
 	restoreLevel(b, 1); pl_free(b); resetFlick(G.meta[M_FLICK]);
 }
 void ps_nextLevel(void) { // nextLevel, for the in-game half
@@ -608,15 +627,16 @@ void ps_nextLevel(void) { // nextLevel, for the in-game half
 		if (G.meta[M_LEVEL_SELECT] == NONE) { G.curLevel = 0; setCheckpoint(0); }
 		ps_toTitle(); simple(E_ENDGAME);
 	} else { solve(levelSection(G.curLevel)); toSelect(); }
-	resetFlick(G.meta[M_FLICK]);
+	resetFlick(G.meta[M_FLICK]); levelInput();
 }
 int ps_hasContinue(void) {
+	if (resumed) return 1;
 	int started = (G.curLevel > 0 || G.checkpoint) && G.curLevel < (int)H->nLevels;
 	int finished = (G.meta[M_LEVEL_SELECT] != NONE && G.nSolved == (int)H->nSections) || G.curLevel >= (int)H->nLevels;
 	return started && !finished;
 }
-void ps_continue(void) { clearLinks(); clearUndo(); G.messageText = 0; G.statusText = 0; if (G.checkpoint) loadTarget(); else ps_loadLevel(G.curLevel); resetFlick(G.meta[M_FLICK]); }
-void ps_newGame(void) { clearLinks(); clearUndo(); G.curLevel = 0; setCheckpoint(0); if (G.meta[M_LEVEL_SELECT] == NONE) G.nSolved = 0; ps_loadLevel(0); resetFlick(G.meta[M_FLICK]); }
+void ps_continue(void) { ps_clearLinks(); clearUndo(); G.messageText = 0; G.statusText = 0; if (G.checkpoint) loadTarget(); else ps_loadLevel(G.curLevel); resetFlick(G.meta[M_FLICK]); levelInput(); }
+void ps_newGame(void) { ps_clearLinks(); clearUndo(); G.curLevel = 0; setCheckpoint(0); if (G.meta[M_LEVEL_SELECT] == NONE) G.nSolved = 0; ps_loadLevel(0); resetFlick(G.meta[M_FLICK]); levelInput(); }
 
 void ps_closeMessage(void) { // the message half of update()
 	if (D[D[H->levels + (uint32_t)G.curLevel]] == 1) { ps_nextLevel(); return; }
@@ -631,14 +651,16 @@ static void outputCommands(void) { // processOutputCommands
 	}
 }
 static int procInput(int dir, int dontWin, int dry) { // procInp
-	uint32_t so = G.so, s = G.s; int nStart = 0; size_t nw = (size_t)G.n * so;
+	uint32_t so = G.so, s = G.s; int nStart = 0;
+	if (!G.cell) return 0;
+	// All the memory a turn cannot do without is asked for before anything
+	// changes: with none left, not even without the undo history, nothing happens.
+	Snapshot *bak = backupLevel(); uint32_t *moves = 0;
+	if (H->nRigid && bak) { moves = pl_alloc((size_t)G.n * G.sm * 4); if (!moves) { pl_free(bak); bak = 0; } }
+	if (!bak) { if (dry || !undoTop) return 0; clearUndo(); return procInput(dir, dontWin, dry); }
 	if (!dry) clearMoved();
 	G.againing = 0;
-	Snapshot *bak = 0; // made only if it turns out to be needed
-	uint32_t *before = pl_alloc(nw * 4); if (!before) return 0;
-	gatherObjects(before);
-	uint32_t metaBefore[M_COUNT]; memcpy(metaBefore, G.meta, sizeof metaBefore); int flickBefore[4]; memcpy(flickBefore, G.flick, sizeof flickBefore);
-	#define TAKE_BAK() do { if (!bak) { bak = snapFrom(before); if (bak) { memcpy(bak->meta, metaBefore, sizeof metaBefore); memcpy(bak->flick, flickBefore, sizeof flickBefore); } } } while (0)
+	const uint32_t *before = bak->dat;
 	for (int i = 0; i < G.n; i++) if (hasPlayer((uint32_t)i)) playersAtStart[nStart++] = (uint16_t)i;
 	if (dir >= 0) { // startMovement
 		static const uint8_t mask[] = { 1, 4, 2, 8, 16 }; const uint32_t *pm = D + H->playerMask;
@@ -650,8 +672,8 @@ static int procInput(int dir, int dontWin, int dry) { // procInp
 	}
 	nQueue = 0; memset(sfxMade, 0, so * 4); memset(sfxKilled, 0, so * 4); nMove = nCant = 0;
 	if (dir != -1) G.statusText = 0;
-	int tries = 0, again = 0; uint32_t *moves = 0;
-	if (H->nRigid) { memset(banned, 0, D[H->early] + 1); moves = pl_alloc((size_t)G.n * G.sm * 4); if (moves) for (int i = 0; i < G.n; i++) memcpy(moves + (uint32_t)i * G.sm, G.cell + (uint32_t)i * s + so, G.sm * 4); }
+	int tries = 0, again = 0;
+	if (H->nRigid) { memset(banned, 0, D[H->early] + 1); for (int i = 0; i < G.n; i++) memcpy(moves + (uint32_t)i * G.sm, G.cell + (uint32_t)i * s + so, G.sm * 4); }
 	do {
 		again = 0; tries++;
 		applyRules(H->early, H->nRigid ? banned : 0);
@@ -665,26 +687,26 @@ static int procInput(int dir, int dontWin, int dry) { // procInp
 	if (moves) pl_free(moves);
 	int ret;
 	#define DONE(v) do { ret = (v); goto out; } while (0)
-	if (tries >= 250) { applyRules(H->late, 0); TAKE_BAK(); addUndo(bak); bak = 0; doUndo(1, 0, 1, 0); DONE(0); }
+	if (tries >= 250) { applyRules(H->late, 0); addUndo(bak); bak = 0; doUndo(1, 0, 1, 0); DONE(0); }
 	if (queued(C_UNDO)) { G.messageText = 0; doUndo(1, 0, 1, 1); DONE(1); }
 	for (int i = 0; i < nQueue; i++) if (queue[i].type == C_GOTO) { ps_gotoLevel((int)queue[i].arg); DONE(1); }
 	if (queued(C_LINK)) { gotoLink(); DONE(1); }
 	if (nStart && G.meta[M_REQUIRE_MOVE] != NONE && dir >= 0) {
 		int some = 0; for (int i = 0; i < nStart && !some; i++) if (!hasPlayer(playersAtStart[i])) some = 1;
-		if (!some) { TAKE_BAK(); addUndo(bak); bak = 0; doUndo(1, 0, 0, 0); DONE(0); }
+		if (!some) { addUndo(bak); bak = 0; doUndo(1, 0, 0, 0); DONE(0); }
 	}
 	if (queued(C_CANCEL)) {
 		if (!dry) outputCommands();
-		int left = nQueue > 1; TAKE_BAK(); addUndo(bak); bak = 0; uint32_t msg = G.textMode ? G.messageText : 0; doUndo(1, 0, 0, 0); if (G.textMode) G.messageText = msg; simple(E_CANCEL); DONE(left);
+		int left = nQueue > 1; addUndo(bak); bak = 0; uint32_t msg = G.textMode ? G.messageText : 0; doUndo(1, 0, 0, 0); if (G.textMode) G.messageText = msg; simple(E_CANCEL); DONE(left);
 	}
 	int restarted = queued(C_RESTART);
-	if (restarted) { if (!dry) outputCommands(); TAKE_BAK(); addUndo(bak); bak = 0; if (!dry) doRestart(1); }
+	if (restarted) { if (!dry) outputCommands(); Snapshot *c = pl_alloc(bak->bytes); if (c) memcpy(c, bak, bak->bytes); addUndo(bak); bak = c; if (!dry) doRestart(1); if (!c || !G.cell) DONE(1); before = c->dat; }
 	if (queued(C_QUIT)) { if (G.meta[M_PAUSE] != NONE) { G.titleMode = 3; G.titleScreen = 1; G.textMode = 1; if (G.againing) doUndo(1, 0, 1, 0); G.againing = 0; G.wantScreen = SCREEN_PAUSE; } else toSelect(); G.messageText = 0; DONE(1); }
 	int save = !(!G.winning && queued(C_NOSAVE)), modified = 0;
 	{ const uint32_t *p = before, *c = G.cell; for (int i = 0; i < G.n && !modified; i++, c += s) for (uint32_t w = 0; w < so; w++) if (c[w] != *p++) { modified = 1; break; } }
 	if (modified) {
-		if (dry) { TAKE_BAK(); addUndo(bak); bak = 0; doUndo(1, 0, 0, 0); DONE(1); }
-		if (dir != -1 && save) { TAKE_BAK(); addUndo(bak); bak = 0; }
+		if (dry) { addUndo(bak); bak = 0; doUndo(1, 0, 0, 0); DONE(1); }
+		if (dir != -1 && save) { addUndo(bak); bak = 0; }
 		updateCamera();
 	}
 	if ((dry && queued(C_WIN)) || queued(C_RESTART)) DONE(1);
@@ -696,7 +718,7 @@ static int procInput(int dir, int dontWin, int dry) { // procInp
 	outputCommands();
 	if (!G.textMode) checkWin(dontWin);
 	if (!G.winning) {
-		if (queued(C_CHECKPOINT)) { Snapshot *t = backupLevel(); setRestartTarget(t); setCheckpoint(t); G.hasUsedCheckpoint = 1; }
+		if (queued(C_CHECKPOINT) && G.cell) { Snapshot *t = backupLevel(); if (t) { setRestartTarget(t); setCheckpoint(t); G.hasUsedCheckpoint = 1; } }
 		if (queued(C_AGAIN) && modified) {
 			uint32_t msg = G.messageText; if (procInput(-1, 1, 1)) G.againing = 1; G.messageText = msg;
 		}
@@ -704,71 +726,110 @@ static int procInput(int dir, int dontWin, int dry) { // procInp
 	nQueue = 0; ret = 1;
 out:
 	if (bak) pl_free(bak);
-	pl_free(before);
 	if (G.winning) G.againing = 0;
 	return ret;
 }
 int ps_input(int dir) { return procInput(dir, 0, 0); }
 
 // ---------------------------------------------------------------- opening and saving
+// Offsets inside the words are not looked at one by one: the check shows that
+// they are as the converter wrote them. What patchGame can change is looked at.
+static int usable(const PsdHeader *h, size_t len) {
+	if (len < sizeof *h || h->magic != PSD_MAGIC || h->version != PSD_VERSION) return 0;
+	const uint32_t *d = (const uint32_t *)h; size_t all = len / 4; uint32_t spr = h->sprites, sprEnd = spr + h->nObj * 5, x = 2166136261u;
+	if (h->words > all || h->words * 4 < sizeof *h || !h->strBytes || h->strBytes > len - (size_t)h->words * 4 || h->nObj > 2048 || spr > h->words || sprEnd > h->words) return 0;
+	for (uint32_t i = 0; i < h->words; i++) if (i != offsetof(PsdHeader, check) / 4 && (i < spr || i >= sprEnd)) x = (x ^ d[i]) * 16777619u;
+	if (x != h->check || !h->nLevels || !h->so || !h->sm || h->so + h->sm > 64 || h->sm > 32 || ((const char *)(d + h->words))[h->strBytes - 1]) return 0;
+	for (const uint32_t *s = d + spr; s < d + sprEnd; s += 5) if (s[0] > 1024 || s[1] > 1024 || s[4] > all || (size_t)((s[0] + 31) >> 5) * s[1] * 2 > all - s[4]) return 0;
+	const uint32_t *t = d + h->sounds; for (uint32_t i = 0; i < h->nSounds; i++, t += 3) if (t[0] > len || t[1] > len - t[0]) return 0;
+	return 1;
+}
 int ps_open(const void *data, size_t len) {
-	const PsdHeader *h = data;
-	if (len < sizeof *h || h->magic != PSD_MAGIC || h->version != PSD_VERSION || (size_t)h->words * 4 + h->strBytes > len || h->so + h->sm > 64 || h->sm > 32) return 0;
-	freeBoard(); clearUndo(); clearLinks(); setRestartTarget(0); setCheckpoint(0);
+	const PsdHeader *h = data; if (!usable(h, len)) return 0;
+	freeBoard(); clearUndo(); ps_clearLinks(); setRestartTarget(0); setCheckpoint(0);
 	if (sfxMade) pl_free(sfxMade);
 	if (banned) pl_free(banned);
 	if (G.solved) pl_free(G.solved);
-	memset(&G, 0, sizeof G);
-	G.h = h; G.d = data; G.str = (const char *)(G.d + h->words); G.so = h->so; G.sm = h->sm; G.s = G.so + G.sm;
-	sfxMade = zalloc(G.so * 8); sfxKilled = sfxMade + G.so; banned = zalloc(D[h->early] + 1); G.solved = zalloc((h->nSections + 2) * 4);
-	memcpy(G.meta, D + h->meta, sizeof G.meta); gosubTarget = NONE; restarting = runOnStart = 0; nQueue = 0; arenaTop = 0;
+	if (inputDone) pl_free(inputDone);
+	sfxMade = 0; banned = 0; inputDone = 0; memset(&G, 0, sizeof G);
+	G.h = h; G.d = data; G.str = (const char *)(G.d + h->words); G.len = len;
+	G.strMax = ((const char *)data)[len - 1] ? h->strBytes : (uint32_t)(len - (size_t)h->words * 4); // text at the end of the file must have an end
+	G.so = h->so; G.sm = h->sm; G.s = G.so + G.sm;
+	sfxMade = zalloc(G.so * 8); banned = zalloc(D[h->early] + 1); G.solved = zalloc((h->nSections + 2) * 4); inputDone = zalloc(h->nLevels);
+	if (!sfxMade || !banned || !G.solved || !inputDone) { G.h = 0; return 0; }
+	sfxKilled = sfxMade + G.so;
+	memcpy(G.meta, D + h->meta, sizeof G.meta); gosubTarget = NONE; restarting = runOnStart = bare = jumps = resumed = 0; nQueue = 0; arenaTop = 0;
 	G.textMode = G.titleScreen = 1; G.wantScreen = SCREEN_TITLE;
 	return 1;
 }
 
-// Save file: {magic, hash of the game, level, nSolved, solved..., flags, [checkpoint], [board in play]}
-#define SAVE_MAGIC 0x31565350u
-static uint32_t gameHash(void) { // a save only fits the exact levels it was made with
-	uint32_t x = 2166136261u; for (uint32_t i = 0; i < H->nLevels; i++) { const uint32_t *l = D + D[H->levels + i]; x = (x ^ l[0]) * 16777619u; if (!l[0]) x = (x ^ (l[1] << 16 | l[2])) * 16777619u; }
-	return (x ^ G.so ^ H->nObj << 8) * 16777619u;
-}
-static uint32_t *putSnap(uint32_t *o, const Snapshot *s) {
+// Save file, all u32: {magic, hash of the game, words in the save, level, nSolved, solved..., flags,
+// [checkpoint], [board in play], nLinks, {top, board to go back to}..., [random generator], text, message, status, check}
+#define SAVE_MAGIC 0x32565350u
+enum { SV_CHECKPOINT = 1, SV_BOARD = 2, SV_USED = 4, SV_RANDOM = 8, SV_WON = 16, SV_AGAIN = 32, SV_MESSAGE = 64 };
+#define SNAP_WORDS (10u + M_COUNT)
+static uint32_t gameHash(void) { return (H->gameId ^ M_COUNT) * 16777619u; } // M_COUNT: snapshots hold the settings
+static uint32_t hashWords(const uint32_t *p, size_t n) { uint32_t x = 2166136261u; while (n--) x = (x ^ *p++) * 16777619u; return x; }
+static uint32_t *putSnap(uint32_t *o, const Snapshot *s) { // the board itself follows
 	*o++ = (uint32_t)s->w; *o++ = (uint32_t)s->h; *o++ = (uint32_t)s->level; memcpy(o, s->flick, 16); o += 4; *o++ = (uint32_t)s->camX; *o++ = (uint32_t)s->camY; *o++ = (uint32_t)s->camValid;
-	memcpy(o, s->meta, sizeof s->meta); o += M_COUNT; uint32_t n = (uint32_t)(s->w * s->h) * G.so; memcpy(o, s->dat, n * 4); return o + n;
+	memcpy(o, s->meta, sizeof s->meta); return o + M_COUNT;
 }
-static const uint32_t *getSnap(const uint32_t *o, const uint32_t *end, Snapshot **out) {
-	*out = 0; if (end - o < 10 + M_COUNT) return 0;
-	uint32_t w = o[0], h = o[1]; if (!w || !h || w > 4096 || h > 4096 || o[2] >= H->nLevels || (uint32_t)(end - o) < 10 + M_COUNT + w * h * G.so) return 0;
-	uint32_t n = w * h * G.so; Snapshot *s = pl_alloc(sizeof(Snapshot) + n * 4); if (!s) return 0;
-	s->prev = 0; s->w = (int)w; s->h = (int)h; s->level = (int)o[2]; memcpy(s->flick, o + 3, 16); s->camX = (int)o[7]; s->camY = (int)o[8]; s->camValid = (int)o[9]; o += 10;
-	memcpy(s->meta, o, sizeof s->meta); o += M_COUNT; s->nDiff = NONE; s->bytes = (uint32_t)(sizeof(Snapshot) + n * 4); memcpy(s->dat, o, n * 4); *out = s; return o + n;
+static uint32_t *putWhole(uint32_t *o, const Snapshot *s) { uint32_t n = (uint32_t)(s->w * s->h) * G.so; o = putSnap(o, s); memcpy(o, s->dat, n * 4); return o + n; }
+static const uint32_t *getSnap(const uint32_t *o, const uint32_t *end, Snapshot **out) { // 0 if it is not a board of this game
+	static const uint8_t changes[] = { M_NOUNDO, M_NORESTART, M_AGAIN, M_REALTIME, M_REPEAT, M_FLICK, M_ZOOM, M_SMOOTH, M_SMOOTH_BOUND, M_SMOOTH_SPEED, M_SMOOTH_FLICK, M_ALIGN };
+	*out = 0; if (end - o < (long)SNAP_WORDS || o[2] >= H->nLevels) return 0;
+	const uint32_t *l = D + D[H->levels + o[2]]; if (l[0] || o[0] != l[1] || o[1] != l[2]) return 0;
+	uint32_t n = o[0] * o[1] * G.so; if ((size_t)(end - o) < SNAP_WORDS + n) return 0;
+	const uint32_t *m = o + 10, *b = m + M_COUNT;
+	for (uint32_t i = 0; i < n; i++) { uint32_t w = i % G.so; if (b[i] && (w * 32 + 31 - (uint32_t)__builtin_clz(b[i])) >= H->nObj) return 0; } // no such object
+	Snapshot *s = pl_alloc(sizeof(Snapshot) + n * 4); if (!s) return 0;
+	s->prev = 0; s->w = (int)o[0]; s->h = (int)o[1]; s->level = (int)o[2]; s->nDiff = NONE; s->bytes = (uint32_t)(sizeof(Snapshot) + n * 4); memcpy(s->dat, b, n * 4);
+	for (int k = 0; k < 4; k++) { int top = k & 1 ? s->h : s->w, v = (int)o[3 + k]; s->flick[k] = v < 0 ? 0 : v > top ? top : v; }
+	s->camX = (int)o[7]; s->camY = (int)o[8]; s->camValid = o[9] == 1 && o[7] < 65536 && o[8] < 65536;
+	// only what a rule can change comes from the save, so that a new version of the game keeps its own settings
+	memcpy(s->meta, D + H->meta, sizeof s->meta); for (uint32_t i = 0; i < sizeof changes; i++) { uint32_t k = changes[i], v = m[k]; if (k >= M_FLICK && k <= M_SMOOTH_BOUND && (!(v >> 16) || !(v & 0xffff))) continue; s->meta[k] = v; }
+	*out = s; return b + n;
 }
-static int inPlay(void) { return G.hasBoard && G.cell && !G.titleScreen && !G.winning && !nLinkStack && !D[D[H->levels + (uint32_t)G.curLevel]] && G.restartTarget; }
+static int inPlay(void) { return G.hasBoard && G.cell && (!G.titleScreen || G.titleMode == 3) && !G.winning && !D[D[H->levels + (uint32_t)G.curLevel]]; }
 size_t ps_saveSize(void) {
-	size_t w = 8 + (size_t)G.nSolved; if (G.checkpoint) w += 10 + M_COUNT + (size_t)(G.checkpoint->w * G.checkpoint->h) * G.so;
-	if (inPlay()) w += 10 + M_COUNT + (size_t)G.n * G.so;
+	size_t w = 11 + (size_t)G.nSolved; if (G.checkpoint) w += SNAP_WORDS + (size_t)(G.checkpoint->w * G.checkpoint->h) * G.so;
+	if (inPlay()) { w += SNAP_WORDS + (size_t)G.n * G.so + 65; for (int i = 0; i < nLinkStack; i++) w += 1 + SNAP_WORDS + (size_t)(linkStack[i].back->w * linkStack[i].back->h) * G.so; }
 	return w * 4;
 }
 size_t ps_save(uint8_t *out) {
 	uint32_t *o = (uint32_t *)(void *)out, *p = o; int play = inPlay();
-	*p++ = SAVE_MAGIC; *p++ = gameHash(); *p++ = (uint32_t)G.curLevel; *p++ = (uint32_t)G.nSolved; for (int i = 0; i < G.nSolved; i++) *p++ = G.solved[i];
-	*p++ = (G.checkpoint ? 1u : 0) | (play ? 2u : 0) | (G.hasUsedCheckpoint ? 4u : 0);
-	if (G.checkpoint) p = putSnap(p, G.checkpoint);
-	if (play) { Snapshot *s = backupLevel(); if (s) { p = putSnap(p, s); pl_free(s); } else o[4 + G.nSolved] &= ~2u; }
+	*p++ = SAVE_MAGIC; *p++ = gameHash(); p++; *p++ = (uint32_t)G.curLevel; *p++ = (uint32_t)G.nSolved; for (int i = 0; i < G.nSolved; i++) *p++ = G.solved[i];
+	// The random generator is kept with the board: reopening the game is not a way to roll again.
+	*p++ = (G.checkpoint ? SV_CHECKPOINT : 0u) | (play ? SV_BOARD | (H->hasRandom ? SV_RANDOM : 0u) : 0u) | (G.hasUsedCheckpoint ? SV_USED : 0u) | (G.winning ? SV_WON : 0u) | (play && G.againing ? SV_AGAIN : 0u) | (play && G.textMode && !G.titleScreen ? SV_MESSAGE : 0u);
+	if (G.checkpoint) p = putWhole(p, G.checkpoint);
+	if (play) { Snapshot s; stamp(&s); p = putSnap(p, &s); gatherObjects(p); p += (uint32_t)G.n * G.so; }
+	*p++ = play ? (uint32_t)nLinkStack : 0; if (play) for (int i = 0; i < nLinkStack; i++) { *p++ = (uint32_t)linkStack[i].top; p = putWhole(p, linkStack[i].back); }
+	if (play && H->hasRandom) { p[64] = 0; memcpy(p, &rc4, sizeof rc4); p += 65; }
+	*p++ = H->strBytes; *p++ = G.messageText; *p++ = G.statusText;
+	o[2] = (uint32_t)(p - o) + 1; *p = hashWords(o, (size_t)(p - o)); p++;
 	return (size_t)(p - o) * 4;
 }
+static uint32_t savedText(const uint32_t *t, int k) { uint32_t v = t[k]; return t[0] == H->strBytes && v < H->strBytes && v && !G.str[v - 1] ? v : 0; } // 0 if the words are no longer the same
 // Returns 0 if the save is unusable, 1 if progress was read, 2 if a board in play was put back too.
 int ps_restore(const uint8_t *in, size_t len) {
-	const uint32_t *p = (const uint32_t *)(const void *)in, *end = p + len / 4;
-	if (len < 20 || p[0] != SAVE_MAGIC || p[1] != gameHash() || p[2] >= H->nLevels || p[3] > H->nSections + 1 || (uint32_t)(end - p) < 5 + p[3]) return 0;
-	G.curLevel = (int)p[2]; G.nSolved = (int)p[3]; p += 4; for (int i = 0; i < G.nSolved; i++) G.solved[i] = *p++;
-	uint32_t f = *p++; Snapshot *s;
-	if (f & 1) { p = getSnap(p, end, &s); if (!p) return 1; setCheckpoint(s); G.hasUsedCheckpoint = f >> 2 & 1; }
-	if (f & 2) {
-		p = getSnap(p, end, &s); if (!p) return 1;
-		int l = G.curLevel; Snapshot *cp = G.checkpoint; int used = G.hasUsedCheckpoint;
-		if (cp) loadTarget(); else ps_loadLevel(l);
-		G.hasUsedCheckpoint = used; restoreLevel(s, 1); pl_free(s); return 2;
+	const uint32_t *p = (const uint32_t *)(const void *)in, *end;
+	if (len < 44 || len % 4 || p[0] != SAVE_MAGIC || p[1] != gameHash() || p[2] != len / 4 || hashWords(p, len / 4 - 1) != p[len / 4 - 1]) return 0;
+	end = p + len / 4 - 1;
+	if (p[3] >= H->nLevels || p[4] > H->nSections + 1 || (size_t)(end - p) < 6 + (size_t)p[4]) return 0;
+	for (uint32_t i = 0; i < p[4]; i++) if (p[5 + i] > H->nSections) return 0;
+	G.curLevel = (int)p[3]; G.nSolved = (int)p[4]; p += 5; for (int i = 0; i < G.nSolved; i++) G.solved[i] = *p++;
+	uint32_t f = *p++; Snapshot *s = 0; int got = 1, l = G.curLevel;
+	if (f & SV_CHECKPOINT) { p = getSnap(p, end, &s); if (!p) return 1; setCheckpoint(s); }
+	G.hasUsedCheckpoint = (f & SV_USED) != 0;
+	if (f & SV_WON) { bare = 1; ps_nextLevel(); bare = 0; } // closed between winning and the next level
+	else if (f & SV_BOARD && (p = getSnap(p, end, &s))) {
+		bare = 1; if (G.checkpoint) loadTarget(); else ps_loadLevel(l); bare = 0;
+		if (G.cell) restoreLevel(s, 1);
+		pl_free(s); G.hasUsedCheckpoint = (f & SV_USED) != 0;
+		uint32_t k = p < end ? *p++ : 0; for (; k && nLinkStack < MAX_LINKS && p < end; k--) { p = getSnap(p + 1, end, &s); if (!p) break; linkStack[nLinkStack].back = s; linkStack[nLinkStack++].top = -1; } // no history to undo into
+		if (p && f & SV_RANDOM && end - p >= 65) { memcpy(&rc4, p, sizeof rc4); p += 65; }
+		if (p && end - p >= 3) { G.statusText = savedText(p, 2); if (f & SV_MESSAGE) G.messageText = savedText(p, 1); }
+		if (G.cell) { G.textMode = G.messageText != 0; G.titleScreen = G.wantScreen = 0; G.againing = (f & SV_AGAIN) != 0; resumed = 1; return 2; }
 	}
-	return 1;
+	G.titleScreen = G.textMode = 1; G.wantScreen = SCREEN_TITLE; return got;
 }

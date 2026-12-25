@@ -29,7 +29,7 @@ class Blob32 {
 
 function metaValues(m) {
 	const v = new Array(META.length).fill(NONE), flag = (k, n) => { if (m[n] !== undefined) v[M[k]] = 1; }, truthy = (k, n) => { if (m[n]) v[M[k]] = 1; };
-	const ms = x => Math.max(0, Math.round(parseFloat(x) * 1000)) || 0, dims = (w, h) => ((w & 0xffff) << 16 | (h & 0xffff)) >>> 0;
+	const ms = x => Math.max(0, Math.round(parseFloat(x) * 1000)) || 0, dims = (w, h) => w & 0xffff && h & 0xffff ? ((w & 0xffff) << 16 | (h & 0xffff)) >>> 0 : NONE;
 	flag('noundo', 'noundo'); flag('norestart', 'norestart'); flag('runOnStart', 'run_rules_on_level_start'); flag('requireMove', 'require_player_movement');
 	flag('noaction', 'noaction'); flag('norepeatAction', 'norepeat_action'); flag('throttle', 'throttle_movement');
 	truthy('allowUndoLevel', 'allow_undo_level'); truthy('levelSelect', 'level_select'); truthy('levelSelectLock', 'level_select_lock');
@@ -62,7 +62,12 @@ const TWIDDLE = { key_repeat_interval: ['repeat'], realtime_interval: ['realtime
 	smoothscreen: ['smooth', 'smoothBound', 'smoothSpeed', 'smoothFlick'], noundo: ['noundo'], norestart: ['norestart'], message_text_align: ['align'],
 	background_color: [], text_color: [], color_palette: [] };
 
+const mix = (h, x) => Math.imul(h ^ x, 16777619);
+
 function emit(ctx, state, art, words) {
+	if (state.STRIDE_OBJ + state.STRIDE_MOV > 64) throw new Unsupported('too many objects or layers');
+	if (state.rigidGroupIndex_to_GroupIndex.length > 255) throw new Unsupported('more than 255 rigid rule groups');
+	for (const l of state.levels) if (l.objects && l.width * l.height > 65535) throw new Unsupported('level of more than 65535 cells');
 	const B = new Blob32(), warn = [];
 	const SO = state.STRIDE_OBJ, SM = state.STRIDE_MOV, NL = state.collisionLayers.length;
 	const vec = (b, n) => { const a = []; for (let i = 0; i < n; i++) a.push((b && b.data[i]) >>> 0); return a; };
@@ -79,7 +84,7 @@ function emit(ctx, state, art, words) {
 		const at = B.string(fit(W[id] !== undefined ? W[id].replace(/\\n/g, '\n') : s), true); seen.set(key, at);
 		texts.push({ id, text: s, at }); return at;
 	};
-	const message = s => word('message ', s, t => wrap(t, 34, true).slice(0, 12).join('\n'));
+	const message = s => !s ? 0 : word('message ', s, t => wrap(t, 34, true).slice(0, 12).join('\n'));
 
 	const H = B.reserve(64); // header, filled at the end
 	const h = i => v => { B.w[H + i] = v >>> 0; };
@@ -197,6 +202,13 @@ function emit(ctx, state, art, words) {
 		return B.put([0, l.width, l.height, secId(l.section), l.linksTop || 0, B.string(String(l.title || '')), ...Array.from(l.objects)]);
 	});
 	const levelTab = B.put(levels);
+	// INPUT lines: what the engine's processLevelInput plays when the level is entered
+	const dirNames = ctx.run('dirNames'), inputs = state.levels.flatMap((l, i) => { if (!l.input) return []; const a = l.input.split(',').map(v => { if (v == 'undo') return 6; if (v == 'restart') return 7; const d = dirNames.indexOf(v); return d >= 0 && d <= 4 ? d : 5; }); return [[i, a.length, ...a]]; });
+	const inputTab = inputs.length ? B.put([inputs.length, ...inputs.flat()]) : 0;
+	// What a saved board and saved progress mean depends on this and on nothing else, so
+	// new sprites, words or rules keep the saves of a game, and moved objects or maps do not.
+	const idText = JSON.stringify([state.idDict, objs.map(o => o.layer), SO, SM, state.sections.map(s => s.firstLevel), state.levels.map(l => l.message !== undefined ? 1 : l.target !== undefined ? 2 : [l.width, l.height, Array.from(l.objects)])]);
+	let gameId = 0x811c9dc5; for (let i = 0; i < idText.length; i++) gameId = mix(gameId, idText.charCodeAt(i));
 	const sections = B.put(state.sections.flatMap(s => [word('section ', s.name, t => t), s.firstLevel]));
 	const links = B.put((state.links || []).flatMap(l => [state.objects[l.object] ? state.objects[l.object].id : NONE, l.targetNo == -9999 ? NONE : l.targetNo >= 0 ? state.sections[l.targetNo] ? state.sections[l.targetNo].firstLevel : NONE : -1 - l.targetNo]));
 
@@ -229,14 +241,14 @@ function emit(ctx, state, art, words) {
 	const win = state.winSection ? state.winSection.firstLevel : NONE;
 	const nextIsWin = names; void nextIsWin;
 
-	const head = [0x44505350, 1, B.w.length, 0, state.objectCount, SO, SM, NL, B.put(vec(state.playerMask, SO)), layers, objLayer, early, late, rigidGroups, state.rigidGroupIndex_to_GroupIndex.length,
+	const head = [0x44505350, 2, B.w.length, 0, state.objectCount, SO, SM, NL, B.put(vec(state.playerMask, SO)), layers, objLayer, early, late, rigidGroups, state.rigidGroupIndex_to_GroupIndex.length,
 		wins, state.winconditions.length, evs, moveSfx, cantSfx, makeSfx, killSfx, levelTab, levels.length, sections, state.sections.length, win, links, (state.links || []).length,
-		text, spr, art.cellW, art.cellH, groups, fontOff, metaOff, hasRandom ? 1 : 0, sounds.length, 0, art.bgWhite ? 1 : 0, art.paperWhite ? 1 : 0];
+		text, spr, art.cellW, art.cellH, groups, fontOff, metaOff, hasRandom ? 1 : 0, sounds.length, 0, art.bgWhite ? 1 : 0, art.paperWhite ? 1 : 0, gameId, inputTab, 0]; // the check stays last
 	// the sound table is filled in by pack()
 	const soundTab = B.reserve(sounds.length * 3); head[38] = soundTab;
 	head[2] = B.w.length; head[3] = B.strLen;
 	head.forEach((v, i) => h(i)(v));
-	return { B, sounds, soundTab, texts, events: EVENTS, warn };
+	return { B, sounds, soundTab, check: head.length - 1, gameId: gameId >>> 0, texts, events: EVENTS, warn };
 }
 
 // Join words, strings and sound samples into the final file.
@@ -244,6 +256,8 @@ function pack(e, samples) {
 	const strs = Buffer.concat(e.B.str), strPad = Buffer.alloc((4 - strs.length % 4) % 4);
 	let at = e.B.w.length * 4 + strs.length + strPad.length; const bufs = [];
 	samples.forEach((s, i) => { e.B.w[e.soundTab + i * 3] = at; e.B.w[e.soundTab + i * 3 + 1] = s.data.length; e.B.w[e.soundTab + i * 3 + 2] = s.rate; const p = Buffer.alloc((4 - s.data.length % 4) % 4); bufs.push(s.data, p); at += s.data.length + p.length; });
+	// The sprite table and the strings are left out of the check: patchGame in web/player.js may change them.
+	const W = e.B.w, spr = W[30], sprEnd = spr + W[4] * 5; let x = 0x811c9dc5; W.forEach((v, i) => { if (i != e.check && (i < spr || i >= sprEnd)) x = mix(x, v | 0); }); W[e.check] = x >>> 0;
 	const w = Buffer.alloc(e.B.w.length * 4); e.B.w.forEach((x, i) => w.writeUInt32LE(x >>> 0, i * 4));
 	return Buffer.concat([w, strs, strPad, ...bufs]);
 }

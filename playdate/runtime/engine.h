@@ -22,7 +22,8 @@ typedef struct {
 	Snapshot *restartTarget;
 	uint32_t *solved; int nSolved;
 	uint8_t *moved; int anyMoved;       // direction each (cell,layer) slid in this turn, for tweening
-	int undoCount, runaway;
+	int undoCount, runaway, oom;        // oom: a board did not fit in memory, so the engine went to the title
+	size_t len; uint32_t strMax;        // file size, and the bytes from str a replaced string may lie in
 	uint32_t rulesTried, rulesMatched;  // counters for profiling
 } Game;
 extern Game G;
@@ -39,18 +40,19 @@ void ps_undo(void);
 void ps_restart(void);
 void ps_closeMessage(void);
 void ps_toTitle(void);
+void ps_clearLinks(void);                         // forget where "link" jumps came from
 void ps_cancelAgain(void);                        // drop a half-finished "again" chain (pause menu)
 int  ps_player(void);                             // first player cell, or -1
 int  ps_isSolved(int section);
 static inline uint32_t ps_obj(int cell, int word) { return G.cell[(uint32_t)cell * G.s + (uint32_t)word]; }
 // A string that starts with \1 has been replaced: five bytes of six bits each say where the new one is.
-static inline const char *ps_str(uint32_t off) { const char *s = G.str + off; if (*s != 1) return s; off = 0; for (int i = 1; i < 6; i++) off = off << 6 | (s[i] & 63); return G.str + off; }
+static inline const char *ps_str(uint32_t off) { const char *s = G.str + off; if (*s != 1) return s; off = 0; for (int i = 1; i < 6; i++) off = off << 6 | (s[i] & 63); return off < G.strMax ? G.str + off : ""; }
 static inline const char *ps_text(int t) { return ps_str(G.d[G.h->text + (uint32_t)t]); }
 int  ps_hasContinue(void);
 
 size_t ps_saveSize(void);
 size_t ps_save(uint8_t *out);                     // progress, checkpoint and the board in play
-int  ps_restore(const uint8_t *in, size_t len);
+int  ps_restore(const uint8_t *in, size_t len);    // call right after ps_open. Both buffers are aligned to 4 bytes
 
 // supplied by the platform
 void *pl_alloc(size_t n);

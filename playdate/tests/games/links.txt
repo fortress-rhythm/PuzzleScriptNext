@@ -1,0 +1,111 @@
+title Links in links
+author Test
+run_rules_on_level_start
+
+========
+OBJECTS
+========
+
+Background
+Green
+
+Goal
+Blue
+
+Wall
+Brown
+
+Player
+Orange
+
+Crate
+Yellow
+
+DoorA
+Red
+
+DoorB
+Purple
+
+Sand
+White
+
+=======
+LEGEND
+=======
+
+. = Background
+# = Wall
+P = Player
+* = Crate
+O = Goal
+A = DoorA
+B = DoorB
+S = Sand
+
+=======
+SOUNDS
+=======
+
+sfx0 1234502
+undo 5432104
+restart 7654304
+startlevel 1111100
+endlevel 2222203
+showmessage 3333300
+closemessage 4444404
+player move 1717107
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Goal, DoorA, DoorB
+Player, Wall, Crate, Sand
+
+======
+RULES
+======
+
+[ > Player | Crate ] -> [ > Player | > Crate ]
+[ action Player DoorA ] -> link
+[ action Player DoorB ] -> link
+[ > Player | Sand ] -> [ > Player | ] checkpoint sfx0
+
+==============
+WINCONDITIONS
+==============
+
+All Goal on Player
+Some Goal
+
+=======
+LEVELS
+=======
+
+link DoorA Two
+link DoorB Three
+
+level One
+#######
+#PABS.#
+#A.B.O#
+#######
+
+level Two
+#######
+#BP.O.#
+#.A...#
+#######
+
+level Three
+#####
+#PO.#
+#A..#
+#####
+
+level Four
+#####
+#P.O#
+#####
