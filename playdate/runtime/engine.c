@@ -19,7 +19,7 @@ struct Snapshot {
 	uint32_t bytes;
 	uint32_t dat[];
 };
-static Snapshot *undoTop; static uint32_t undoBytes;
+static Snapshot *undoTop, *spare; static uint32_t undoBytes; // spare: a whole snapshot to use when there is no undo state yet
 #define UNDO_BUDGET (3u << 20)
 
 // per-board tables
@@ -36,7 +36,7 @@ static uint32_t *rigidGI, *rigidMA;
 static uint16_t *xOf, *yOf;
 static uint32_t *startCells;
 // The objects as they were when the turn began. "dirty" are the cells changed since, "stale" those where the
-// newest undo snapshot may differ from turnStart (if topKnown), so that neither needs a look at the whole board.
+// newest undo snapshot, or else the spare one, may differ from turnStart (if topKnown), so that neither needs a look at the whole board.
 typedef struct { uint32_t *bit; uint16_t *at; uint32_t n; } Cells;
 static uint32_t *turnStart; static Cells dirty, stale; static int topKnown;
 static inline void mark(Cells *s, uint32_t i) { uint32_t b = 1u << (i & 31); if (!(s->bit[i >> 5] & b)) { s->bit[i >> 5] |= b; s->at[s->n++] = (uint16_t)i; } }
@@ -131,6 +131,7 @@ static inline int unchanged(const Known *k) {
 }
 
 static void freeBoard(void) {
+	if (spare) { pl_free(spare); spare = 0; }
 	void *p[] = { G.cell, board, cnt, wordAt, have, rigidGI, rigidMA, xOf, yOf, startCells, turnStart, movers, cand, dirty.bit, dirty.at, stale.bit, stale.at, playersAtStart, near, seen, picked, G.moved, colFill, inside };
 	for (unsigned i = 0; i < sizeof p / sizeof *p; i++) if (p[i]) pl_free(p[i]);
 	G.cell = 0; board = wordAt = have = rigidGI = rigidMA = 0; cnt = 0; xOf = yOf = 0; startCells = turnStart = inside = 0; movers = 0; cand = 0; playersAtStart = near = 0; colFill = seen = picked = 0; memset(&dirty, 0, sizeof dirty); memset(&stale, 0, sizeof stale); topKnown = 0; G.moved = 0; G.anyMoved = 0; nMoved = 0;
@@ -231,7 +232,7 @@ static APART void matchGaps(const uint32_t *row, uint32_t i, uint32_t dir, int d
 // The rest of what a row asks, as boards: things that must not be there, and the long either-or lists
 // the filter leaves out. Returns whether that was all, so that cells passing it need no check of their own.
 typedef struct { Layer none[MAX_NONE], any[MAX_NONE]; uint8_t ends[MAX_NONE]; uint32_t nNone, nAny, nEnds; int all; } Rest;
-static APART void makeRest(const uint32_t *pat, uint32_t cells, int d, Rest *o) {
+static __attribute__((noinline)) void makeRest(const uint32_t *pat, uint32_t cells, int d, Rest *o) {
 	o->nNone = o->nAny = o->nEnds = 0; o->all = 0;
 	for (uint32_t j = 0; j < cells; j++) {
 		const uint32_t *q = D + pat[j]; uint32_t n = q[0] & 255, any = q[0] >> 8; int off = (int)j * d;
@@ -377,7 +378,9 @@ static int findMatches(const uint32_t *r, Matches *m, Known *k) { // Rule.findMa
 	G.rulesTried++;
 	for (uint32_t i = 0; i < rows; i++) { const uint32_t *f = filterFails(D + D[r[3 + i] + 1], best + i); if (f) { k->lack = (uint32_t)(f - D); return 0; } }
 	m->n = rows;
-	for (uint32_t i = 0; i < rows; i++) { m->start[i] = arenaTop; if (!(m->count[i] = matchRow(D + r[3 + i], dir, global, best[i]))) return 0; }
+	uint32_t first = 0; // begin with the row whose rarest object is rarest: if it fails, the others need no search
+	if (rows > 1) { uint32_t least = NONE; for (uint32_t i = 0; i < rows; i++) if (best[i]) { uint32_t n = 0; for (uint32_t j = 0; j < best[i][1]; j++) n += cnt[best[i][2 + j]].n; if (n < least) { least = n; first = i; } } }
+	for (uint32_t k = 0; k < rows; k++) { uint32_t i = k ? k - (k <= first) : first; m->start[i] = arenaTop; if (!(m->count[i] = matchRow(D + r[3 + i], dir, global, best[i]))) return 0; }
 	G.rulesMatched++;
 	return 1;
 }
@@ -410,6 +413,7 @@ static int replaceCell(uint32_t q, uint32_t i, uint32_t rigid) { // CellPattern.
 }
 static int replaceCells(uint32_t q, const Match *m, uint32_t n) { // for a rule of a single cell: matches cannot affect each other
 	const uint32_t *p = D + q; int changed = 0;
+	if (p[1] | p[2]) { for (; n; n--, m++) changed |= replaceCell(q, m->i, 0); return changed; }
 	for (; n; n--, m++) {
 		const uint32_t *t = p + 4, *c = G.cell + m->i * G.s;
 		for (uint32_t k = p[0]; k; k--, t += 3) { uint32_t w = t[0], O = c[w], V = (O & ~t[1]) | t[2]; if (V == O) continue; changed = 1; if (w < G.so) { sfxMade[w] |= V & ~O; sfxKilled[w] |= O & ~V; } setWord(m->i, w, V); }
@@ -475,7 +479,7 @@ static int wouldChange(uint32_t q, uint32_t i) { // without randomness
 // would do nothing again. So look only around the changes, and then around the matches found there, as
 // applying one can give an overlapping one something to do. Returns the number of matches, or NONE to look everywhere.
 static __attribute__((noinline)) uint32_t matchNear(const uint32_t *r, const Known *k) {
-	const uint32_t *row = D + r[3], *reads = readPool + k->reads; uint32_t dir = r[0] & 255, len = row[0] & 255, n = 0, limit = bw / 4 + 3, nr = *reads++, start = arenaTop, found = 0;
+	const uint32_t *row = D + r[3], *reads = readPool + k->reads; uint32_t dir = r[0] & 255, len = row[0] & 255, n = 0, limit = (bw * 3 + 20) / (4 * len) + 1, nr = *reads++, start = arenaTop, found = 0;
 	int dx = dir == 4 ? -1 : dir == 8, dy = dir == 1 ? -1 : dir == 2, d = dx * G.hgt + dy, active = 0, full = 0;
 	if (limit > (uint32_t)G.n) limit = (uint32_t)G.n;
 	#define NEAR(i) do { uint32_t I = (i), B = 1u << (I & 31); if (!(seen[I >> 5] & B)) { if (n == limit) full = 1; else { seen[I >> 5] |= B; near[n++] = (uint16_t)I; } } } while (0)
@@ -659,7 +663,7 @@ static Snapshot *backupLevel(void) { gatherObjects(startCells); return snapFrom(
 static void setRestartTarget(Snapshot *s) { if (G.restartTarget && G.restartTarget != G.checkpoint) pl_free(G.restartTarget); G.restartTarget = s; }
 static void setCheckpoint(Snapshot *s) { if (G.checkpoint && G.checkpoint != G.restartTarget) pl_free(G.checkpoint); G.checkpoint = s; }
 
-static void clearUndo(void) { while (undoTop) { Snapshot *p = undoTop->prev; pl_free(undoTop); undoTop = p; } undoBytes = 0; topKnown = 0; unmark(&stale); G.undoCount = 0; }
+static void clearUndo(void) { while (undoTop) { Snapshot *p = undoTop->prev; pl_free(undoTop); undoTop = p; } undoBytes = 0; if (spare) { pl_free(spare); spare = 0; } topKnown = 0; unmark(&stale); G.undoCount = 0; }
 static void trimUndo(void) { // drop the oldest half when the history outgrows its budget
 	int keep = G.undoCount / 2; Snapshot *s = undoTop; for (int i = 1; i < keep && s; i++) s = s->prev;
 	if (!s) return;
@@ -680,6 +684,10 @@ static void pushUndo(const uint32_t *meta, const int *flick) { // addUndoState, 
 			}
 		}
 	}
+	if (!undoTop && spare && topKnown) {
+		s = spare; spare = 0; for (uint32_t q = 0; q < stale.n; q++) { uint32_t i = stale.at[q] * so; for (uint32_t w = i; w < i + so; w++) s->dat[w] = turnStart[w]; }
+		fillSnap(s);
+	}
 	if (!s && !(s = snapFrom(turnStart))) return;
 	if (meta) memcpy(s->meta, meta, sizeof s->meta);
 	if (flick) memcpy(s->flick, flick, sizeof s->flick);
@@ -692,7 +700,8 @@ static void popUndo(void) {
 		for (uint32_t i = 0; i < o->nDiff; i++) { uint32_t w = o->dat[i * 2]; s->dat[w] = o->dat[i * 2 + 1]; if (topKnown) mark(&stale, w / G.so); }
 		uint32_t bytes = s->bytes; undoBytes -= o->bytes; memcpy(s, o, offsetof(Snapshot, nDiff)); s->nDiff = NONE; s->bytes = bytes; pl_free(o); G.undoCount--; return;
 	}
-	undoBytes -= s->bytes; pl_free(s); undoTop = o; G.undoCount--; unmark(&stale); topKnown = 0;
+	undoBytes -= s->bytes; undoTop = o; G.undoCount--;
+	if (!o && topKnown) spare = s; else { pl_free(s); unmark(&stale); topKnown = 0; }
 }
 static void clearMoved(void) { if (!G.anyMoved || !G.moved) ; else if (nMoved <= 64) while (nMoved) G.moved[movedAt[--nMoved]] = 0; else memset(G.moved, 0, (size_t)G.n * H->nLayers); G.anyMoved = 0; nMoved = 0; }
 
@@ -833,7 +842,8 @@ static void loadData(int index) { // loadLevelFromLevelDat
 	resetFlick(G.meta[M_FLICK] != NONE ? G.meta[M_FLICK] : G.meta[M_ZOOM] != NONE ? G.meta[M_ZOOM] : G.meta[M_SMOOTH]);
 	initCamera();
 	if (G.meta[M_ALLOW_UNDO_LEVEL] == NONE) clearUndo();
-	setRestartTarget(backupLevel());
+	setRestartTarget(backupLevel()); beginTurn();
+	if (!undoTop && !spare && (spare = snapFrom(turnStart))) { unmark(&stale); topKnown = 1; }
 	if (G.meta[M_RUN_ON_START] != NONE) { runOnStart = 1; procInput(-1, 1, 0); runOnStart = 0; }
 }
 void ps_loadLevel(int index) { // loadLevelFromState
@@ -1008,7 +1018,7 @@ static int makeKnown(void) { // which parts of a cell each rule and group depend
 				if (bound) { known[k].rule[ri].bound = known[k].group[i].bound = 1; plain = 0; }
 				for (uint32_t q = 0; q < r[0] >> 24; q++) for (uint32_t row = r[3 + q], c = 0; c < (D[row] & 255); c++) {
 					if (D[row] >> 8 & 255 || (D[row] & 255) > 8) sure = 1;
-					const uint32_t *p = D + D[row + 2 + c], *e = D + p[1]; uint32_t n = p[0] & 255, any = p[0] >> 8; if (p[1] && (e[1] || e[2])) { noisy = 1; single = 0; }
+					const uint32_t *p = D + D[row + 2 + c], *e = D + p[1]; uint32_t n = p[0] & 255, any = p[0] >> 8; if (p[1] && (e[1] || e[2])) noisy = 1;
 					if (!p[1]) single = 0;
 					if (p[1]) for (uint32_t t = 0; t < e[0]; t++) mask[e[4 + t * 3]] |= e[5 + t * 3] | e[6 + t * 3]; // writing the same again must stay without effect
 					for (p += 2; n; n--, p += 3) {
