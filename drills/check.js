@@ -12,50 +12,20 @@
 // to them): the cases are drawn with the starter's legend characters. Objects
 // you add without a legend character of their own are ignored when comparing.
 //
-// No dependencies: it loads the engine from src/js into a Node vm context, the
-// same set of files src/tests/tests.html loads, with the same stubs.
+// No dependencies: tools/lib/engine.js loads the engine from src/js, the same
+// set of files src/tests/tests.html loads, with the same stubs.
 
 'use strict';
-const vm = require('vm');
 const fs = require('fs');
 const path = require('path');
 
-const ROOT = path.join(__dirname, '..');
-const ENGINE_FILES = [
-	'src/tests/resources/wrapper.js', 'src/js/storagewrapper.js', 'src/js/globalVariables.js',
-	'src/js/debug.js', 'src/js/font.js', 'src/js/rng.js', 'src/js/riffwave.js', 'src/js/sfxr.js',
-	'src/js/codemirror/stringstream.js', 'src/js/colors.js', 'src/js/engine.js', 'src/js/parser.js',
-	'src/js/compiler.js', 'src/js/soundbar.js',
-];
+const { makeEngine: loadEngine } = require('../tools/lib/engine.js');
+
 const KEYS = { U: 0, L: 1, D: 2, R: 3, X: 4 };
 
-function makeEngine() {
-	const noop = () => {};
-	// A DOM element that accepts anything and returns more of itself.
-	const element = () => new Proxy(function () {}, {
-		get: (t, k) => k === Symbol.toPrimitive ? () => '' : element(),
-		apply: () => element(),
-		set: () => true,
-	});
-	const ctx = {
-		console: { log: noop, warn: noop, error: noop, info: noop, debug: noop, trace: noop },
-		setTimeout: noop, clearTimeout: noop, setInterval: noop, clearInterval: noop,
-		Event: class { constructor(type) { this.type = type; } },
-		KeyboardEvent: class {}, CustomEvent: class {},
-		localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
-		navigator: { userAgent: 'node', platform: 'node' },
-		document: element(),
-		performance: { now: () => Date.now() },
-		location: { href: '', search: '' },
-		URLSearchParams,
-	};
-	ctx.window = ctx;
-	ctx.self = ctx;
-	vm.createContext(ctx);
-	for (const f of ENGINE_FILES)
-		vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: f });
-	// Record a win instead of moving on to the next level.
-	vm.runInContext(`
+function makeEngine(extra = '') {
+	return loadEngine(`
+		// Record a win instead of moving on to the next level.
 		var __won = false;
 		DoWin = function () { __won = true; againing = false; };
 		function __settle() {
@@ -95,13 +65,12 @@ function makeEngine() {
 		function __errors() {
 			return errorStringsOnly.map(s => String(s).replace(/<[^>]*>/g, ''));
 		}
-	`, ctx);
-	return ctx;
+	` + extra);
 }
 
 // Made on first use, so requiring this file for makeEngine costs nothing.
 let engine;
-const run = code => vm.runInContext(code, engine ??= makeEngine());
+const run = code => (engine ??= makeEngine())(code);
 
 // Replace everything after the LEVELS header with one map.
 function withLevel(src, mapRows) {

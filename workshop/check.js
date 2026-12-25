@@ -27,16 +27,13 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const vm = require('vm');
 const { makeEngine } = require('../drills/check.js');
 
 const GAMES = path.join(__dirname, 'games');
 const SOLUTIONS = path.join(__dirname, 'solutions.json');
 const STATE_LIMIT = 300000;
 
-const engine = makeEngine();
-const run = code => vm.runInContext(code, engine);
-vm.runInContext(`
+const run = makeEngine(`
 	function __start(src, index) {
 		unitTesting = true; errorStrings = []; errorStringsOnly = []; errorCount = 0; __won = false;
 		compile(["loadLevel", index], src, null);
@@ -81,7 +78,7 @@ vm.runInContext(`
 		}
 		return { moves: null, states: seen.size };
 	}
-`, engine);
+`);
 
 // Each marked change, as the whole game with that one change made.
 function variants(src) {
