@@ -509,7 +509,10 @@ static int tryApply(const uint32_t *rule, Known *k) { // Rule.tryApply
 	uint32_t mark = arenaTop, then = now; Matches m; int res = 0;
 	k->lack = 0; m.count[0] = NONE;
 	if (k->first & LOCAL && k->tried && now - k->tried <= bw + 8 && now - k->tried < LOG) {
-		m.n = 1; m.start[0] = mark; m.count[0] = matchNear(r, k);
+		const uint32_t *b = 0, *f = filterFails(D + D[r[3] + 1], &b); uint32_t some = 0;
+		if (f) { k->lack = (uint32_t)(f - D); k->count = 0; k->tried = k->still = now; return 0; }
+		if (b) for (uint32_t j = 0; j < b[1]; j++) some += cnt[b[2 + j]].n;
+		if (!b || some > 3) { m.n = 1; m.start[0] = mark; m.count[0] = matchNear(r, k); } // with so few places to look, looking there is cheaper
 		if (!m.count[0]) { k->tried = k->still = now; return 0; }
 	}
 	if (m.count[0] == NONE) {
