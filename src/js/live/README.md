@@ -102,11 +102,31 @@ where `seed` repeats the luck of random rules.
 
 ## LiveExplain
 
-    LiveExplain.explain(source, compiled)
+    LiveExplain.explain(source, compiled, options)
     // compiled: { errors: [{line, text}], warnings: [{line, text}], state (may be null) }
-    // -> [{ line, kind, title, text, fix, confidence }] most likely cause first; [] when nothing looks wrong
+    // options, all optional:
+    //   compile(source)   gives the same as `compiled`. Needed to try corrections out; without it they are offered untried
+    //   budget            ms it may spend on playing the levels and trying corrections, default 1000. It stays close to it,
+    //                     going over by at most one compile. It works from about 100
+    //   debug: true       let errors through instead of leaving that part out
+    // -> [{ line, kind, title, text, fix, confidence, related }] most likely cause first, 6 at most; [] when nothing looks wrong
     // line is 1-based as the editor shows it. text is for someone who has never programmed.
-    // fix, when present: { line, before, after } a replacement for that line
+    // confidence: 0 to 1. Below 0.5 is a doubt, not a finding: show it folded or not at all
+    // related, when present: [{ line, text }] other lines that have to do with it
+
+    fix, when present: { line, before, after, more }
+    // after replaces the line `before`. It may hold several lines (newlines in it). '' leaves an empty line, null deletes the line
+    // more, when present: [{ line, before, after }] further parts of the same correction, to be made together
+    // All line numbers are those of the text as it is now, so make the changes from the bottom up
+
+With `compile`, every correction was made and compiled before it is offered: it
+must not bring new errors or warnings, must not make a level that could be won
+unwinnable, and must make the complaint go away. A note whose correction fails that
+comes without `fix`, and so do notes about things only the author can decide. It
+also reads comments, names and messages, and says so when a rule does something else.
+
+`tools/live/check-explain.js` scores it: `--tuned` for the cases in
+`tools/live/explain-cases`, `--alarms` for games with nothing wrong.
 
 ## Worker messages
 

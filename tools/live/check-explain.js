@@ -7,8 +7,6 @@
 //   node tools/live/check-explain.js --show ID       everything it says about one case
 //   node tools/live/check-explain.js --file F.txt    everything it says about a game file
 //   node tools/live/check-explain.js --samples       the first explanation for every case, to read through
-//   node tools/live/check-explain.js --engine        plays random keys in the explainer's own small rules
-//                                                    engine and in the real one, and compares the boards
 //
 // A case (explain-cases/*.json) is a base game, one edit that breaks it, and what
 // the first explanation has to say:
@@ -19,8 +17,12 @@
 // A case passes when the first explanation has one of the kinds and points at one
 // of the lines. Cases in set-aside-*.json were written after the explainer was tuned
 // on the others, and scored before anything was changed because of them.
+// tuned-practice holds games by three other writers and two beginners, each broken game
+// next to its corrected self, which has to stay quiet.
 // tuned-2 to tuned-6 began as set-aside rounds too (82, 80, 84, 84 and 76% the first
 // time), and joined the tuned cases once their misses had been worked on.
+// tuned-7: small changes to the practice games, by the explainer's own writer; wrong
+// answers left out, so it only guards against going backwards.
 
 'use strict';
 const fs = require('fs');
@@ -39,17 +41,9 @@ const engine = makeEngine(`
 		const only = new Set(errorStringsOnly.map(String));
 		return { errors: errorStringsOnly.map(read), warnings: errorStrings.filter(s => !only.has(String(s))).map(read), state: st || null };
 	}
-	var __won = false;
-	DoWin = function () { __won = true; againing = false; };
-	function __settle() { let n = 0; while (againing && n++ < 60) { againing = false; processInput(-1); } }
-	function __names() {
-		const out = [];
-		for (let i = 0; i < curLevel.n_tiles; i++) { const c = curLevel.getCell(i), o = []; for (let b = 0; b < 32 * STRIDE_OBJ; b++) if (c.get(b)) o.push(state.idDict[b]); out.push(o.sort().join(' ')); }
-		return out;
-	}
 `);
 const compileSource = src => engine('__compile')(src);
-const explain = (src, options) => LiveExplain.explain(src, compileSource(src), Object.assign({ debug: true }, options));
+const explain = (src, options) => LiveExplain.explain(src, compileSource(src), Object.assign({ debug: true, compile: compileSource, budget: Number(process.env.BUDGET) || 1000 }, options));
 
 function base(name) {
 	const file = [path.join(DIR, 'bases', name + '.txt'), path.join(ROOT, name)].find(f => fs.existsSync(f));
@@ -156,44 +150,6 @@ function alarms() {
 	}
 }
 
-// Does the explainer's small rules engine do what the real one does?
-function compareEngines() {
-	let games = 0, moves = 0, off = 0, skipped = 0;
-	for (const g of rightGames()) {
-		const m = LiveExplain.readGame(g.src);
-		LiveExplain.nameThings(m);
-		let sim = null;
-		try { sim = LiveExplain.makeSim(m); } catch (e) { console.log('  crash', g.name, e.message); }
-		if (!sim) { skipped++; continue; }
-		games++;
-		let bad = false;
-		compileSource(g.src);
-		const count = m.levels.length;
-		for (let li = 0; li < Math.min(count, 6) && !bad; li++) {
-			const l = m.levels[li];
-			if (l.kind !== 'map') continue;
-			engine('(src, i) => { __won = false; compile(["loadLevel", i], src, null); __settle(); }')(g.src, li);
-			if (engine('!curLevel || !curLevel.objects')) continue;
-			sim.setLevel(l);
-			let seed = 7 + li;
-			for (let k = 0; k < 40; k++) {
-				seed = seed * 1103515245 + 12345 & 0x7fffffff;
-				const d = (seed >> 16) % 5;
-				engine('d => { processInput(d); __settle(); }')(d);
-				const r = sim.press(d);
-				moves++;
-				const real = engine('__names()'), [w, h] = sim.size(), ob = sim.cells();
-				const mine = [];
-				for (let x = 0; x < w; x++) for (let y = 0; y < h; y++) { const o = []; for (let q = 0; q < sim.L; q++) { const i = ob[(x + y * w) * sim.L + q]; if (i) o.push(sim.objs[i - 1].key); } mine.push(o.sort().join(' ')); }
-				if (JSON.stringify(real) !== JSON.stringify(mine) || engine('__won') !== r.win) { bad = true; console.log(`  differs: ${g.name}, level ${l.number}, move ${k + 1}`); break; }
-				if (r.win) break;
-			}
-		}
-		if (bad) off++;
-	}
-	console.log(`\nSmall rules engine: ${games - off} of ${games} games the same as the real engine over ${moves} random moves (${skipped} games it doesn't try to play)`);
-}
-
 function main(argv) {
 	const flag = f => argv.includes(f), value = f => argv[argv.indexOf(f) + 1];
 	if (flag('--file') || flag('--show')) {
@@ -206,7 +162,6 @@ function main(argv) {
 		return;
 	}
 	if (flag('--samples')) { for (const c of load(/./)) { const r = score(c), f = r.said[0]; console.log(`${r.ok ? 'ok  ' : 'MISS'} ${c.id}\n  ${f ? `line ${f.line} "${r.src.split('\n')[f.line - 1]}" ${f.title}. ${f.text}${f.fix ? '\n  -> ' + f.fix.after.replace(/\n/g, ' / ') : ''}` : 'nothing'}`); } return; }
-	if (flag('--engine')) return compareEngines();
 	if (!flag('--alarms')) {
 		cases('Tuned cases', load(/^tuned/), flag('-v'));
 		if (!flag('--tuned')) cases('Set-aside cases', load(/^set-aside/), flag('-v'));
