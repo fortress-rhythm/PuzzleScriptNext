@@ -1,11 +1,11 @@
 // What the cover page says about progress. Every figure here was measured; "not measured yet" where it wasn't.
 window.STATUS = {
-	when: 'First version, December 25, 2026. This page is updated as the work goes on.',
+	when: 'Early version, December 25, 2026. This page is updated as the work goes on. The dark line on a bar is the target.',
 	goals: [
 		{ goal: 'Same behaviour as the original engine', note: 'Target: every board the same after 20,000 random moves on all 155 example games.',
 			now: 'A quick look at 60 moves a game matched on 124 of 125 games. The full 20,000-move check comes next.' },
 		{ goal: 'Answers within 2 seconds', note: 'Target: at least 9 in 10 of the example levels. There are 1,534 of them by my count; the plan said about 1,480.',
-			now: 'Being measured' },
+			now: '60% on a first sample of 180 levels', pct: 60, target: 90 },
 		{ goal: 'Naming the real mistake', note: 'Target: at least 85 of 100 broken beginner games, written by a separate agent and kept sealed until the end.',
 			now: 'Sealed exam written, not taken yet' },
 		{ goal: 'Beginners finish the course exercises alone', note: 'First with AI beginners who know nothing about the game, then with your students.',

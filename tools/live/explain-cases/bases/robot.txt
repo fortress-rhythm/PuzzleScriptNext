@@ -1,0 +1,119 @@
+title Robot Lab
+author M. Osei
+homepage none
+
+=======
+OBJECTS
+=======
+
+Background
+#222222
+
+Metal
+gray darkgray
+00000
+01110
+01010
+01110
+00000
+
+Player
+lightblue white
+.000.
+.010.
+00000
+.000.
+.0.0.
+
+Battery
+yellow green
+.111.
+.000.
+.000.
+.000.
+.....
+
+Plate
+red
+.....
+.....
+.....
+00000
+.....
+
+Shutter
+darkred
+
+ShutterOpen
+#331111
+
+Portal
+purple pink
+.000.
+01110
+01110
+01110
+.000.
+
+======
+LEGEND
+======
+
+. = Background
+# = Metal
+R = Player
+B = Battery
+_ = Plate
+D = Shutter
+E = Portal
+
+Solid = Metal or Shutter or Battery
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Plate, Portal, ShutterOpen
+Player, Metal, Battery, Shutter
+
+=====
+RULES
+=====
+
+( push batteries )
+[ > Player | Battery ] -> [ > Player | > Battery ]
+
+( a battery on the plate opens the shutter )
+late [ Battery Plate ] [ Shutter ] -> [ Battery Plate ] [ ShutterOpen ]
+
+=============
+WINCONDITIONS
+=============
+
+Some Player on Portal
+
+======
+LEVELS
+======
+
+message The battery powers the plate
+
+##########
+#....#...#
+#.RB_D..E#
+#....#...#
+##########
+
+message This one is a bit further away
+
+###########
+#R........#
+#..B...####
+#......D.E#
+#...._.####
+###########

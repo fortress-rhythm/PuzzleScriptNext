@@ -18,11 +18,12 @@ var LiveUI = (function () {
 	var SECOND_LOOK = 6000;          // then, for those not answered yet
 	var CURRENT_LOOK = 12000;        // and the one being worked on
 	var LONG_LOOK = 60000;           // each press of Keep looking
+	var MOST_ROOM = 3;               // Keep looking may use this many times the usual memory
 	var SILENCE = { solve: 6000, game: 12000, insight: 20000 };   // a worker this quiet is stuck
 
 	var on = false;
 	var ed = null;                   // the CodeMirror editor
-	var panel, bodyEl, stripEl, sumEl, switchEl, noteTimer = null;
+	var panel, bodyEl, stripEl, sumEl, switchEl, tellEl;
 	var game = null;                 // the text as last read: { id, source, rules, status, levels, ... }
 	var good = null;                 // the last one that had no problems
 	var painted = null;              // the board in the level editor: { key, id, level, index }
@@ -31,7 +32,7 @@ var LiveUI = (function () {
 	var chips = new Map();           // place in the list of levels -> { mark, el }
 	var selected = 0;                // which level the panel is about (counting playable ones)
 	var nextId = 1, lastKey = 0, typeTimer = null, calmTimer = null, tickTimer = null, paintTimer = null;
-	var problemShown = null, problemAt = 0, problemStep = 0;
+	var problemShown = null, problemStep = 0;
 	var unfolded = '';               // the remark being read in full
 	var hidden = {};                 // remarks on a working game that were waved away
 	var note = '';                   // one passing line, such as what a fix did
@@ -241,7 +242,7 @@ var LiveUI = (function () {
 	function answerFor(key) {
 		var a = answers.get(key);
 		if (!a) {
-			a = { result: null, spent: 0, final: false, more: 0, hints: null, shortcuts: null, why: null, shownHints: 0 };
+			a = { result: null, spent: 0, final: false, more: 0, room: 1, hints: null, shortcuts: null, why: null, shownHints: 0 };
 			if (answers.size > 3000) answers.delete(answers.keys().next().value);
 			answers.set(key, a);
 		}
@@ -326,7 +327,7 @@ var LiveUI = (function () {
 		w.heard = Date.now();
 		if (j.type === 'solve') {
 			answerFor(j.key).holder = w;
-			w.port.post({ type: 'solve', id: j.id, key: j.key, ms: j.ms, levelIndex: j.levelIndex, level: j.level });
+			w.port.post({ type: 'solve', id: j.id, key: j.key, ms: j.ms, room: answerFor(j.key).room, levelIndex: j.levelIndex, level: j.level });
 		} else {
 			w.port.post({ type: 'insight', id: j.id, key: j.key, what: j.what, levelIndex: j.levelIndex, level: j.level, result: j.result });
 		}
@@ -397,7 +398,7 @@ var LiveUI = (function () {
 			render();
 			return;
 		}
-		game = { id: nextId++, source: text, rules: rulesKey(text), status: 'new', levels: game && game.levels || [], stale: true };
+		game = { id: nextId++, source: text, rules: rulesKey(text), status: 'new', levels: game && game.levels || [], explanations: game && game.explanations || [], stale: true };
 		schedule();
 	}
 	// What the worker made of the text.
@@ -520,8 +521,9 @@ var LiveUI = (function () {
 				'too-few-targets': 'There are not enough places to put everything that has to be put somewhere.',
 				'all-positions-tried': 'Every position that can be reached was tried, and none of them wins.',
 			}[r.reason] || '';
-			if (a.why && a.why.length) why = a.why.map(function (w) { return w.text; }).join(' ');
-			return { sign: 'impossible', text: 'Can\'t be won', more: why, cells: a.why && a.why.some(function (w) { return w.cells.length; }) };
+			var vague = !why || r.reason === 'all-positions-tried';
+			if (a.why && a.why.length) { why = a.why.map(function (w) { return w.text; }).join(' '); vague = false; }
+			return { sign: 'impossible', text: 'Can\'t be won', more: why, vague: vague, cells: a.why && a.why.some(function (w) { return w.cells.length; }) };
 		}
 		if (!a || !a.final && busyOn(key)) {
 			return {
@@ -529,20 +531,17 @@ var LiveUI = (function () {
 				more: a && a.positions && a.spent > 1000 ? a.positions.toLocaleString() + ' positions tried so far.' : '',
 			};
 		}
+		// Looked everywhere it could, and there is still no telling.
 		var because = {
 			random: 'The rules use random, so there is no telling for certain.',
 			'leaves-level': 'Some moves here jump to another level, so there is no telling for certain.',
 			inexact: 'No answer was found, but some of these rules are too unusual to be certain.',
-			memory: 'This level has too many positions to try them all.',
-			mouse: 'This level needs the mouse, which the checker can\'t use.',
-			realtime: 'This game runs on a clock, which the checker can\'t follow.',
-			stuck: 'This level took too long, so the checker gave up on it.',
 			failed: 'The checker could not work with this level.',
 		}[r && r.reason];
-		return {
-			sign: 'unknown', text: 'Not found yet', canKeep: !a.final,
-			more: because || 'No answer so far. That doesn\'t mean there isn\'t one.',
-		};
+		if (because) return { sign: 'unknown', text: 'Can\'t tell', more: because };
+		var tried = (r && r.positions ? r.positions.toLocaleString() + ' positions tried' : 'Tried for a while') + ', and no answer yet.';
+		if (a.final && a.room >= MOST_ROOM) return { sign: 'unknown', text: 'Not found', more: tried + ' This level is too big for the checker. It may still be winnable.' };
+		return { sign: 'unknown', text: 'Not found yet', canKeep: true, more: tried + ' It may still be winnable.' };
 	}
 	function cantCheck(g) {
 		var why = g.isRealtime ? 'This game runs on a clock, which the checker can\'t follow.'
@@ -606,8 +605,26 @@ var LiveUI = (function () {
 		var head = make('div', 'live-head');
 		head.appendChild(make('span', 'live-name', 'Level check'));
 		sumEl = make('span', 'live-sum');
-		sumEl.setAttribute('role', 'status');
 		head.appendChild(sumEl);
+		var helpEl = make('button', 'live-link', 'What is this?');
+		helpEl.type = 'button';
+		helpEl.setAttribute('aria-expanded', 'false');
+		helpEl.addEventListener('click', function () {
+			helpBox.hidden = !helpBox.hidden;
+			helpEl.setAttribute('aria-expanded', String(!helpBox.hidden));
+			helpEl.textContent = helpBox.hidden ? 'What is this?' : 'Close help';
+		});
+		head.appendChild(helpEl);
+		var helpBox = make('ul', 'live-help');
+		helpBox.hidden = true;
+		[
+			SIGNS.won + ' can be won.  ' + SIGNS.impossible + ' can\'t be won, whatever you do.  ' + SIGNS.looking + ' still looking.  ? no answer found, so nobody knows yet.',
+			'It keeps up as you type or paint. You don\'t have to press RUN.',
+			'Hint gives away a little at a time. Show me plays the answer; any key stops it.',
+			'Put this right changes the line for you. Undo (Ctrl+Z) puts it back.',
+			'Worth a look is only a suggestion. Your game works without it.',
+			'Alt+L comes here from the code, Esc goes back. On/Off turns all this off.',
+		].forEach(function (t) { helpBox.appendChild(make('li', '', t)); });
 		switchEl = make('button', 'live-switch');
 		switchEl.type = 'button';
 		switchEl.setAttribute('role', 'switch');
@@ -617,9 +634,21 @@ var LiveUI = (function () {
 		head.appendChild(switchEl);
 		stripEl = make('div', 'live-strip');
 		stripEl.setAttribute('role', 'group');
-		stripEl.setAttribute('aria-label', 'Levels');
+		stripEl.setAttribute('aria-label', 'Levels. Use the arrow keys.');
+		stripEl.addEventListener('keydown', function (e) {    // one stop for Tab, arrows within
+			var last = stripEl.children.length - 1;
+			var to = { ArrowRight: selected + 1, ArrowDown: selected + 1, ArrowLeft: selected - 1, ArrowUp: selected - 1, Home: 0, End: last }[e.key];
+			if (to === undefined) return;
+			e.preventDefault();
+			select(Math.max(0, Math.min(last, to)), true);
+			if (stripEl.children[selected]) stripEl.children[selected].focus();
+		});
 		bodyEl = make('div', 'live-body');
+		tellEl = make('span', 'live-spoken');
+		tellEl.setAttribute('role', 'status');
+		head.appendChild(tellEl);
 		panel.appendChild(head);
+		panel.appendChild(helpBox);
 		panel.appendChild(stripEl);
 		panel.appendChild(bodyEl);
 		// The game listens for keys on the whole page. Keys pressed here are for here.
@@ -656,8 +685,25 @@ var LiveUI = (function () {
 		renderStrip(levels);
 		renderBody(levels);
 		waiting = null;
+		tell(levels);
 	}
-	function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
+	// For screen readers: the news about the level being worked on, once it is known.
+	function tell(levels) {
+		if (show || blocked || !game || painted && painted.game.status !== 'ok') return;
+		var text = '';
+		if (game.status === 'broken' && problemShown) text = problemShown.title;
+		else if (painted || game.status === 'ok' && levels[selected]) {
+			var target = painted || { game: game, key: levels[selected].key };
+			var w = wordsFor(target.game, target.key), a = answers.get(target.key);
+			if (w.sign === 'looking') return;
+			text = 'Level ' + (selected + 1) + (painted && painted.differs ? ', as painted' : '') + ': ' + w.text;
+			var said = problemShown && !painted ? remarks(levels) : null;
+			if (said && said.lead) text = said.list[0].title + '. ' + text;
+			if (a && a.hints && a.shownHints) text = 'Hint ' + a.shownHints + ': ' + a.hints[a.shownHints - 1].text;
+		} else return;
+		setText(tellEl, text);
+	}
+	function setText(el, text) { if (el.textContent !== text) el.textContent = el === sumEl ? el.title = text : text; }
 
 	function summary(levels) {
 		if (blocked || !game || game.status === 'empty') return '';
@@ -667,7 +713,7 @@ var LiveUI = (function () {
 		levels.forEach(function (l) { n[wordsFor(game, l.key).sign]++; });
 		var parts = [];
 		if (n.won) parts.push(n.won === levels.length ? (n.won === 1 ? '' : 'All ' + n.won + ' levels can be won') : n.won + ' can be won');
-		if (n.impossible) parts.push(n.impossible + ' can\'t');
+		if (n.impossible) parts.push(n.impossible === levels.length && n.impossible > 1 ? 'None of the ' + n.impossible + ' levels can be won' : n.impossible + ' can\'t' + (n.won ? '' : ' be won'));
 		if (n.unknown) parts.push(n.unknown + ' not found yet');
 		if (n.looking) parts.push(n.looking + ' still looking');
 		return parts.filter(Boolean).join(', ');
@@ -699,6 +745,7 @@ var LiveUI = (function () {
 			b.title = 'Level ' + p.n + ': ' + p.text;
 			b.setAttribute('aria-label', b.title);
 			b.setAttribute('aria-pressed', String(p.on));
+			b.tabIndex = p.on ? 0 : -1;
 		});
 		if (focused >= 0 && stripEl.children[focused]) stripEl.children[focused].focus();
 	}
@@ -744,7 +791,8 @@ var LiveUI = (function () {
 			return;
 		}
 		if (problemShown && !painted && game.status !== 'ok') {
-			drawBody('problem' + problemSignature(), function () { fillProblem(false); });
+			var broken = game.explanations;
+			if (broken.length) drawBody('problem' + problemSignature(broken), function () { fillProblem(broken, false, false); });
 			return;
 		}
 		else if (game.status !== 'ok' && !painted) {
@@ -757,14 +805,40 @@ var LiveUI = (function () {
 		renderLevel(target, levels);
 	}
 
-	function problemSignature() {
-		var list = game.explanations, e = list[problemStep] || list[0];
+	function problemSignature(list) {
+		var e = list[problemStep] || list[0];
 		return JSON.stringify([e.line, e.title, e.text, e.fix, problemStep, list.length, note, unfolded]);
 	}
-	// What is wrong, or, when the game works all the same, what may be worth a look.
-	function fillProblem(gentle) {
-		var list = game.explanations, e = list[problemStep] || list[0];
-		var box = bodyEl.appendChild(make('div', gentle ? 'live-aside' : ''));
+	// What there is to say about a game that runs: { list, lead }. lead: the first
+	// one is the real news, because it is why no level can be won, or because the
+	// rule does nothing at all. What a level's own reason already says is left out.
+	function remarks(levels) {
+		var won = 0, no = 0;
+		levels.forEach(function (l) {
+			var res = answers.get(l.key) && answers.get(l.key).result;
+			if (res && res.status === 'won') won++;
+			if (res && res.status === 'impossible') no++;
+		});
+		var list = game.explanations.filter(function (e) {
+			if (!/^level-/.test(e.kind || '')) return true;
+			var l = levelAt(levels, e.line);
+			return !(l && wordsFor(game, l.key).sign === 'impossible');
+		});
+		var at = list.findIndex(function (e) {
+			if (!(e.confidence >= 0.5) || /^level-/.test(e.kind || '')) return false;
+			return levels.length && no === levels.length || !won && /^(rule-nothing|no-arrow-left|no-arrow-right)$/.test(e.kind);
+		});
+		if (at > 0) list.unshift(list.splice(at, 1)[0]);
+		return { list: list, lead: at >= 0 };
+	}
+	function levelAt(levels, line) {
+		return levels.find(function (l) { return line >= l.lineNumber && line < l.lineNumber + l.height; });
+	}
+	// What is wrong, or, when the game works all the same, what may be worth a
+	// look: one quiet line until someone asks for more.
+	function fillProblem(list, gentle, runs) {
+		var e = list[problemStep] || list[0];
+		var box = bodyEl.appendChild(make('div', gentle ? 'live-aside' : runs ? 'live-lead' : ''));
 		var line = box.appendChild(make('p', 'live-line'));
 		if (gentle) line.appendChild(make('span', 'live-quiet', 'Worth a look  '));
 		line.appendChild(make('span', 'live-say', e.title || 'Something is wrong'));
@@ -782,7 +856,7 @@ var LiveUI = (function () {
 		var row = box.appendChild(make('div', 'live-row'));
 		if (e.fix && e.fix.after !== undefined) button(row, 'fix', 'Put this right', function () { putRight(e.fix); }, true);
 		if (e.line) button(row, 'goto', 'Go to line ' + e.line, function () { goTo(e.line); });
-		if (gentle) button(row, 'hide', 'That\'s on purpose', function () { hidden[e.title] = true; problemStep = 0; problemShown = null; settle(); render(); });
+		if (runs) button(row, 'hide', 'That\'s on purpose', function () { hidden[e.title] = true; problemStep = 0; problemShown = null; settle(); render(); });
 		if (list.length > 1) {
 			button(row, 'next', problemStep + 1 < list.length ? 'Next' : 'Back to the first', function () {
 				problemStep = (problemStep + 1) % list.length;
@@ -800,9 +874,14 @@ var LiveUI = (function () {
 		var shown = a.hints ? a.hints.slice(0, a.shownHints) : [];
 		var canUse = painted && painted.differs && placeForPainting();
 		var warn = painted ? [] : shortcutsOf(target.key);
-		var aside = problemShown && !painted && game.status === 'ok';
-		var sig = JSON.stringify([name, w, shown.length, a.hints && a.hints.length, a.waitingHint, canUse ? 1 : 0, warn, note, levels.length, aside ? problemSignature() : 0]);
+		var said = problemShown && !painted && game.status === 'ok' ? remarks(levels) : { list: [] };
+		if (!painted && w.sign === 'impossible' && w.vague) {    // the explainer may know why this level is stuck
+			var own = game.explanations.find(function (e) { return /^level-/.test(e.kind || '') && levelAt(levels, e.line) === levels[selected]; });
+			if (own) w.more = own.title + '. ' + own.text;
+		}
+		var sig = JSON.stringify([name, w, shown.length, a.hints && a.hints.length, a.waitingHint, canUse ? 1 : 0, warn, note, levels.length, said.lead, said.list.length ? problemSignature(said.list) : 0]);
 		drawBody(sig, function () {
+			if (said.lead) fillProblem(said.list, false, true);
 			var line = bodyEl.appendChild(make('p', 'live-line live-' + w.sign));
 			line.appendChild(make('span', 'live-quiet', name + '  '));
 			line.appendChild(make('span', 'live-say', SIGNS[w.sign] + ' ' + w.text));
@@ -824,17 +903,24 @@ var LiveUI = (function () {
 			if (w.cells && !painted) button(row, 'where', 'Show where', function () {
 				markCells(target, [].concat.apply([], a.why.map(function (x) { return x.cells; })), true);
 			});
-			if (w.canKeep) button(row, 'keep', 'Keep looking', function () { a.more += LONG_LOOK; schedule(); render(); });
+			if (w.canKeep) button(row, 'keep', 'Keep looking', function () { keepLooking(a); });
 			if (w.sign === 'looking' && a.more) button(row, 'enough', 'Stop looking', function () { a.more = 0; stopSolving(); render(); });
 			if (canUse) button(row, 'use', 'Put it in my code', usePainting, true);
 			if (row.childNodes.length) bodyEl.appendChild(row);
 			if (note) say('live-quiet', note);
-			if (aside) fillProblem(true);
+			if (said.list.length && !said.lead) fillProblem(said.list, true, true);
 		});
 	}
 
 	// ---- what the buttons do ----------------------------------------------------------------
 
+	function keepLooking(a) {
+		// What stopped it was the memory it may use, or a hang: start afresh with more room.
+		if (a.final) { a.final = false; a.room = MOST_ROOM; a.holder = null; }
+		a.more = a.spent + LONG_LOOK;
+		schedule();
+		render();
+	}
 	function goTo(line) {
 		var at = Math.min(line - 1, ed.lastLine());
 		ed.setCursor({ line: at, ch: 0 });
@@ -993,7 +1079,7 @@ var LiveUI = (function () {
 			canvasResize();
 			return;
 		}
-		if (againing || isAnimating && now < s.next + 1500 || now < s.next) return;
+		if (againing || isTweening && now < s.next + 500 || now < s.next) return;
 		if (s.won || s.at >= s.steps.length) {
 			if (!s.ended) { s.ended = true; s.next = now + 1800; showText(s); return; }
 			stopShow();

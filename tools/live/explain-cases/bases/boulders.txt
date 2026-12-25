@@ -1,0 +1,90 @@
+title Boulder Hole
+author K
+
+=======
+OBJECTS
+=======
+
+Background
+lightbrown
+
+Rock
+darkbrown
+
+Player
+green
+
+Boulder
+gray lightgray
+.000.
+00100
+01000
+00000
+.000.
+
+Pit
+black
+
+Flag
+red white
+0000.
+0000.
+1....
+1....
+1....
+
+======
+LEGEND
+======
+
+. = Background
+# = Rock
+@ = Player
+B = Boulder
+X = Pit
+F = Flag
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Flag
+Pit
+Player, Rock, Boulder
+
+=====
+RULES
+=====
+
+[ > Player | Boulder ] -> [ > Player | > Boulder ]
+[ > Player | Pit ] -> [ Player | Pit ]
+late [ Boulder Pit ] -> [ ]
+
+=============
+WINCONDITIONS
+=============
+
+All Player on Flag
+
+======
+LEVELS
+======
+
+message Fill the hole to get across
+
+##########
+#....#...#
+#.@.BX..F#
+#....#...#
+##########
+
+##########
+#.B..#...#
+#.@..X..F#
+#....#...#
+##########

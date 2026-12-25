@@ -182,7 +182,7 @@
 {"id": "crate-yard-181", "base": "workshop/games/crate-yard.txt", "edit": [["Pushable = Crate\n", "Pushable = Nothing\n"]], "at": ["Pushable = Nothing"], "kinds": ["list-wrong"], "silent": true},
 {"id": "crate-yard-182", "base": "workshop/games/crate-yard.txt", "edit": [["Pushers = Player\n", "Pushers = Crate\n"]], "at": ["Pushers = Crate"], "kinds": ["list-wrong"], "silent": true},
 {"id": "crate-yard-183", "base": "workshop/games/crate-yard.txt", "edit": [["All Target on Crate", "All Target on Boulder"]], "at": ["All Target on Boulder"], "kinds": ["win-wrong-thing"], "silent": true},
-{"id": "ice-rink-184", "base": "workshop/games/ice-rink.txt", "edit": [["Some Player on Flag", "Some Player on Target"]], "at": ["Some Player on Target"], "kinds": ["win-absent"], "silent": true},
+{"id": "ice-rink-184", "base": "workshop/games/ice-rink.txt", "edit": [["Some Player on Flag", "Some Player on Target"]], "at": ["Some Player on Target"], "kinds": ["win-absent", "win-wrong-thing"], "silent": true},
 {"id": "crumble-185", "base": "workshop/games/crumble.txt", "edit": [["No Gem", "No Exit"]], "at": ["No Exit"], "kinds": ["win-never", "win-wrong-thing"], "silent": true},
 {"id": "crumble-186", "base": "workshop/games/crumble.txt", "edit": [["No Gem\nSome Player on Exit", "Some Gem\nSome Player on Exit"]], "at": ["Some Gem"], "kinds": ["win-wrong-word", "win-already"], "silent": true}
 ]

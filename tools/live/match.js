@@ -11,6 +11,9 @@
 //   --jobs N       worker threads (2)        --shard i/n   do only the i-th of n parts
 //   --seed N       another set of moves (1)  --engine FILE a different fast engine
 //   --episode N    replay one episode of one --game and explain where it goes wrong
+//   --recorded     instead of random moves, the 421 play sessions people recorded for src/tests
+//   --cache DIR    keep what the original engine did, and use it next time: only the fast engine
+//                  has to be run again. Any change to the original engine, the game or how it is played voids it.
 //   --backend X    set program.backend, for an engine that can run in more than one way
 //   --names-all    name the held-back games too (without it they only appear in totals)
 //   --json FILE    write the results         --list        one line for every game
@@ -25,8 +28,11 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
+const crypto = require('crypto');
 const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
 const corpus = require('./corpus.js');
+const { ENGINE_FILES, ROOT } = require('../lib/engine.js');
 const { loadOriginal, F, DIRS } = require('./match_original.js');
 
 const LEAVES = F.GOTO | F.LINK | F.QUIT;
@@ -35,7 +41,7 @@ const PUT_BACK = LEAVES | F.RESTART | F.UNDO;
 const JUDGED = F.WIN | F.AGAIN | F.CANCEL | F.RESTART | F.CHECKPOINT | F.UNDO | LEAVES | F.MESSAGE | F.CRASH;
 const LEFT_EARLY = 1 << 20;
 const AGAIN_CAP = 60;		// an endless AGAIN is left after this many turns, by undo, restart or a new episode
-const CHUNK = 5000;
+const CHUNK = 2500;
 const REARRANGED = 500;		// chunks from this number on use rearranged levels
 const flagNames = f => Object.keys(F).filter(k => f & F[k]).join('+') || 'none';
 
@@ -101,6 +107,7 @@ class FastSession {
 	turn(dir, coord, id, nosave) {
 		const b = this.b, before = this.copy(), raw = b.turn(dir, coord, id), changed = !same(before, b.objects);
 		let f = this.flags(raw);
+		const after = (f & F.UNDO) && b.after ? new Int32Array(b.after) : null;
 		this.raw = f;
 		if ((f & (PUT_BACK | F.CANCEL)) && changed) throw new Mismatch(`fast engine reports ${flagNames(f)} but did not put the board back`);
 		if (!(f & PUT_BACK) && !!(f & F.CHANGED) !== changed) throw new Mismatch(`fast engine's CHANGED flag is ${f & F.CHANGED ? 'on' : 'off'} but its board ${changed ? 'changed' : 'did not change'}`);
@@ -108,7 +115,8 @@ class FastSession {
 		f &= ~F.CHANGED;
 		if (f & (LEAVES | F.CRASH)) return f;
 		if (f & F.UNDO) {	// with AGAIN: it was the look-ahead for AGAIN that undid
-			if (this.stack.length) b.load(this.stack.pop());
+			// With nothing to go back to, the original stops there and keeps the half-made turn.
+			if (this.stack.length) b.load(this.stack.pop()); else if (after) b.load(after);
 		} else if (f & F.RESTART) {
 			this.stack.push(before);
 			b.load(this.checkpoint);
@@ -140,9 +148,10 @@ class Match {
 	constructor(name, options) {
 		this.name = name;
 		this.options = options;
-		const source = corpus.read(name);
+		const source = sourceOf(name);
+		this.source = source;
 		this.original = loadOriginal(source);
-		if (!this.original) { this.broken = 'the original engine cannot load this game'; return; }
+		if (!this.original) { this.broken = 'the original engine cannot load this game without errors'; return; }
 		if (!this.original.levels.length) this.broken = 'it has no levels to play';
 		this.makeFast = () => {
 			const own = loadOriginal(source);	// a separate compile, so nothing is shared
@@ -174,18 +183,25 @@ class Match {
 
 	// Everything in an episode follows from game, seed and episode number.
 	// Returns null, or the mismatch. `quota` is how many more moves are wanted.
-	episode(number, quota, stats, pulse, explain) {
-		const O = this.original, fast = this.fast, options = this.options;
+	// `tape`, when given, holds what the original did in an earlier run (see Tape).
+	// `script` is a recorded session: { level, inputs, at } instead of random moves.
+	episode(number, quota, stats, pulse, { explain, tape, script } = {}) {
+		const O = this.original, fast = this.fast, options = this.options, playing = tape && tape.playing;
 		const chunk = Math.floor(number / 1e6), nth = number % 1e6;
 		const r = new Stream(hash(`${this.name}|${options.seed}|${number}`));
 		const list = O.levels, at = (nth + (chunk % REARRANGED) * 7919) % list.length;
 		let level = list[this.order[at]];
 		const cells = level.width * level.height, stride = O.stride;
-		if (chunk >= REARRANGED) level = this.rearrange(level, r);
+		if (script) level = list.find(l => l.index >= script.level) || list[0];
+		else if (chunk >= REARRANGED) level = this.rearrange(level, r);
 		// Fewer levels get longer episodes. One in ten is four times as long.
 		let length = Math.max(25, Math.min(150, 6000 / list.length)) * (0.3 + 1.4 * r.uniform());
 		if (r.below(10) === 0) length *= 4;
-		const seed = r.below(4294967296), oStream = new Stream(seed), fStream = new Stream(seed);
+		if (script) length = Infinity;
+		const streamSeed = r.below(4294967296), oStream = new Stream(streamSeed), fStream = new Stream(streamSeed);
+		// Where the original stands. While a tape plays, its board is the fast one's: the last check proved them equal.
+		let now = null;
+		const oBoard = () => playing ? fast.b.objects : O.board();
 		const inputs = [];
 		let turns = 0, before = null, streamBefore = null, input = null, moves = 0;
 
@@ -212,15 +228,22 @@ class Match {
 		const step = (text, play, reply, isTurn, detail) => {
 			input = { text, ...detail };
 			inputs.push(text);
-			before = isTurn ? new Int32Array(O.board()) : null;
+			before = isTurn ? new Int32Array(oBoard()) : null;
 			streamBefore = oStream.s;
-			let fo, ff, oError = null;
+			let fo, ff, oError = null, past = null;
 			pulse(1, number, moves);
 			if (explain) O.trace(true);
-			try { fo = play(); } catch (e) { oError = e; }
+			if (playing) {
+				past = tape.next();
+				fo = past.flags;
+				if (fo & F.CRASH) oError = { message: 'recorded' };
+			} else {
+				try { fo = play(); } catch (e) { oError = e; }
+				if (oError) fo = F.CRASH;
+				now = { againing: O.againing(), may: oError ? null : O.mayDo(), won: false, draws: oStream.n };
+			}
 			const trace = explain ? O.trace(false) : null;
 			pulse(2, number, moves);
-			if (oError) fo = F.CRASH;
 			try { ff = reply(fo); } catch (e) {
 				return describe(e instanceof Mismatch ? e.message : `fast engine threw: ${e.stack || e}`, { trace });
 			}
@@ -230,7 +253,13 @@ class Match {
 			if (fo & LEFT_EARLY) stats.leftEarly++;
 			if ((fo & F.LOOPED) !== (ff & F.LOOPED)) stats.loopedDiffers++;
 			if (fo & F.LOOPED) stats.looped++;
-			const board = O.board(), other = fast.b.objects;
+			const other = fast.b.objects, board = oBoard();
+			const checkWon = !(fo & (F.WIN | F.CRASH | LEAVES)) && (turns & 15) === 0;
+			if (playing) now = past;
+			else {
+				if (checkWon) now.won = O.won();
+				if (tape) tape.add(fo, boardHash(board, 0), now);
+			}
 			if (oError) {	// an error in the original must be announced by the fast engine
 				if (!(ff & F.CRASH)) return describe(`the original engine throws here (${oError.message}), fast says ${flagNames(ff & JUDGED)}`, { trace });
 				stats.originalCrashed++;
@@ -242,23 +271,24 @@ class Match {
 				return -1;
 			}
 			let bits = JUDGED;
+			if (text === 'start') bits &= ~F.RESTART;	// start() deals with a restart in the start rules itself
 			if (fo & LEFT_EARLY) bits &= ~F.UNDO;
 			if ((fo & F.WIN) && (ff & F.WIN)) bits &= ~(F.AGAIN | F.CHECKPOINT);	// the level is over either way
-			const boardsDiffer = !same(board, other), flagsDiffer = (fo & bits) !== (ff & bits), drawsDiffer = oStream.n !== fStream.n;
+			const boardsDiffer = playing ? past.hash !== boardHash(other, 0) : !same(board, other), flagsDiffer = (fo & bits) !== (ff & bits), drawsDiffer = now.draws !== fStream.n;
 			if (boardsDiffer || flagsDiffer || drawsDiffer) {
 				const what = [];
 				if (boardsDiffer) what.push('boards differ');
 				if (flagsDiffer) what.push(`flags differ: original ${flagNames(fo & bits)}, fast ${flagNames(ff & bits)}`);
-				if (drawsDiffer) what.push(`random numbers drawn so far: original ${oStream.n}, fast ${fStream.n}`);
-				return describe(what.join('; '), { cells: boardsDiffer ? differ(board, other) : [], trace, leftEarly: !!(fo & LEFT_EARLY) });
+				if (drawsDiffer) what.push(`random numbers drawn so far: original ${now.draws}, fast ${fStream.n}`);
+				return describe(what.join('; '), { cells: boardsDiffer && !playing ? differ(board, other) : [], trace, leftEarly: !!(fo & LEFT_EARLY) });
 			}
 			if (isTurn && !same(before, board)) {
 				stats.changedTurns++;
 				if (this.seen.size < 200000) this.seen.add(boardHash(board, level.index));
 			}
 			for (const k of ['WIN', 'CANCEL', 'RESTART', 'CHECKPOINT', 'UNDO', 'MESSAGE', 'NOSAVE']) if (fo & F[k]) stats.flags[k]++;
-			if ((turns & 15) === 0 && !(fo & F.WIN)) {
-				const w = O.won();
+			if (checkWon) {
+				const w = now.won;
 				let v; try { v = fast.b.won(); } catch (e) { return describe(`fast engine's won() threw: ${e.stack || e}`); }
 				if (w !== !!v) return describe(`won() says ${!!v}, the original's win conditions say ${w}`);
 			}
@@ -277,8 +307,8 @@ class Match {
 		// AGAIN turns until they stop. Now and then the player undoes or restarts in the middle.
 		const settle = () => {
 			let n = 0;
-			while (f !== -1 && !(f & F.WIN) && O.againing()) {
-				const may = O.mayDo();
+			while (f !== -1 && !(f & F.WIN) && now.againing) {
+				const may = now.may;
 				const stop = ++n > AGAIN_CAP, cut = r.uniform() < 0.004;
 				if (stop) stats.endlessAgain++;
 				if ((stop || cut) && (may.undo || may.restart)) {
@@ -297,23 +327,35 @@ class Match {
 			return f;
 		};
 		const playUndo = () => { stats.undos++; return step('undo', () => O.undo(), () => fast.undo(), false); };
-		const playRestart = () => { stats.restarts++; const mayUndo = O.mayDo().undo; return step('restart', () => O.restart(), () => fast.restart(mayUndo), false); };
+		const playRestart = () => { stats.restarts++; const mayUndo = now.may.undo; return step('restart', () => O.restart(), () => fast.restart(mayUndo), false); };
 		let rawAll = 0;
 		f = settle();
 		if (bad(f)) return f;
 
 		while (moves < length && moves < quota && f !== -1 && !(f & F.WIN)) {
-			const may = O.mayDo(), roll = r.uniform();
+			const may = now.may;
+			if (script) {
+				if (script.at >= script.inputs.length) break;
+				const act = script.inputs[script.at++];
+				if (act === 'undo' || act === 'restart') {
+					if (!may[act]) continue;
+					f = act === 'undo' ? playUndo() : playRestart(); if (bad(f)) return f; f = settle(); if (bad(f)) return f; continue;
+				}
+				if (act !== 'tick' && !(act >= 0 && act <= 4)) continue;
+				script.dir = act === 'tick' ? -1 : act;
+			}
+			const roll = script ? 1 : r.uniform();
 			if (may.undo && roll < 0.03) { f = playUndo(); if (bad(f)) return f; f = settle(); if (bad(f)) return f; continue; }
-			if (may.restart && (roll < 0.037 || idle > 40)) {
+			if (may.restart && (roll < 0.037 || idle > 40) && !script) {
 				idle = 0;
 				f = playRestart(); if (bad(f)) return f; f = settle(); if (bad(f)) return f; continue;
 			}
-			if (idle > 40) break;
+			if (idle > 40 && !script) break;
 
 			// Choose what the player does. The choice may look at the original's board; the fast side never sees it.
 			let dir, coord, id, text;
-			if (may.tick && r.uniform() < 0.35) { dir = -1; text = 'tick'; }
+			if (script) { dir = script.dir; text = dir < 0 ? 'tick' : DIRS[dir]; }
+			else if (may.tick && r.uniform() < 0.35) { dir = -1; text = 'tick'; }
 			else if (this.usesMouse && (drag || r.uniform() < 0.6)) {
 				const m = this.mouse;
 				if (drag && drag.left > 0) {	// on to a neighbouring cell with the button held
@@ -321,13 +363,13 @@ class Match {
 					const way = r.below(4), x = Math.floor(drag.coord / level.height) + [0, -1, 0, 1][way], y = drag.coord % level.height + [-1, 0, 1, 0][way];
 					if (x < 0 || y < 0 || x >= level.width || y >= level.height) continue;
 					const c = y + x * level.height;
-					if (m.stops && this.blocked(O.board(), c)) continue;
+					if (m.stops && this.blocked(oBoard(), c)) continue;
 					drag.coord = coord = c; dir = 5; id = drag.id;
 				} else if (drag) {	// let go
 					coord = drag.coord; dir = 5; id = drag.up; drag = null;
 					if (id === undefined) continue;
 				} else {
-					coord = this.pickCell(O.board(), cells, r);
+					coord = this.pickCell(oBoard(), cells, r);
 					const buttons = [];
 					if (m.left !== undefined || m.clicks) buttons.push(0);
 					if (m.right !== undefined || m.clicks) buttons.push(1);
@@ -385,7 +427,25 @@ class Match {
 				stats.moveChecks++;
 			}
 		}
-		stats.draws += oStream.n;
+		stats.draws += now ? now.draws : 0;
+		if (f !== -1) {
+			// Random play seldom wins, so ask both about made-up boards too: the last one with
+			// some kinds of objects taken out everywhere, which makes many win conditions true.
+			const count = O.state.objectCount, made = new Int32Array(oBoard());
+			for (let n = 0; n < 6; n++) {
+				const board = new Int32Array(made), keep = new Int32Array(stride).fill(-1), few = r.below(2);
+				for (let k = 0; k < count; k++) if (r.below(few ? 4 : 2) === 0) keep[k >> 5] &= ~(1 << (k & 31));
+				for (let i = 0; i < board.length; i++) if (n % 3 !== 2 || r.below(2)) board[i] &= keep[i % stride];
+				let want, got;
+				if (playing) want = tape.next().won;
+				else { O.board().set(board); want = O.won(); if (tape) tape.add(0, 0, { won: want, draws: 0 }); }
+				try { fast.b.load(board); got = !!fast.b.won(); } catch (e) { return describe(`fast engine's won() threw: ${e.stack || e}`); }
+				stats.wonChecks++;
+				if (want) stats.wonTrue++;
+				if (want !== got) return describe(`won() on a made-up board says ${got}, the original's win conditions say ${want}`);
+			}
+		}
+		if (script) script.won = f !== -1 && !!(f & F.WIN), script.level = level.index + 1;
 		return null;
 	}
 
@@ -435,9 +495,69 @@ function boardHash(board, level) {
 	return (a >>> 0) * 2097152 + ((b >>> 0) & 2097151);
 }
 
+// ---- what the original did, kept so that it need not be run again ----
+// Three numbers a turn: flags with what the player may do next, the board's 53-bit hash, random numbers drawn.
+class Tape {
+	constructor(file, key) {
+		this.file = file; this.key = key; this.data = []; this.at = 0;
+		this.playing = false;
+		try {
+			const all = zlib.gunzipSync(fs.readFileSync(file)), nl = all.indexOf(10), head = JSON.parse(all.subarray(0, nl).toString());
+			if (head.key !== key) return;
+			const body = all.subarray(nl + 1);
+			this.data = new Float64Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.length));
+			this.ruleHits = head.ruleHits;
+			this.playing = true;
+		} catch (e) { /* none yet */ }
+	}
+	add(flags, hash, now) {
+		const m = now.may || {};
+		this.data.push(flags * 64 + (now.againing ? 1 : 0) + (now.won ? 2 : 0) + (m.undo ? 4 : 0) + (m.restart ? 8 : 0) + (m.tick ? 16 : 0) + (m.action ? 32 : 0), hash, now.draws);
+	}
+	next() {
+		if (this.at >= this.data.length) throw new Error('the recording is shorter than the game');
+		const a = this.data[this.at], bits = a % 64, hash = this.data[this.at + 1], draws = this.data[this.at + 2];
+		this.at += 3;
+		return { flags: Math.floor(a / 64), hash, draws, againing: !!(bits & 1), won: !!(bits & 2), may: { undo: !!(bits & 4), restart: !!(bits & 8), tick: !!(bits & 16), action: !!(bits & 32) } };
+	}
+	save(ruleHits) {
+		fs.mkdirSync(path.dirname(this.file), { recursive: true });
+		const body = new Float64Array(this.data), tmp = `${this.file}.${process.pid}`;
+		fs.writeFileSync(tmp, zlib.gzipSync(Buffer.concat([Buffer.from(JSON.stringify({ key: this.key, ruleHits }) + '\n'), Buffer.from(body.buffer)]), { level: 1 }));
+		fs.renameSync(tmp, this.file);
+	}
+}
+let codeKey = null;
+function tapeFor(task, match, options) {
+	if (!options.cache || match.broken || match.compileError) return null;
+	const sha = (...parts) => { const h = crypto.createHash('sha1'); for (const p of parts) h.update(p); return h.digest('hex'); };
+	if (!codeKey) codeKey = sha(...ENGINE_FILES.map(f => fs.readFileSync(path.join(ROOT, f))), fs.readFileSync(path.join(__dirname, '..', 'lib', 'engine.js')), fs.readFileSync(path.join(__dirname, 'match_original.js')),
+		// the parts of this file that decide what is played and what is written down
+		Match.toString(), Stream.toString(), Tape.toString(), hash.toString(), boardHash.toString(), JSON.stringify([AGAIN_CAP, REARRANGED, CHUNK, JUDGED]));
+	const what = JSON.stringify([task.game, options.seed, task.chunk, task.moves]);
+	return new Tape(path.join(options.cache, `${sha(what)}.gz`), sha(codeKey, what, match.source));
+}
+
+// ---- the sessions people recorded for the engine's own tests ----
+let sessions = null;
+function recordedSessions() {
+	if (sessions) return sessions;
+	sessions = [];
+	for (const [file, name] of [['testdata.js', 'testdata'], ['plus_testdata.js', 'plus_testdata']]) {
+		const text = fs.readFileSync(path.join(ROOT, 'src', 'tests', 'resources', file), 'utf8');
+		const found = text.match(/^\s*(?:var|const|let)\s+(\w+)\s*=/m);
+		const data = require('vm').runInNewContext(`${text}\n;${found ? found[1] : name}`);
+		for (const [title, [source, inputs, , level]] of data) sessions.push({ title, source, inputs: [...inputs], level: level || 0 });
+	}
+	return sessions;
+}
+const RECORDED = 'recorded session ';
+const sourceOf = name => name.startsWith(RECORDED) ? recordedSessions()[Number(name.slice(RECORDED.length))].source.replace(/\r\n?/g, '\n') : corpus.read(name);
+const titleOf = source => (source.match(/^\s*title\s+(.*)$/im) || ['', ''])[1].trim().toLowerCase();
+
 const newStats = () => ({
 	episodes: 0, moves: 0, turns: 0, againTurns: 0, changedMoves: 0, changedTurns: 0, mouseMoves: 0, ticks: 0, undos: 0, restarts: 0, draws: 0,
-	left: 0, looped: 0, loopedDiffers: 0, leftEarly: 0, endlessAgain: 0, originalCrashed: 0, jumps: 0, moveChecks: 0,
+	left: 0, looped: 0, loopedDiffers: 0, leftEarly: 0, endlessAgain: 0, originalCrashed: 0, jumps: 0, moveChecks: 0, wonChecks: 0, wonTrue: 0,
 	flags: { WIN: 0, CANCEL: 0, RESTART: 0, CHECKPOINT: 0, UNDO: 0, MESSAGE: 0, NOSAVE: 0 }, levels: new Set(),
 });
 
@@ -447,18 +567,37 @@ function playChunk(task, options, pulse) {
 	const t0 = Date.now(), stats = newStats(), mismatches = [];
 	if (!held || held.name !== task.game) held = new Match(task.game, options);
 	const m = held;
+	let tape = tapeFor(task, m, options);
 	const done = extra => ({
 		task, stats, mismatches, ms: Date.now() - t0, levelCount: m.original ? m.original.levels.length : 0,
-		seen: m.seen ? m.seen.size : 0, ruleHits: m.original ? [...m.original.ruleHits] : [], ruleCount: m.original ? m.original.ruleLines.size : 0, ...extra,
+		seen: m.seen ? m.seen.size : 0, ruleHits: tape && tape.playing ? tape.ruleHits : m.original ? [...m.original.ruleHits] : [], fromTape: !!(tape && tape.playing), ruleCount: m.original ? m.original.ruleLines.size : 0, ...extra,
 	});
 	if (m.compileError) return done({ compileError: m.compileError });
 	if (m.broken) return done({ broken: m.broken });
 	m.seen.clear();
+	if (task.game.startsWith(RECORDED)) {
+		const s = recordedSessions()[Number(task.game.slice(RECORDED.length))], script = { level: s.level, inputs: s.inputs, at: 0 };
+		for (let n = 0; n === 0 || (script.won && script.at < script.inputs.length); n++) {
+			script.won = false;
+			const bad = m.episode(n, Infinity, stats, pulse, { script });
+			if (bad) { bad.alone = m.alone(bad); delete bad.before; mismatches.push(bad); held = null; break; }
+			if (script.level > m.original.levels[m.original.levels.length - 1].index) break;
+		}
+		return done({});
+	}
+	m.original.ruleHits.clear();
+	for (const g of m.original.state.rules.concat(m.original.state.lateRules)) for (const rule of g) rule.__hit = false;
 	for (let n = 0; stats.moves < task.moves; n++) {
 		if (n > task.moves * 4) break;	// a game whose levels end before a move can be made
 		const number = task.chunk * 1e6 + n;
-		const bad = m.episode(number, options.episode === undefined ? task.moves - stats.moves : Infinity, stats, pulse);
+		const quota = task.moves - stats.moves;
+		let bad = m.episode(number, quota, stats, pulse, { tape });
+		if (bad && tape && tape.playing) {	// once more with the original itself, to say exactly what differs
+			m.fast = m.makeFast();
+			bad = m.episode(number, quota, newStats(), pulse) || { ...bad, what: `${bad.what} (against the recording; the episode alone, with a fresh program, is fine, so something from an earlier episode matters)` };
+		}
 		if (bad) {
+			tape = null;
 			bad.alone = m.alone(bad);
 			delete bad.before;
 			mismatches.push(bad);
@@ -467,6 +606,7 @@ function playChunk(task, options, pulse) {
 			m.fast = m.makeFast();
 		}
 	}
+	if (tape && !tape.playing) tape.save([...m.original.ruleHits]);
 	return done({});
 }
 
@@ -528,6 +668,7 @@ function runTasks(tasks, options, onResult) {
 
 function makeTasks(games, options) {
 	const tasks = [];
+	if (options.recorded) return games.map(game => ({ game, chunk: 0, moves: 0 }));
 	for (const game of games) {
 		const add = (total, first) => { for (let c = 0; total > 0; c++, total -= CHUNK) tasks.push({ game, chunk: first + c, moves: Math.min(total, CHUNK) }); };
 		add(options.moves, 0);
@@ -555,6 +696,7 @@ function addUp(games, results) {
 		g.levelCount = Math.max(g.levelCount, r.levelCount);
 		if (r.task.chunk < REARRANGED) g.seen += r.seen;	// positions counted once a chunk
 		g.ms += r.ms;
+		if (r.fromTape) g.taped = (g.taped || 0) + 1;
 	}
 	const list = [...by.values()].filter(g => g.ran);
 	for (const g of list) {
@@ -576,7 +718,7 @@ function printMismatch(m, options) {
 	if (m.leftEarly) console.log(`    note: here the original's look-ahead for AGAIN itself undid a turn or left the level`);
 	if (m.alone !== undefined && m.alone !== null) console.log(`    ${m.alone ? 'This one turn alone, from the same board, goes wrong too.' : 'This turn alone, from the same board, is fine: something earlier (undo, checkpoint, left-over state) matters.'}`);
 	if (m.trace) console.log(`    rule lines that acted in the original in this turn: ${m.trace.length ? squeeze(m.trace) : 'none'}`);
-	console.log(`    again: ${command(m, options)}`);
+	if (!m.game.startsWith(RECORDED)) console.log(`    again: ${command(m, options)}`);
 }
 const squeeze = lines => {
 	const out = [];
@@ -594,8 +736,10 @@ function printSummary(list, options, seconds) {
 		console.log(`\n${title}: ${group.length} played, ${count('pass')} match, ${count('FAIL')} FAIL${count('not played') ? `, ${count('not played')} could not be played` : ''}${count('referee error') ? `, ${count('referee error')} referee errors` : ''}`);
 		console.log(`  ${fmt(sum('moves'))} moves on real levels (${fmt(sum('changedMoves'))} changed the board), ${fmt(sum('turns'))} boards compared, ${fmt(sum('againTurns'))} of them AGAIN turns`);
 		console.log(`  ${fmt(sum('moves', 'rearranged'))} more on rearranged levels (${fmt(sum('changedMoves', 'rearranged'))} changed the board), ${fmt(sum('turns', 'rearranged'))} boards compared`);
-		console.log(`  mouse ${fmt(sum('mouseMoves'))}, ticks ${fmt(sum('ticks'))}, undo ${fmt(sum('undos'))}, restart ${fmt(sum('restarts'))}, random numbers ${fmt(sum('draws'))}, checks of move() ${fmt(sum('moveChecks'))}`);
+		console.log(`  mouse ${fmt(sum('mouseMoves'))}, ticks ${fmt(sum('ticks'))}, undo ${fmt(sum('undos'))}, restart ${fmt(sum('restarts'))}, random numbers ${fmt(sum('draws'))}, checks of move() ${fmt(sum('moveChecks'))}, of won() ${fmt(sum('wonChecks'))} (${fmt(sum('wonTrue'))} of them won)`);
 		console.log(`  turns that ended in: win ${fmt(flag('WIN'))}, cancel ${fmt(flag('CANCEL'))}, restart ${fmt(flag('RESTART'))}, checkpoint ${fmt(flag('CHECKPOINT'))}, undo ${fmt(flag('UNDO'))}, message ${fmt(flag('MESSAGE'))}; left the level ${fmt(sum('left'))}`);
+		const taped = group.reduce((s, g) => s + (g.taped || 0), 0);
+		if (taped) console.log(`  the original's side of ${taped} parts was read from --cache, not run again`);
 		const levels = group.reduce((s, g) => s + g.levelCount, 0), touched = group.reduce((s, g) => s + g.real.levels.size, 0);
 		const rules = group.reduce((s, g) => s + g.ruleCount, 0), hit = group.reduce((s, g) => s + g.ruleHits.size, 0);
 		console.log(`  levels played ${fmt(touched)} of ${fmt(levels)}; rule lines that did something ${fmt(hit)} of ${fmt(rules)}; games never won ${group.filter(g => g.verdict === 'pass' && !(g.real.flags.WIN + g.rearranged.flags.WIN)).length}`);
@@ -628,6 +772,27 @@ function printSummary(list, options, seconds) {
 	return ok;
 }
 
+function printRecorded(list, options, seconds) {
+	const all = recordedSessions(), dev = new Set(corpus.devGames());
+	const secret = new Set(corpus.allGames().filter(g => !dev.has(g)).map(g => titleOf(corpus.read(g))));
+	const count = v => list.filter(g => g.verdict === v).length, sum = k => list.reduce((s, g) => s + g.real[k], 0), won = list.reduce((s, g) => s + g.real.flags.WIN, 0);
+	console.log(`Recorded sessions: ${list.length}, ${count('pass')} match, ${count('FAIL')} FAIL, ${count('not played')} could not be played`);
+	console.log(`  ${sum('moves')} moves, ${sum('changedMoves')} changed the board, ${sum('turns')} boards compared, ${won} wins in ${list.filter(g => g.real.flags.WIN).length} sessions`);
+	const reasons = new Map();
+	for (const g of list) if (g.broken) reasons.set(g.broken, (reasons.get(g.broken) || 0) + 1);
+	for (const [why, n] of reasons) console.log(`  ${n} not played: ${why}`);
+	for (const g of list.filter(x => x.verdict === 'FAIL' || x.refereeError)) {
+		const s = all[Number(g.game.slice(RECORDED.length))];
+		if (!options.namesAll && secret.has(titleOf(s.source))) { console.log(`\n  ${g.game}: ${g.verdict} (a held-back game)`); continue; }
+		console.log(`\n  "${s.title}"`);
+		if (g.compileError || g.refereeError) console.log(`  ${g.game}: ${String(g.compileError || g.refereeError).split('\n').slice(0, 3).join('\n    ')}`);
+		else printMismatch(g.mismatches[0], options);
+	}
+	const ok = !list.some(g => g.verdict === 'FAIL' || g.verdict === 'referee error');
+	console.log(`\n${ok ? 'PASS' : 'FAIL'}. ${seconds.toFixed(0)} s.`);
+	return ok;
+}
+
 function writeJson(list, options, seconds) {
 	const dev = new Set(corpus.devGames());
 	let n = 0;
@@ -655,7 +820,7 @@ function replay(options) {
 	const match = new Match(options.game, options);
 	if (match.compileError) { console.log(match.compileError); return false; }
 	if (match.broken) { console.log(match.broken); return false; }
-	const stats = newStats(), m = match.episode(options.episode, Infinity, stats, () => {}, true);
+	const stats = newStats(), m = match.episode(options.episode, Infinity, stats, () => {}, { explain: true });
 	if (!m) {
 		console.log(`Episode ${options.episode} of ${options.game}: no mismatch in ${stats.moves} moves, ${stats.turns} turns (${stats.changedMoves} moves changed the board).`);
 		return true;
@@ -692,6 +857,8 @@ function readOptions(argv) {
 		else if (a === '--game') o.game = value();
 		else if (a === '--engine') { o.engine = path.resolve(value()); o.engineGiven = true; }
 		else if (a === '--sabotage') o.sabotage = value();	// '' or 'none': the original on both sides
+		else if (a === '--cache') o.cache = path.resolve(value());
+		else if (a === '--recorded') o.recorded = true;
 		else if (a === '--backend') o.backend = value();
 		else if (a === '--json') o.json = value();
 		else if (a === '--shard') { o.shard = value().split('/').map(Number); if (!(o.shard[0] >= 1 && o.shard[0] <= o.shard[1])) throw new Error('--shard needs i/n, for example 1/4'); }
@@ -706,11 +873,17 @@ function readOptions(argv) {
 	return o;
 }
 
+const fingerprint = file => crypto.createHash('sha1').update(fs.readFileSync(file)).digest('hex').slice(0, 10);
+
 async function main() {
 	const options = readOptions(process.argv.slice(2));
 	if (options.selfTest) return require('./match_sabotage.js').selfTest(play, options);
 	if (options.sabotage === undefined && !fs.existsSync(options.engine)) throw new Error(`there is no ${options.engine} yet`);
 	let games = options.dev ? corpus.devGames() : corpus.allGames();
+	if (options.recorded) {
+		const { list, seconds } = await play(recordedSessions().map((s, i) => RECORDED + i), options);
+		return printRecorded(list, options, seconds);
+	}
 	if (options.game) {
 		games = corpus.allGames().filter(g => g === options.game || g === `${options.game}.txt`);
 		if (!games.length) throw new Error(`${options.game} is not one of the example games`);
@@ -720,7 +893,9 @@ async function main() {
 		if (!options.game) throw new Error('--episode needs --game');
 		return replay(options);
 	}
+	const print = options.sabotage === undefined ? fingerprint(options.engine) : null;
 	const { list, seconds } = await play(games, options);
+	if (print) console.log(`Fast engine ${path.relative(process.cwd(), options.engine)}, version ${print}${fingerprint(options.engine) === print ? '' : ' (the file CHANGED during the run: run it again)'}. Seed ${options.seed}.`);
 	if (options.json) writeJson(list, options, seconds);
 	return printSummary(list, options, seconds);
 }

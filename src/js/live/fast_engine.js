@@ -33,10 +33,14 @@ const STEP = { 1: 1, 2: 2, 4: 3, 8: 4, 3: 0, 15: 0, 16: 0, 18: 0, 32: 0, 64: 0 }
 
 const bits = vec => {		// the numbers of the bits set in a BitVec
 	const out = [];
-	for (let i = 0; i < vec.data.length * 32; i++) if (vec.data[i >> 5] >>> (i & 31) & 1) out.push(i);
+	for (let k = 0; k < vec.data.length; k++)
+		for (let d = vec.data[k]; d; d &= d - 1) out.push(k * 32 + 31 - Math.clz32(d & -d));
 	return out;
 };
-const isZero = vec => vec.data.every(d => d === 0);
+const isZero = vec => {
+	for (let k = 0; k < vec.data.length; k++) if (vec.data[k]) return false;
+	return true;
+};
 const isEllipsis = cell => Array.isArray(cell);
 
 // ---------------------------------------------------------------- analysis
@@ -47,7 +51,7 @@ function analyse(state) {
 	const S = state.STRIDE_OBJ, SM = state.STRIDE_MOV, layerCount = state.collisionLayers.length;
 	const meta = state.default_metadata || state.metadata;
 	const allRules = [].concat(...state.rules, ...state.lateRules);
-	const g = { state, S, SM, layerCount, meta, problem: null, usesRandom: false };
+	const g = { state, S, SM, layerCount, meta, problem: null, usesRandom: false, plans: new Map(), ruleCount: allRules.length, longestRow: 1 };
 	const fail = text => { g.problem = g.problem || text; };
 
 	g.objectCount = state.objectCount;
@@ -71,6 +75,7 @@ function analyse(state) {
 		if (rule.isRandom) g.usesRandom = true;
 		rule.patterns.forEach((row, r) => {
 			const dots = row.filter(isEllipsis).length;
+			g.longestRow = Math.max(g.longestRow, row.length);
 			if (dots > 2) fail(`The rule on line ${rule.lineNumber} has more than two ellipses in one row.`);
 			for (let c = 0; c + 1 < row.length; c++)
 				if (isEllipsis(row[c]) && isEllipsis(row[c + 1])) fail(`The rule on line ${rule.lineNumber} has two ellipses in a row.`);
@@ -83,64 +88,96 @@ function analyse(state) {
 			}
 		});
 	}
-	// engine.js would carry such a movement over into the next turn.
-	for (const group of state.lateRules) for (const rule of group) for (const row of rule.patterns) for (const cell of row)
-		if (!isEllipsis(cell) && cell.replacement && (!isZero(cell.replacement.movementsSet) || !isZero(cell.replacement.randomDirMask)))
-			fail(`The late rule on line ${rule.lineNumber} sets a movement.`);
+	// A late rule can say RANDOMDIR. engine.js then carries that movement over into the next turn.
+	g.carries = state.lateRules.some(group => group.some(rule => rule.patterns.some(row => row.some(cell =>
+		!isEllipsis(cell) && cell.replacement && !(isZero(cell.replacement.movementsSet) && isZero(cell.replacement.randomDirMask))))));
 	return g;
 }
 
 // ---------------------------------------------------------------- code generation
 
-// Writes the code for one game on one board size.
-function generate(g, W, H) {
+// Writing the code happens in two steps. plan() does the slow part once per game:
+// text in which everything that depends on the board size is left open, as $NAME or
+// as a numbered blank «12». fillIn() then settles those for one size.
+//
+// Small games get code of their own for each rule. A game with thousands of rules
+// would take seconds to compile that way, so there the rules share functions: rules
+// that differ only in their numbers use the same one and read the numbers from a
+// table. That is `tables` below.
+function plan(g, tables, H) {
 	const { state, S, SM, layerCount } = g;
-	const N = W * H, WN = Math.ceil(N / 32), OB = S * 32, MR = SM * 32;
+	const OB = S * 32, MR = SM * 32;
 	const out = [], globals = [];
 	const G = name => { globals.push(name); return name; };
 	const range = n => Array.from({ length: n }, (_, i) => i);
 	const Sr = range(S), SMr = range(SM);
 
-	// -------- where everything sits in M, in words
-	let top = 64;
-	const init = [];		// [offset, values] written once when the board is made
-	const alloc = n => { const at = top; top += n; return at; };
-	const table = values => { const at = alloc(values.length); init.push([at, values]); return at; };
-	const X = alloc(N * S);			// b.objects: what the caller sees, and the start of the turn while one runs
-	const O = alloc(N * S);			// the board being worked on
-	const V = alloc(N * SM);		// movements per cell
-	const SH = alloc(N * S);		// the board before the trial tick that decides about AGAIN
-	const MA = alloc(WN);			// cells that may have a movement
-	const PS = alloc(WN);			// where the player was at the start
-	const reach = Math.ceil(64 * H / 32) + 8;	// shifted reads may touch words next to a row of bits; the values don't matter
-	alloc(reach);
-	const BB = alloc(OB * WN);		// per object, one bit per cell
-	alloc(reach);
-	const MB = alloc(MR * WN);		// per movement bit, one bit per cell
-	alloc(reach);
-	const RA = g.hasRigid ? alloc(N * SM) : 0, RG = g.hasRigid ? alloc(N * SM) : 0;
-	const BAN = alloc(state.rules.length + 1);
-	const KEY = table(range(N).map(i => (i % H) * W + (i / H | 0)));	// place in reading order, row by row
-	const UNKEY = table(range(N).map(k => (k % W) * H + (k / W | 0)));
-	const MARK = alloc(N);
-	const XX = table(range(N).map(i => i / H | 0)), YY = table(range(N).map(i => i % H));
-	const LM = table([].concat(...state.layerMasks.map(m => Array.from(m.data))));
-	const LO_OF = table(range(OB).map(o => g.layerOf[o] | 0));
-	const STEPS = table(range(256).map(d => d in STEP ? STEP[d] : -1));
-	const DELTA = table([0, -1, 1, -H, H]);
-	const starts = new Map();		// cells where a row of this length fits, as bits
+	// -------- blanks
+	const blanks = [], blankOf = new Map();
+	const blank = (key, value) => {		// value: size => number
+		if (!blankOf.has(key)) { blankOf.set(key, blanks.length); blanks.push(value); }
+		return '«' + blankOf.get(key) + '»';
+	};
+	const numbers = new Map();
+	const fixed = v => {
+		let b = numbers.get(v);
+		if (!b) numbers.set(v, b = blank('n' + v, () => v));
+		return b;
+	};		// a number that differs from rule to rule, not from size to size
+	const stepOf = (dir, z) => ({ 1: -1, 2: 1, 4: -z.H, 8: z.H })[dir];
+	const move = (dir, steps) => steps === 0 ? '0' : blank(`d${dir},${steps}`, z => steps * stepOf(dir, z));
+	const cellAt = (i, dir, steps) => steps === 0 ? i : `${i}+${move(dir, steps)}`;
+	const word = (base, i, dir, steps, stride, s) => {
+		const at = steps === 0 ? `$${base}+${s}` : blank(`w${base},${dir},${steps},${s}`, z => z[base] + steps * stepOf(dir, z) * stride + s);
+		return `M[${at}+${stride === 1 ? i : `${i}*${stride}`}]`;
+	};
+	const statics = [], staticOf = new Map();		// tables that are the same for every size
+	const table = values => {
+		const key = values.join();
+		if (!staticOf.has(key)) { staticOf.set(key, statics.length); statics.push(values); }
+		const n = staticOf.get(key);
+		return blank('t' + n, z => z.statics[n]);
+	};
+	const startMasks = new Map();		// cells where a row of this length fits, as bits
 	const startMask = (dir, len) => {
 		const key = dir + ',' + len;
-		if (!starts.has(key)) {
-			const m = new Int32Array(WN);
-			for (let x = 0; x < W; x++) for (let y = 0; y < H; y++)
-				if (dir === 1 ? y >= len - 1 : dir === 2 ? y < H - (len - 1) : dir === 4 ? x >= len - 1 : x < W - (len - 1))
-					m[(x * H + y) >> 5] |= 1 << ((x * H + y) & 31);
-			starts.set(key, table(Array.from(m)));
-		}
-		return starts.get(key);
+		startMasks.set(key, [dir, len]);
+		return blank('s' + key, z => z.starts.get(key));
 	};
-	const deltaOf = dir => ({ 1: -1, 2: 1, 4: -H, 8: H })[dir];
+	const horizontal = dir => dir > 2;
+
+	// -------- functions, reused when the same one comes up again
+	// With `tables`, two functions that differ only in their blanks are the same one, and p says where the numbers are.
+	const cache = new Map(), instances = [], instanceOf = new Map(), callable = [];
+	function shared(prefix, params, body, hoist) {
+		if (!tables) {
+			const key = params + '|' + body;
+			if (!cache.has(key)) { cache.set(key, prefix + cache.size); out.push(`function ${cache.get(key)}(${params}){${body}}`); }
+			const name = cache.get(key);
+			return { name, ptr: '0', call: args => `${name}(${args})` };
+		}
+		const ids = [], pieces = body.split(/[«»]/);		// every second piece is the number of a blank
+		for (let i = 1; i < pieces.length; i += 2) {
+			let k = ids.indexOf(+pieces[i]);
+			if (k < 0) { k = ids.length; ids.push(+pieces[i]); }
+			pieces[i] = hoist ? 'p' + k : 'M[p+' + k + ']';
+		}
+		const text = pieces.join('');
+		const key = prefix + params + '|' + text;
+		if (!cache.has(key)) {
+			const name = prefix + cache.size;
+			cache.set(key, name);
+			out.push(`function ${name}(${params ? params + ',' : ''}p){${hoist ? ids.map((_, k) => `let p${k}=M[p+${k}]; `).join('') : ''}${text}}`);
+		}
+		const name = cache.get(key), list = ids.join();
+		let ptr = '0';
+		if (ids.length) {
+			if (!instanceOf.has(list)) { instanceOf.set(list, instances.length); instances.push(ids); }
+			const n = instanceOf.get(list);
+			ptr = blank('i' + n, z => z.instances[n]);
+		}
+		return { name, ptr, call: args => `${name}(${args ? args + ',' : ''}${ptr})` };
+	}
 
 	// -------- values that live outside the functions
 	for (const s of Sr) G('GO' + s);		// every object that is, or was this turn, on the board
@@ -157,97 +194,80 @@ function generate(g, W, H) {
 	G('SV');		// engine.js saved an undo step for this turn
 	if (g.radius !== null) { G('px0'); G('px1'); G('py0'); G('py1'); }
 
-	const cellAt = (i, off) => off === 0 ? i : off > 0 ? `${i}+${off}` : `${i}-${-off}`;
-	const word = (base, i, off, stride, s) => `M[${base + off * stride + s}+${stride === 1 ? i : `${i}*${stride}`}]`;
-
 	// -------- changing one word of one cell
 	for (const s of Sr) out.push(`function wrO${s}(i,u){
-		let t=M[${O + s}+i*${S}]^u; let b=1<<(i&31); let w=i>>5;
-		M[${O + s}+i*${S}]=u; GO${s}=GO${s}|u;
-		while(t){ M[${BB + s * 32 * WN}+ctz(t)*${WN}+w]^=b; t&=t-1; }
+		let t=M[$O+${s}+i*${S}]^u; let b=1<<(i&31); let w=$BB+${s * 32}*$WN+(i>>5);
+		M[$O+${s}+i*${S}]=u; GO${s}=GO${s}|u;
+		while(t){ M[w+ctz(t)*$WN]^=b; t&=t-1; }
 	}`);
 	for (const s of SMr) out.push(`function wrM${s}(i,u){
-		let t=M[${V + s}+i*${SM}]^u; let b=1<<(i&31); let w=i>>5;
-		M[${V + s}+i*${SM}]=u; GM${s}=GM${s}|u; M[${MA}+w]|=b;
-		while(t){ M[${MB + s * 32 * WN}+ctz(t)*${WN}+w]^=b; t&=t-1; }
+		let t=M[$V+${s}+i*${SM}]^u; let b=1<<(i&31); let w=i>>5;
+		M[$V+${s}+i*${SM}]=u; GM${s}=GM${s}|u; M[$MA+w]|=b; w=w+$MB+${s * 32}*$WN;
+		while(t){ M[w+ctz(t)*$WN]^=b; t&=t-1; }
 	}`);
 	// Matches along a row are applied row by row, but the bits come column by column.
 	out.push(`function sortL(L,n){
 		let a=0; let b=0; let v=0; let k=0;
 		if(n>16){
-			while(a<n){ M[${MARK}+M[L+a]]=1; a+=1; }
+			while(a<n){ M[$MARK+M[L+a]]=1; a+=1; }
 			a=0;
-			while(k<${N}){ v=M[${UNKEY}+k]; if(M[${MARK}+v]){ M[${MARK}+v]=0; M[L+a]=v; a+=1; } k+=1; }
+			while(k<$N){ v=M[$UNKEY+k]; if(M[$MARK+v]){ M[$MARK+v]=0; M[L+a]=v; a+=1; } k+=1; }
 			return n;
 		}
 		a=1;
 		while(a<n){
-			v=M[L+a]; k=M[${KEY}+v]; b=a;
-			while(b>0){ if(M[${KEY}+M[L+b-1]]<k)break; M[L+b]=M[L+b-1]; b-=1; }
+			v=M[L+a]; k=M[$KEY+v]; b=a;
+			while(b>0){ if(M[$KEY+M[L+b-1]]<k)break; M[L+b]=M[L+b-1]; b-=1; }
 			M[L+b]=v; a+=1;
 		}
 		return n;
 	}`);
 
-	const cache = new Map();
-	const shared = (prefix, params, body) => {		// a function, reused when the same body comes up again
-		const key = params + body;
-		if (!cache.has(key)) {
-			cache.set(key, prefix + cache.size);
-			out.push(`function ${cache.get(key)}(${params}){${body}}`);
-		}
-		return cache.get(key);
-	};
-
 	// -------- does a cell match: straight from the board
-	function cellTests(cell, i, off) {
+	function cellTests(cell, i, dir, steps) {
 		const t = [];
-		const hit = (base, stride, s, mask) => t.push(mask & (mask - 1) ? `(${word(base, i, off, stride, s)}&${mask})==${mask}` : `${word(base, i, off, stride, s)}&${mask}`);
-		for (const s of SMr) if (cell.movementsPresent.data[s]) hit(V, SM, s, cell.movementsPresent.data[s]);
-		for (const s of Sr) if (cell.objectsPresent.data[s]) hit(O, S, s, cell.objectsPresent.data[s]);
-		return t.concat(looseTests(cell, i, off, () => true));
+		const hit = (base, stride, s, mask) => { const w = word(base, i, dir, steps, stride, s), m = fixed(mask); t.push(mask & (mask - 1) ? `(${w}&${m})==${m}` : `${w}&${m}`); };
+		for (const s of SMr) if (cell.movementsPresent.data[s]) hit('V', SM, s, cell.movementsPresent.data[s]);
+		for (const s of Sr) if (cell.objectsPresent.data[s]) hit('O', S, s, cell.objectsPresent.data[s]);
+		return t.concat(looseTests(cell, i, dir, steps, () => true));
 	}
-	function looseTests(cell, i, off, want) {
+	function looseTests(cell, i, dir, steps, want) {
 		const t = [];
 		for (const any of cell.anyObjectsPresent) if (want('any', any))
-			t.push(Sr.filter(s => any.data[s]).map(s => `${word(O, i, off, S, s)}&${any.data[s]}`).join('||') || '0');
+			t.push(Sr.filter(s => any.data[s]).map(s => `${word('O', i, dir, steps, S, s)}&${fixed(any.data[s])}`).join('||') || '0');
 		if (want('missing', cell.objectsMissing))
-			for (const s of Sr) if (cell.objectsMissing.data[s]) t.push(`!(${word(O, i, off, S, s)}&${cell.objectsMissing.data[s]})`);
-		for (const s of SMr) if (cell.movementsMissing.data[s]) t.push(`!(${word(V, i, off, SM, s)}&${cell.movementsMissing.data[s]})`);
+			for (const s of Sr) if (cell.objectsMissing.data[s]) t.push(`!(${word('O', i, dir, steps, S, s)}&${fixed(cell.objectsMissing.data[s])})`);
+		for (const s of SMr) if (cell.movementsMissing.data[s]) t.push(`!(${word('V', i, dir, steps, SM, s)}&${fixed(cell.movementsMissing.data[s])})`);
 		return t;
 	}
 	const all = tests => tests.length ? tests.map(t => `(${t})`).join('&&') : '1';
 
 	// -------- does a cell match: 32 cells at once
-	function shifted(base, w, off) {
-		const q = Math.floor(off / 32), r = off - q * 32;
-		const at = k => `M[${base + k}+${w}]`;
-		return { r, lo: at(q), hi: at(q + 1) };
-	}
-	// The part of a cell's conditions that is quick to test on whole words.
+	// The part of a cell's conditions that is quick to test on whole words. Rows of bits are named O5 or M12.
 	function bitTerms(cell, desperate) {
 		const small = desperate ? 1000 : 6;
 		const f = { need: [], any: [], not: [], any_done: new Set(), missing_done: false };
-		for (const b of bits(cell.movementsPresent)) f.need.push(MB + b * WN);
-		for (const o of bits(cell.objectsPresent)) f.need.push(BB + o * WN);
+		for (const b of bits(cell.movementsPresent)) f.need.push('M' + b);
+		for (const o of bits(cell.objectsPresent)) f.need.push('O' + o);
 		for (const any of cell.anyObjectsPresent) {
 			const list = bits(any);
-			if (list.length && list.length <= small) { f.any.push(list.map(o => BB + o * WN)); f.any_done.add(any); }
+			if (list.length && list.length <= small) { f.any.push(list.map(o => 'O' + o)); f.any_done.add(any); }
 		}
 		const not = bits(cell.objectsMissing).filter(o => o < g.objectCount);
-		if (not.length <= 3) { f.not = not.map(o => BB + o * WN); f.missing_done = true; }
+		if (not.length <= 3) { f.not = not.map(o => 'O' + o); f.missing_done = true; }
 		return f;
 	}
-	function bitExpr(f, w, off) {
-		const parts = side => {
-			const p = f.need.map(b => side(shifted(b, w, off)));
-			for (const a of f.any) p.push('(' + a.map(b => side(shifted(b, w, off))).join('|') + ')');
-			for (const b of f.not) p.push('~' + side(shifted(b, w, off)));
-			return p.join('&');
-		};
+	const rowOfBits = (name, z) => (name[0] === 'M' ? z.MB : z.BB) + name.slice(1) * z.WN;
+	function bitExpr(f, dir, steps) {
 		if (!f.need.length && !f.any.length && !f.not.length) return null;
-		const r = shifted(0, w, off).r;
-		return r === 0 ? parts(x => x.lo) : `(((${parts(x => x.lo)})>>>${r})|((${parts(x => x.hi)})<<${32 - r}))`;
+		const parts = more => {
+			const at = name => `M[${steps === 0 ? blank('r' + name, z => rowOfBits(name, z)) : blank(`r${name},${dir},${steps}`, z => rowOfBits(name, z) + Math.floor(steps * stepOf(dir, z) / 32))}${more}+w]`;
+			return f.need.map(at).concat(f.any.map(a => '(' + a.map(at).join('|') + ')'), f.not.map(b => '~' + at(b))).join('&');
+		};
+		// Bit b of the result is about the cell `steps` further on, so shift that far, across words.
+		if (((steps * stepOf(dir, { H })) & 31) === 0) return parts('');
+		const r = z => (steps * stepOf(dir, z)) & 31;
+		return `(((${parts('')})>>>${blank(`a${dir},${steps}`, r)})|((${parts('+1')})<<${blank(`b${dir},${steps}`, z => 32 - r(z))}))`;
 	}
 	const rank = cell => {		// lower: rarer, so test it first
 		if (!isZero(cell.movementsPresent)) return 0;
@@ -259,84 +279,77 @@ function generate(g, W, H) {
 	// Collects the cells where `cells` ([{cell, at}], at = steps from the start) match.
 	// len is the number of cells that must fit on the board. Leaves them in M[L...], returns how many.
 	function gatherBody(cells, dir, len, local, justOne) {
-		const d = deltaOf(dir);
 		const sorted = cells.slice().sort((a, b) => rank(a.cell) - rank(b.cell));
 		const desperate = sorted.every(c => rank(c.cell) >= 5000);
-		let c = `M[${startMask(dir, len)}+w]`, loose = [], close = '';
-		let code = 'let n=0; let w=0; let c=0; let i=0; while(w<' + WN + '){ ';
+		let loose = [], close = '';
+		let code = 'let n=0; let w=0; let c=0; let i=0; while(w<$WN){ ';
 		const steps = [];
 		for (const { cell, at } of sorted) {
 			const f = bitTerms(cell, desperate);
-			const e = bitExpr(f, 'w', at * d);
+			const e = bitExpr(f, dir, at);
 			if (e) steps.push(e);
-			loose = loose.concat(looseTests(cell, 'i', at * d, (kind, x) => kind === 'any' ? !f.any_done.has(x) : !f.missing_done));
+			loose = loose.concat(looseTests(cell, 'i', dir, at, (kind, x) => kind === 'any' ? !f.any_done.has(x) : !f.missing_done));
 		}
-		code += `c=${c}${steps.length ? '&' + steps[0] : ''}; `;
+		code += `c=M[${startMask(dir, len)}+w]${steps.length ? '&' + steps[0] : ''}; `;
 		for (const e of steps.slice(1)) { code += `if(c){ c=c&${e}; `; close += '}'; }
 		if (local) {		// LOCAL_RADIUS: only near the player
 			const e = len - 1;
-			loose.unshift(`M[${XX}+i]>=px0${dir === 4 ? '+' + e : ''}`, `M[${XX}+i]<px1${dir === 8 ? '-' + e : ''}`,
-				`M[${YY}+i]>=py0${dir === 1 ? '+' + e : ''}`, `M[${YY}+i]<py1${dir === 2 ? '-' + e : ''}`);
+			loose.unshift(`M[$XX+i]>=px0${dir === 4 ? '+' + e : ''}`, `M[$XX+i]<px1${dir === 8 ? '-' + e : ''}`,
+				`M[$YY+i]>=py0${dir === 1 ? '+' + e : ''}`, `M[$YY+i]<py1${dir === 2 ? '-' + e : ''}`);
 		}
 		const add = justOne ? 'return 1;' : 'M[L+n]=i; n+=1;';
 		if (justOne && !loose.length) code += 'if(c)return 1; ';
 		else code += `while(c){ i=(w<<5)+ctz(c); c&=c-1; ${loose.length ? `if(${all(loose)}){${add}}` : add} } `;
 		code += close + ' w+=1; } ';
 		if (justOne) return code + 'return 0;';
-		if (dir > 2 && H > 1) code += 'if(n>1)sortL(L,n); ';
+		if (horizontal(dir)) code += 'if(n>1)sortL(L,n); ';
 		return code + 'return n;';
 	}
 
 	// One row [ a | b | ... | c ] of a rule: how to find it, how to check it again, where its cells are.
 	function makeRow(rule, k, justOne) {
-		const row = rule.patterns[k], dir = rule.direction, d = deltaOf(dir);
+		const row = rule.patterns[k], dir = rule.direction;
 		const dots = row.map((c, j) => isEllipsis(c) ? j : -1).filter(j => j >= 0);
 		const len = row.length - dots.length;
-		const r = { stride: 1 + dots.length, cells: [], cap: N };
+		const r = { stride: 1 + dots.length, cells: [], cap: z => z.N };
 		// Each cell sits at i + steps*d + (gap lengths so far)*d.
 		row.forEach((cell, j) => { if (!isEllipsis(cell)) { const gaps = dots.filter(x => x < j).length; r.cells.push({ cell, at: j - gaps, gaps }); } });
 		if (!dots.length) {
 			const local = g.radius !== null && !rule.isGlobal;
-			r.gather = shared('G', 'L', gatherBody(r.cells, dir, len, local, justOne));
-		} else {
-			const first = r.cells.filter(c => c.gaps === 0), mid = r.cells.filter(c => c.gaps === 1), end = r.cells.filter(c => c.gaps === 2);
-			const find = shared('G', 'L', gatherBody(first, dir, len, false, false));
-			// The rest of the row can't match anywhere if it needs something that isn't there; possible() has checked that.
-			const span = Math.max(1, (dir > 2 ? W : H) - len + 1);
-			r.cap = dots.length === 1 ? N * span : N * (span * (span + 1) / 2);
-			const kmax = { 1: `M[${YY}+i]-${len - 2}`, 2: `${H - len + 1}-M[${YY}+i]`, 4: `M[${XX}+i]-${len - 2}`, 8: `${W - len + 1}-M[${XX}+i]` }[dir].replace('--', '+');
-			const tests = (cells, v) => all([].concat(...cells.map(c => cellTests(c.cell, v, c.at * d))));
-			const starts = alloc(N);
-			let body = `let m=${find}(${starts}); let n=0; let a=0; let i=0; let j=0; let k=0; let kk=0; let q=0; let z=0;
-				while(a<m){ i=M[${starts}+a]; a+=1; kk=${kmax}; k=0; j=i;
-				while(k<kk){ if(${tests(mid, 'j')}){ `;
-			if (dots.length === 1) body += justOne ? 'return 1;' : 'M[L+n]=i; M[L+n+1]=k; n+=2;';
-			else body += `q=0; z=j; while(k+q<kk){ if(${tests(end, 'z')}){ ${justOne ? 'return 1;' : 'M[L+n]=i; M[L+n+1]=k; M[L+n+2]=q; n+=3;'} } q+=1; z=z+${d}; }`;
-			body += ` } k+=1; j=j+${d}; } } return ${justOne ? '0' : dots.length === 1 ? 'n>>1' : '(n/3)'};`;
-			r.gather = shared('G', 'L', body);
+			r.gather = shared('G', 'L', gatherBody(r.cells, dir, len, local, justOne), true);
+			return r;
 		}
+		const first = r.cells.filter(c => c.gaps === 0), mid = r.cells.filter(c => c.gaps === 1), end = r.cells.filter(c => c.gaps === 2);
+		const find = shared('G', 'L', gatherBody(first, dir, len, false, false), true);
+		r.cap = z => { const span = Math.max(1, (horizontal(dir) ? z.W : z.H) - len + 1); return dots.length === 1 ? z.N * span : z.N * (span * (span + 1) / 2); };
+		const kmax = { 1: `M[$YY+i]-(${len - 2})`, 2: `$H-${len - 1}-M[$YY+i]`, 4: `M[$XX+i]-(${len - 2})`, 8: `$W-${len - 1}-M[$XX+i]` }[dir];
+		const tests = (cells, v) => all([].concat(...cells.map(c => cellTests(c.cell, v, dir, c.at))));
+		let body = `let m=${find.call('$STARTS')}; let n=0; let a=0; let i=0; let j=0; let k=0; let kk=0; let q=0; let z=0;
+			while(a<m){ i=M[$STARTS+a]; a+=1; kk=${kmax}; k=0; j=i;
+			while(k<kk){ if(${tests(mid, 'j')}){ `;
+		if (dots.length === 1) body += justOne ? 'return 1;' : 'M[L+n]=i; M[L+n+1]=k; n+=2;';
+		else body += `q=0; z=j; while(k+q<kk){ if(${tests(end, 'z')}){ ${justOne ? 'return 1;' : 'M[L+n]=i; M[L+n+1]=k; M[L+n+2]=q; n+=3;'} } q+=1; z=z+${move(dir, 1)}; }`;
+		body += ` } k+=1; j=j+${move(dir, 1)}; } } return ${justOne ? '0' : dots.length === 1 ? 'n>>1' : '(n/3)'};`;
+		r.gather = shared('G', 'L', body);
 		return r;
 	}
 
 	// -------- can the rule match at all, judging by what is on the board
 	function needs(rule) {
-		const o = new Int32Array(S), m = new Int32Array(SM), any = [];
+		const o = new Int32Array(S), m = new Int32Array(SM), any = [], seen = new Set();
 		for (const row of rule.patterns) for (const cell of row) {
 			if (isEllipsis(cell)) continue;
 			for (const s of Sr) o[s] |= cell.objectsPresent.data[s];
 			for (const s of SMr) m[s] |= cell.movementsPresent.data[s];
-			for (const a of cell.anyObjectsPresent) any.push(a);
+			for (const a of cell.anyObjectsPresent) if (!seen.has(a.data.join())) { seen.add(a.data.join()); any.push(Array.from(a.data)); }
 		}
 		return { o, m, any };
 	}
 	function possible(rule) {
-		const { o, m, any } = needs(rule), t = [], seen = new Set();
+		const { o, m, any } = needs(rule), t = [];
 		for (const s of SMr) if (m[s]) t.push(m[s] & (m[s] - 1) ? `(GM${s}&${m[s]})==${m[s]}` : `GM${s}&${m[s]}`);
 		for (const s of Sr) if (o[s]) t.push(o[s] & (o[s] - 1) ? `(GO${s}&${o[s]})==${o[s]}` : `GO${s}&${o[s]}`);
-		for (const a of any) {
-			const e = Sr.filter(s => a.data[s]).map(s => `GO${s}&${a.data[s]}`).join('||') || '0';
-			if (!seen.has(e)) { seen.add(e); t.push(e); }
-		}
+		for (const a of any) t.push(Sr.filter(s => a[s]).map(s => `GO${s}&${a[s]}`).join('||') || '0');
 		return all(t);
 	}
 
@@ -350,27 +363,27 @@ function generate(g, W, H) {
 		const mClear = intsOf(to.movementsClear).map((x, s) => x | to.movementsLayerMask.data[s]), mSet = intsOf(to.movementsSet);
 		const pick = bits(to.randomEntityMask);
 		const layers = range(layerCount).filter(l => to.randomDirMask.data[l >> 2] >>> ((l & 3) * 8) & 1);
-		let oC = oClear.map(String), oS = oSet.map(String), mC = mClear.map(String), mS = mSet.map(String);
+		const text = v => v === 0 ? '0' : fixed(v);
+		// what to keep and what to add, per word
+		let oK = oClear.map(x => x === 0 ? null : fixed(~x)), oS = oSet.map(text), mK = mClear.map(x => x === 0 ? null : fixed(~x)), mS = mSet.map(text);
 		if (pick.length) {
-			code += `r=M[${table(pick)}+rnd(${pick.length})]; l=M[${LO_OF}+r]; `;
-			for (const s of Sr) code += `xs${s}=${oSet[s]}; xc${s}=${oClear[s]}|M[${LM + s}+l*${S}]; `;
+			code += `r=M[${table(pick)}+rnd(${fixed(pick.length)})]; l=M[$LAYER+r]; `;
+			for (const s of Sr) code += `xs${s}=${fixed(oSet[s])}; xc${s}=${fixed(~oClear[s])}&~M[$LM+${s}+l*${S}]; `;
 			for (const s of Sr) code += S === 1 ? `xs0=xs0|(1<<r); ` : `if((r>>5)==${s})xs${s}=xs${s}|(1<<(r&31)); `;
-			for (const s of SMr) code += `yc${s}=${mClear[s]}; if((l>>2)==${s})yc${s}=yc${s}|(255<<((l&3)*8)); `;
-			oC = Sr.map(s => 'xc' + s); oS = Sr.map(s => 'xs' + s); mC = SMr.map(s => 'yc' + s);
+			for (const s of SMr) code += `yc${s}=${fixed(~mClear[s])}; if((l>>2)==${s})yc${s}=yc${s}&~(255<<((l&3)*8)); `;
+			oK = Sr.map(s => 'xc' + s); oS = Sr.map(s => 'xs' + s); mK = SMr.map(s => 'yc' + s);
 		}
 		if (layers.length) {
-			for (const s of SMr) code += `ys${s}=${mSet[s]}; `;
+			for (const s of SMr) code += `ys${s}=${fixed(mSet[s])}; `;
 			for (const l of layers) code += `ys${l >> 2}=ys${l >> 2}|(1<<(rnd(4)+${(l & 3) * 8})); `;
 			mS = SMr.map(s => 'ys' + s);
 		}
-		const change = (base, stride, s, clear, set, fn) => {
-			if (clear === '0' && set === '0') return;
-			const now = word(base, 'c', 0, stride, s);
-			const keep = clear === '0' ? 't' : /^-?\d+$/.test(clear) ? `(t&${~Number(clear)})` : `(t&~${clear})`;
-			code += `t=${now}; u=${keep}${set === '0' ? '' : '|' + set}; if(t!=u){ ${fn}${s}(c,u); ch=1; } `;
+		const change = (base, stride, s, keep, set, fn) => {
+			if (keep === null && set === '0') return;
+			code += `t=${word(base, 'c', 1, 0, stride, s)}; u=${keep === null ? 't' : `(t&${keep})`}${set === '0' ? '' : '|' + set}; if(t!=u){ ${fn}${s}(c,u); ch=1; } `;
 		};
-		for (const s of Sr) change(O, S, s, oC[s], oS[s], 'wrO');
-		for (const s of SMr) change(V, SM, s, mC[s], mS[s], 'wrM');
+		for (const s of Sr) change('O', S, s, oK[s], oS[s], 'wrO');
+		for (const s of SMr) change('V', SM, s, mK[s], mS[s], 'wrM');
 		if (rule.isRigid) code += rigidMark(rule, to);
 		return code;
 	}
@@ -388,10 +401,11 @@ function generate(g, W, H) {
 			for (let l = 0; l < layerCount; l++) if (l >> 2 === s) m |= (index + 1) << ((l & 3) * 8);
 			return m & layer[s];
 		});
-		const lacks = (base, masks) => SMr.filter(s => masks[s]).map(s => `(${word(base, 'c', 0, SM, s)}&${masks[s]})!=${masks[s]}`).join('||');
-		const a = lacks(RG, mark), b = lacks(RA, layer);
+		const at = (base, s) => word(base, 'c', 1, 0, SM, s);
+		const lacks = (base, masks) => SMr.filter(s => masks[s]).map(s => `(${at(base, s)}&${fixed(masks[s])})!=${fixed(masks[s])}`).join('||');
+		const a = lacks('RG', mark), b = lacks('RA', layer);
 		if (!a || !b) return '';
-		return `if((${a})&&(${b})){ ch=1; ${SMr.filter(s => layer[s]).map(s => `${word(RG, 'c', 0, SM, s)}|=${mark[s]}; ${word(RA, 'c', 0, SM, s)}|=${layer[s]}; `).join('')}} `;
+		return `if((${a})&&(${b})){ ch=1; ${SMr.filter(s => layer[s]).map(s => `${at('RG', s)}|=${fixed(mark[s])}; ${at('RA', s)}|=${fixed(layer[s])}; `).join('')}} `;
 	}
 
 	const gotos = [];
@@ -411,132 +425,205 @@ function generate(g, W, H) {
 		}
 		// A cancel or restart wipes what other rules queued, and then keeps them out.
 		if (has('cancel') || has('restart')) code += 'CQ=0; CC=0; ';
-		if (has('goto')) { gotos.push(cmds.find(c => c[0] === 'goto')[1]); code += `if(!(CQ&${F.GOTO}))GT=${gotos.length}; `; }
-		if (flags) code += `CQ=CQ|${flags}; `;
+		if (has('goto')) { gotos.push(cmds.find(c => c[0] === 'goto')[1]); code += `if(!(CQ&${F.GOTO}))GT=${fixed(gotos.length)}; `; }
+		if (flags) code += `CQ=CQ|${fixed(flags)}; `;
 		if (has('cancel') && pushed > 1) code += 'CC=1; ';
-		if (sub !== null) code += `GS=${Number(sub) + 1}; `;
+		if (sub !== null) code += `GS=${fixed(Number(sub) + 1)}; `;
 		return code ? `if(!(CQ&${has('cancel') ? F.CANCEL : F.CANCEL | F.RESTART})){ ${code}} ` : '';
 	}
 
 	// -------- a rule: find every match, apply them in order. Returns whether it changed anything.
-	let listTop = 0;		// lists of matches; rules don't overlap in time, so they share the room
-	const LISTS = 'LISTS';
-	function placeRows(rule, rows) {
-		let at = 0;
-		for (const r of rows) { r.at = at; at += r.cap * r.stride + 4; }
-		listTop = Math.max(listTop, at);
+	const listSizes = [];		// lists of matches; rules don't overlap in time, so they share the room
+	let serial = 0;
+	function placeRows(rows) {
+		rows.forEach((r, k) => {
+			const before = rows.slice(0, k);
+			r.list = k === 0 ? '$LISTS' : before.every(b => b.stride === 1) ? blank('l' + k, z => z.LISTS + k * (z.N + 4)) : blank('L' + serial++, z => z.LISTS + before.reduce((a, b) => a + b.cap(z) * b.stride + 4, 0));
+		});
+		listSizes.push(z => rows.reduce((a, b) => a + b.cap(z) * b.stride + 4, 0));
 	}
 	const changesSomething = rule => rule.hasReplacements && rule.patterns.some(row => row.some(c => !isEllipsis(c) && c.replacement));
-	const rowVars = (r, k) => [`i${k}`].concat(r.stride > 1 ? [`a${k}`] : [], r.stride > 2 ? [`b${k}`] : []);
-	function rowPlaces(r, k, d) {		// the text for where each cell of the row is
-		const names = [`i${k}`, `j${k}`, `z${k}`];
-		return r.cells.map(c => ({ cell: c.cell, base: names[c.gaps], off: c.at * d }));
-	}
-	const readRow = (r, k, d, index) => {
-		const at = `${LISTS}+${r.at}+${index}` + (r.stride > 1 ? `*${r.stride}` : '');
+	const rowPlaces = (r, k) => r.cells.map(c => ({ cell: c.cell, base: [`i${k}`, `j${k}`, `z${k}`][c.gaps], at: c.at }));	// where each cell of the row is
+	const readRow = (r, k, dir, index) => {
+		const at = `${r.list}+${index}` + (r.stride > 1 ? `*${r.stride}` : '');
 		let code = `i${k}=M[${at}]; `;
-		if (r.stride > 1) code += `j${k}=i${k}+M[${at}+1]*${d}; `;
-		if (r.stride > 2) code += `z${k}=j${k}+M[${at}+2]*${d}; `;
+		if (r.stride > 1) code += `j${k}=i${k}+M[${at}+1]*${move(dir, 1)}; `;
+		if (r.stride > 2) code += `z${k}=j${k}+M[${at}+2]*${move(dir, 1)}; `;
 		return code;
 	};
 	const rowLocals = rows => rows.map((r, k) => `let n${k}=0; let x${k}=0; let i${k}=0; ${r.stride > 1 ? `let j${k}=0; ` : ''}${r.stride > 2 ? `let z${k}=0; ` : ''}`).join('');
-	const applyRows = (rule, rows, d) => rows.map((r, k) => rowPlaces(r, k, d).map(p => replaceCell(rule, p.cell, cellAt(p.base, p.off))).join('')).join('');
-	const recheck = (rows, d) => all([].concat(...rows.map((r, k) => [].concat(...rowPlaces(r, k, d).map(p => cellTests(p.cell, p.base, p.off))))));
+	const applyRows = (rule, rows) => rows.map((r, k) => rowPlaces(r, k).map(p => replaceCell(rule, p.cell, cellAt(p.base, rule.direction, p.at))).join('')).join('');
+	function recheck(rule, rows) {
+		return rows.map((r, k) => {
+			const names = [`i${k}`, `j${k}`, `z${k}`].slice(0, r.stride);
+			const tests = [].concat(...rowPlaces(r, 9).map(p => cellTests(p.cell, p.base, rule.direction, p.at)));
+			return shared('T', names.map(n => n[0] + '9').join(), `if(${all(tests)})return 1; return 0;`).call(names.join());
+		}).join('&&');
+	}
 
 	function makeRule(rule) {
-		const d = deltaOf(rule.direction), changes = changesSomething(rule);
+		const changes = changesSomething(rule);
 		const rows = rule.patterns.map((_, k) => makeRow(rule, k, !changes));
-		if (!changes) return shared('R', '', rows.map(r => `if(!${r.gather}(0))return 0; `).join('') + queue(rule) + 'return 0;');
-		placeRows(rule, rows);
+		if (!changes) return shared('R', '', rows.map(r => `if(!${r.gather.call('0')})return 0; `).join('') + queue(rule) + 'return 0;');
+		placeRows(rows);
 		let code = scratch(rule) + rowLocals(rows) + (rows.length > 1 ? 'let first=1; ' : '');
-		rows.forEach((r, k) => { code += `n${k}=${r.gather}(${LISTS}+${r.at}); if(!n${k})return 0; `; });
+		rows.forEach((r, k) => { code += `n${k}=${r.gather.call(r.list)}; if(!n${k})return 0; `; });
 		// The last row turns slowest. Every match but the very first is checked again before use.
-		const isFirst = rows.length > 1 ? 'first' : 'x0==0';
-		let inner = `if(${isFirst}||${recheck(rows, d)}){ ${applyRows(rule, rows, d)}} ${rows.length > 1 ? 'first=0; ' : ''}`;
-		rows.forEach((r, k) => { inner = `x${k}=0; while(x${k}<n${k}){ ${readRow(r, k, d, `x${k}`)}${inner} x${k}+=1; } `; });
+		let inner = `if(${rows.length > 1 ? 'first' : 'x0==0'}||${recheck(rule, rows)}){ ${applyRows(rule, rows)}} ${rows.length > 1 ? 'first=0; ' : ''}`;
+		rows.forEach((r, k) => { inner = `x${k}=0; while(x${k}<n${k}){ ${readRow(r, k, rule.direction, `x${k}`)}${inner} x${k}+=1; } `; });
 		return shared('R', '', code + inner + queue(rule) + 'return ch;');
 	}
 
-	// -------- a group of rules, repeated until nothing changes
-	let serial = 0;
-	function makeGroup(group) {
+	// RANDOM: one of all the matches of all the rules is used.
+	function makeRandomGroup(group) {
+		const parts = group.map(rule => {
+			const rows = rule.patterns.map((_, k) => makeRow(rule, k, false));
+			placeRows(rows);
+			const count = shared('C', '', `let n=1; let k=0; ` + rows.map(r => `k=${r.gather.call(r.list)}; if(!k)return 0; n=n*k; `).join('') + 'return n;');
+			let use = scratch(rule) + rowLocals(rows);
+			rows.forEach((r, k) => { use += `n${k}=${r.gather.call(r.list)}; x${k}=v%n${k}; v=v/n${k}; ${readRow(r, k, rule.direction, `x${k}`)}`; });
+			const apply = shared('U', 'v', use + applyRows(rule, rows) + queue(rule) + 'return ch;');
+			return { count, apply, cond: possible(rule) };
+		});
 		const name = 'g' + serial++;
-		if (group[0].isRandom) return makeRandomGroup(name, group);
-		const fns = group.map(makeRule), cond = group.map(possible);
+		let code = 'let v=0; let n=0; ' + parts.map((p, i) => `let c${i}=0; if(${p.cond}){ c${i}=${p.count.call('')}; n=n+c${i}; } `).join('');
+		code += 'if(!n)return 0; v=rnd(n); ';
+		parts.forEach((p, i) => { code += `if(v<c${i})return ${p.apply.call('v')}; v=v-c${i}; `; });
+		out.push(`function ${name}(${tables ? 'p' : ''}){${code} return 0;}`);
+		return { name, cond: null };
+	}
+	// -------- a group of rules, repeated until nothing changes
+	function makeGroup(group) {
+		if (group[0].isRandom) return makeRandomGroup(group);
+		const fns = group.map(makeRule);
+		if (tables) return { fns };
+		const name = 'g' + serial++, cond = group.map(possible);
 		let code = 'let any=0; let k=0; ';
 		if (group.length === 1) {
 			// The caller has already tested `possible`.
-			code += group[0].isOnce ? `${fns[0]}(); return 0;`
-				: `while(${fns[0]}()){ any=1; k+=1; if(k>=200){ LO=1; break; } if(!(${cond[0]}))break; } return any;`;
+			code += group[0].isOnce ? `${fns[0].call('')}; return 0;`
+				: `while(${fns[0].call('')}){ any=1; k+=1; if(k>=200){ LO=1; break; } if(!(${cond[0]}))break; } return any;`;
 			out.push(`function ${name}(){${code}}`);
 			return { name, cond: cond[0] };
 		}
 		// n counts the rules in a row that did nothing.
 		code += 'let n=-1; let p=1; while(p){ k+=1; if(k>200){ LO=1; break; } p=0; ';
 		group.forEach((rule, i) => {
-			code += `if((${cond[i]})&&${fns[i]}()){ n=0; ${rule.isOnce ? '' : 'p=1; any=1; '}}else{ n+=1; if(n==${group.length}){ if(p)continue; break; } } `;
+			code += `if((${cond[i]})&&${fns[i].call('')}){ n=0; ${rule.isOnce ? '' : 'p=1; any=1; '}}else{ n+=1; if(n==${group.length}){ if(p)continue; break; } } `;
 		});
 		out.push(`function ${name}(){${code}} return any;}`);
 		return { name, cond: null };
 	}
-	// RANDOM: one of all the matches of all the rules is used.
-	function makeRandomGroup(name, group) {
-		const parts = group.map(rule => {
-			const d = deltaOf(rule.direction), rows = rule.patterns.map((_, k) => makeRow(rule, k, false));
-			placeRows(rule, rows);
-			const count = shared('C', '', `let n=1; let k=0; ` + rows.map(r => `k=${r.gather}(${LISTS}+${r.at}); if(!k)return 0; n=n*k; `).join('') + 'return n;');
-			let use = scratch(rule) + rowLocals(rows);
-			rows.forEach((r, k) => { use += `n${k}=${r.gather}(${LISTS}+${r.at}); x${k}=v%n${k}; v=v/n${k}; ${readRow(r, k, d, `x${k}`)}`; });
-			const apply = shared('U', 'v', use + applyRows(rule, rows, d) + queue(rule) + 'return ch;');
-			return { count, apply, cond: possible(rule) };
-		});
-		let code = 'let v=0; let k=0; let n=0; ' + parts.map((p, i) => `let c${i}=0; if(${p.cond}){ c${i}=${p.count}(); n=n+c${i}; } `).join('');
-		code += 'if(!n)return 0; v=rnd(n); ';
-		parts.forEach((p, i) => { code += `if(v<c${i})return ${p.apply}(v); v=v-c${i}; `; });
-		out.push(`function ${name}(){${code} return 0;}`);
-		return { name, cond: null };
-	}
 
 	// -------- all groups of the early or the late rules
+	// What each rule of a group can't do without, one thing per rule: if none of it is there, skip the group.
+	function guardOf(group) {
+		const m = new Int32Array(SM), o = new Int32Array(S);
+		for (const rule of group) {
+			const need = needs(rule), mb = bits({ data: need.m }), ob = bits({ data: need.o });
+			if (mb.length) m[mb[0] >> 5] |= 1 << (mb[0] & 31);
+			else if (ob.length) { const r = ob.reduce((a, b) => g.commonness[b] < g.commonness[a] ? b : a); o[r >> 5] |= 1 << (r & 31); }
+			else if (need.any.length) for (const s of Sr) o[s] |= need.any[0][s];
+			else return null;
+		}
+		return { m, o };
+	}
+	function joinGuards(list) {
+		if (list.some(x => !x)) return null;
+		const m = new Int32Array(SM), o = new Int32Array(S);
+		for (const x of list) { for (const s of SMr) m[s] |= x.m[s]; for (const s of Sr) o[s] |= x.o[s]; }
+		return { m, o };
+	}
+	const guardText = x => x && (SMr.filter(s => x.m[s]).map(s => `GM${s}&${x.m[s]}`).concat(Sr.filter(s => x.o[s]).map(s => `GO${s}&${x.o[s]}`)).map(t => `(${t})`).join('||') || '0');
+
+	// Records for `tables`: per rule, per group and per block of groups, read by step() and span().
+	const records = [];		// [ints or blanks], placed one after the other
+	const addRecord = list => { records.push(list); const n = records.length - 1; return blank('R' + n, z => z.records[n]); };
+	const guardInts = x => x ? [0, ...x.m, ...x.o] : [1, ...SMr.map(() => 0), ...Sr.map(() => 0)];
+	const RULE = 4 + SM + S, GROUP = 5 + SM + S, BLOCKS = 3 + SM + S;
+	function fnNumber(name) { let i = callable.indexOf(name); if (i < 0) { i = callable.length; callable.push(name); } return i; }
+	if (tables) {
+		const guard = (at, first) => `${`M[${at}+${first}]`}||${SMr.map(s => `(GM${s}&M[${at}+${first + 1 + s}])`).concat(Sr.map(s => `(GO${s}&M[${at}+${first + 1 + SM + s}])`)).join('||')}`;
+		out.push(`function anyOk(p){ let n=M[p]; p+=1; while(n){ if(!(${Sr.map(s => `(GO${s}&M[p+${s}])`).join('||')}))return 0; p+=${S}; n-=1; } return 1; }`);
+		// A group: count, first rule, function of a random group, its flag for failed rigid groups, guard
+		out.push(`function group(gp){
+			let c=M[gp]; let r=0; let e=0; let any=0; let k=0; let n=-1; let p=1; let a=0;
+			if(M[gp+2]>=0)return call(M[gp+2],0);
+			e=M[gp+1]+c*${RULE};
+			while(p){
+				k+=1; if(k>200){ LO=1; break; }
+				p=0; r=M[gp+1];
+				while(r<e){
+					a=0;
+					if(${SMr.map(s => `(M[r+${4 + s}]&~GM${s})==0`).concat(Sr.map(s => `(M[r+${4 + SM + s}]&~GO${s})==0`)).join('&&')}){
+						if(M[r+2]==0||anyOk(M[r+2]))a=call(M[r],M[r+1]);
+					}
+					if(a){ n=0; if(!M[r+3]){ p=1; any=1; } }
+					else{ n+=1; if(n==c)break; }
+					r+=${RULE};
+				}
+			}
+			return any; }`);
+		out.push(`function one(gp){
+			if(!(${guard('gp', 4)}))return 0;
+			${g.hasRigid ? 'if(M[gp+3]){ if(M[M[gp+3]])return 0; }' : ''}
+			return group(gp); }`);
+		// Blocks: first group, number of groups, spare, guard
+		out.push(`function span(b,e){
+			let P=0; let i=0; let n=0;
+			while(b<e){
+				if(${guard('b', 2)}){ i=M[b]; n=M[b+1]; while(n){ P=P|one(i); i+=${GROUP}; n-=1; } }
+				b+=${BLOCKS};
+			}
+			return P; }`);
+	}
+
 	function makePass(name, groups, loopPoint, early) {
-		const made = groups.map(makeGroup);
-		const banned = i => early && g.hasRigid && state.rigidGroups[i] ? `!M[${BAN + i}]&&` : '';
-		const guard = i => {
-			// one thing each rule of the group can't do without
-			const m = new Int32Array(SM), o = new Int32Array(S);
-			for (const rule of groups[i]) {
-				const need = needs(rule), mb = bits({ data: need.m }), ob = bits({ data: need.o });
-				if (mb.length) m[mb[0] >> 5] |= 1 << (mb[0] & 31);
-				else if (ob.length) { const r = ob.reduce((a, b) => g.commonness[b] < g.commonness[a] ? b : a); o[r >> 5] |= 1 << (r & 31); }
-				else if (need.any.length) for (const s of Sr) o[s] |= need.any[0].data[s];
-				else return null;
-			}
-			return { m, o };
-		};
-		const guardText = list => {
-			if (list.some(x => !x)) return null;
-			const m = new Int32Array(SM), o = new Int32Array(S);
-			for (const x of list) { for (const s of SMr) m[s] |= x.m[s]; for (const s of Sr) o[s] |= x.o[s]; }
-			return SMr.filter(s => m[s]).map(s => `GM${s}&${m[s]}`).concat(Sr.filter(s => o[s]).map(s => `GO${s}&${o[s]}`)).map(t => `(${t})`).join('||') || '0';
-		};
-		const guards = groups.map((_, i) => guard(i));
-		const call = i => {
-			const cond = made[i].cond || guardText([guards[i]]);
-			const t = banned(i) + (cond ? `(${cond})` : '1');
-			return `if(${t})P=P|${made[i].name}(); `;
-		};
-		// Groups from a to b, in blocks that are skipped whole when nothing in them can match.
-		const BLOCK = 12;
-		const blocks = (a, b) => {
-			let code = '';
-			for (let i = a; i < b; i += BLOCK) {
-				const e = Math.min(b, i + BLOCK), body = 'let P=0; ' + range(e - i).map(j => call(i + j)).join('') + 'return P;';
-				const fn = 's' + serial++, t = guardText(guards.slice(i, e));
-				out.push(`function ${fn}(){${body}}`);
-				code += `${t ? `if(${t})` : ''}P=P|${fn}(); `;
-			}
-			return code;
-		};
+		const made = groups.map(makeGroup), guards = groups.map(guardOf);
+		const canBan = i => early && g.hasRigid && state.rigidGroups[i];
+		let call, blocks;
+		if (tables) {
+			const rules = addRecord([].concat(...groups.map((group, i) => group[0].isRandom ? [] : [].concat(...group.map((rule, k) => {
+				const need = needs(rule), f = made[i].fns[k];
+				const any = need.any.length ? table([need.any.length].concat(...need.any)) : 0;
+				return [fnNumber(f.name), f.ptr, any, rule.isOnce ? 1 : 0, ...need.m, ...need.o];
+			})))));
+			let at = 0;
+			const id = +rules.slice(1, -1);
+			const first = addRecord([].concat(...groups.map((group, i) => {
+				const random = group[0].isRandom, from = at;
+				if (!random) at += group.length * RULE;
+				return [group.length, blank(`${name}r${from}`, z => blanks[id](z) + from), random ? fnNumber(made[i].name) : -1, canBan(i) ? blank('ban' + i, z => z.BAN + i) : 0, ...guardInts(guards[i])];
+			})));
+			const gid = +first.slice(1, -1);
+			call = i => `P=P|one(${blank(`${name}g${i}`, z => blanks[gid](z) + i * GROUP)}); `;
+			blocks = (a, b) => {
+				if (a >= b) return '';
+				const BLOCK = 12, list = [];
+				for (let i = a; i < b; i += BLOCK) {
+					const e = Math.min(b, i + BLOCK);
+					list.push(blank(`${name}g${i}`, z => blanks[gid](z) + i * GROUP), e - i, ...guardInts(joinGuards(guards.slice(i, e))));
+				}
+				const from = addRecord(list);
+				return `P=P|span(${from},${from}+${list.length}); `;
+			};
+		} else {
+			call = i => {
+				const cond = made[i].cond || guardText(guards[i]);
+				return `if(${canBan(i) ? `!M[$BAN+${i}]&&` : ''}${cond ? `(${cond})` : '1'})P=P|${made[i].name}(); `;
+			};
+			// Groups from a to b, in blocks that are skipped whole when nothing in them can match.
+			blocks = (a, b) => {
+				const BLOCK = 12;
+				let code = '';
+				for (let i = a; i < b; i += BLOCK) {
+					const e = Math.min(b, i + BLOCK), fn = 's' + serial++, t = guardText(joinGuards(guards.slice(i, e)));
+					out.push(`function ${fn}(){let P=0; ${range(e - i).map(j => call(i + j)).join('')}return P;}`);
+					code += `${t ? `if(${t})` : ''}P=P|${fn}(); `;
+				}
+				return code;
+			};
+		}
 		const radius = g.radius === null ? '' : 'near(); ';
 		const n = groups.length, jumps = Object.keys(loopPoint).map(Number).filter(k => loopPoint[k] >= 0 && k <= n).sort((a, b) => a - b);
 		const usesSub = groups.some(group => group.some(rule => rule.commands.some(c => c[0] === 'gosub')));
@@ -563,7 +650,6 @@ function generate(g, W, H) {
 		};
 		const END = table(range(n + 1).map(findEnd));
 		const JUMP = table(range(n + 1).map(k => loopPoint[k] >= 0 ? loopPoint[k] : -1));
-		const STACK = alloc(GOSUB_DEPTH + 4);
 		const pick = (a, b) => b - a === 1 ? `{ let P=0; ${call(a)} return P; }` : `if(i<${(a + b) >> 1})${pick(a, (a + b) >> 1)}else ${pick((a + b) >> 1, b)}`;
 		out.push(`function ${name}_do(i){${n ? pick(0, n) : ''} return 0;}`);
 		out.push(`function ${name}(){${radius}
@@ -575,26 +661,27 @@ function generate(g, W, H) {
 				}else{
 					if(GS>0){
 						if(sp>=${GOSUB_DEPTH}){ ER=1; GS=0; return 0; }
-						M[${STACK}+sp]=i; sp+=1; i=GS-1; e=M[${END}+i]; GS=0;
+						M[$STACK+sp]=i; sp+=1; i=GS-1; e=M[${END}+i]; GS=0;
 					}else{
 						i+=1;
 						if(i==e&&P&&M[${JUMP}+i]>=0){ i=M[${JUMP}+i]; P=0; k+=1; if(k>200){ LO=1; return 0; } }
-						while(i==e&&sp>0){ sp-=1; i=M[${STACK}+sp]; e=M[${END}+i]; i+=1; }
+						while(i==e&&sp>0){ sp-=1; i=M[$STACK+sp]; e=M[${END}+i]; i+=1; }
 					}
 				}
 			}
 			return 0;}`);
 	}
 
-	const anyOf = (list, w) => list.length ? list.map(o => `M[${BB + o * WN}+${w}]`).join('|') : '0';
-	const eachBit = (words, body) => `w=0; while(w<${WN}){ c=${words}; while(c){ i=(w<<5)+ctz(c); c&=c-1; ${body} } w+=1; } `;
+	const objectRow = (o, w) => `M[$BB+${o}*$WN+${w}]`;
+	const anyOf = (list, w) => list.length ? list.map(o => objectRow(o, w)).join('|') : '0';
+	const eachBit = (words, body) => `w=0; while(w<$WN){ c=${words}; while(c){ i=(w<<5)+ctz(c); c&=c-1; ${body} } w+=1; } `;
 
 	if (g.radius !== null) out.push(`function near(){
 		let w=0; let c=0;
 		px0=0; px1=0; py0=0; py1=0;
-		while(w<${WN}){ c=${anyOf(g.playerObjects, 'w')}; if(c){ c=(w<<5)+ctz(c);
-			${Number.isNaN(g.radius) ? '' : `px0=M[${XX}+c]-${g.radius}; if(px0<0)px0=0; px1=M[${XX}+c]+${g.radius + 1}; if(px1>${W})px1=${W};
-			py0=M[${YY}+c]-${g.radius}; if(py0<0)py0=0; py1=M[${YY}+c]+${g.radius + 1}; if(py1>${H})py1=${H};`} return 0; } w+=1; }
+		while(w<$WN){ c=${anyOf(g.playerObjects, 'w')}; if(c){ c=(w<<5)+ctz(c);
+			${Number.isNaN(g.radius) ? '' : `px0=M[$XX+c]-${g.radius}; if(px0<0)px0=0; px1=M[$XX+c]+${g.radius + 1}; if(px1>$W)px1=$W;
+			py0=M[$YY+c]-${g.radius}; if(py0<0)py0=0; py1=M[$YY+c]+${g.radius + 1}; if(py1>$H)py1=$H;`} return 0; } w+=1; }
 		return 0;}`);
 
 	makePass('early', state.rules, state.loopPoint, true);
@@ -605,23 +692,24 @@ function generate(g, W, H) {
 	// asks for a fresh one per movement sound. The third time it gets the buffer back that it
 	// was still using, which undoes the layers already moved in this cell. SOUNDS counts those.
 	const soundCount = range(OB).map(() => 0);
-	state.sfx_MovementMasks.forEach((list, layer) => list.forEach(fx => { soundCount[fx.objId]++; }));
+	state.sfx_MovementMasks.forEach(list => list.forEach(fx => { soundCount[fx.objId]++; }));
 	const quirk = soundCount.reduce((a, b) => a + b, 0) > 2;
 	const SOUNDS = table(soundCount);
+	const STEPS = table(range(256).map(d => d in STEP ? STEP[d] : -1));
 	out.push(`function moveOne(i,lay,dm){
 		let k=M[${STEPS}+dm]; let j=0; let a=0;
 		if(k<0){ ER=1; return 0; }
-		if(k==1){ if(M[${YY}+i]==0)return 0; }
-		if(k==2){ if(M[${YY}+i]==${H - 1})return 0; }
-		if(k==3){ if(i<${H})return 0; }
-		if(k==4){ if(i>=${N - H})return 0; }
-		j=i+M[${DELTA}+k];
-		if(dm<16){ if(${Sr.map(s => `(M[${O + s}+j*${S}]&M[${LM + s}+lay*${S}])`).join('||')})return 0; }
-		${Sr.map(s => `a=M[${O + s}+i*${S}]&M[${LM + s}+lay*${S}]; if(a){
-			${quirk ? `k=a; while(k){ QC=QC+M[${SOUNDS + s * 32}+ctz(k)]; k&=k-1; }` : ''}
-			if(i!=j){ wrO${s}(i,M[${O + s}+i*${S}]&~a); wrO${s}(j,M[${O + s}+j*${S}]|a); } }`).join('\n')}
+		if(k==1){ if(M[$YY+i]==0)return 0; }
+		if(k==2){ if(M[$YY+i]==$H-1)return 0; }
+		if(k==3){ if(i<$H)return 0; }
+		if(k==4){ if(i>=$N-$H)return 0; }
+		j=i+M[$DELTA+k];
+		if(dm<16){ if(${Sr.map(s => `(M[$O+${s}+j*${S}]&M[$LM+${s}+lay*${S}])`).join('||')})return 0; }
+		${Sr.map(s => `a=M[$O+${s}+i*${S}]&M[$LM+${s}+lay*${S}]; if(a){
+			${quirk ? `k=a; while(k){ QC=QC+M[${SOUNDS}+${s * 32}+ctz(k)]; k&=k-1; }` : ''}
+			if(i!=j){ wrO${s}(i,M[$O+${s}+i*${S}]&~a); wrO${s}(j,M[$O+${s}+j*${S}]|a); } }`).join('\n')}
 		return 1;}`);
-	const mv = s => word(V, 'i', 0, SM, s);
+	const mv = s => word('V', 'i', 1, 0, SM, s);
 	out.push(`function repo(i){
 		let moved=0; let t=0; let l=0; let dm=0; let q=0; ${SMr.map(s => `let m${s}=${mv(s)}; `).join('')}
 		QC=0;
@@ -629,60 +717,62 @@ function generate(g, W, H) {
 			${quirk ? 'q=QC; ' : ''}if(moveOne(i,${s * 4}+(l>>3),dm)){
 				${quirk ? `if((QC/3)!=(q/3)){ ${SMr.map(x => `m${x}=${mv(x)}; `).join('')}}` : ''}
 				m${s}&=~(dm<<l); moved=1; } }`).join('\n')}
-		if(moved){ ${SMr.map(s => `if(m${s}!=${mv(s)})wrM${s}(i,m${s}); `).join('')} if(!(${SMr.map(s => 'm' + s).join('|')}))M[${MA}+(i>>5)]&=~(1<<(i&31)); }
+		if(moved){ ${SMr.map(s => `if(m${s}!=${mv(s)})wrM${s}(i,m${s}); `).join('')} if(!(${SMr.map(s => 'm' + s).join('|')}))M[$MA+(i>>5)]&=~(1<<(i&31)); }
 		return moved;}`);
-	const rigidGroups = g.hasRigid ? table(range(256).map(i => i > 0 && state.rigidGroupIndex_to_GroupIndex[i - 1] !== undefined ? state.rigidGroupIndex_to_GroupIndex[i - 1] : state.rules.length)) : 0;
+	const rigidGroups = g.hasRigid ? table(range(256).map(i => i > 0 && state.rigidGroupIndex_to_GroupIndex[i - 1] !== undefined ? state.rigidGroupIndex_to_GroupIndex[i - 1] : state.rules.length)) : '0';
 	out.push(`function resolve(){
 		let moved=1; let w=0; let c=0; let i=0; let undo=0; let j=0; let z=0;
-		while(moved){ moved=0; ${eachBit(`M[${MA}+w]`, 'moved=moved|repo(i);')}}
+		while(moved){ moved=0; ${eachBit(`M[$MA+w]`, 'moved=moved|repo(i);')}}
 		if(ER)return 0;
-		${eachBit(`M[${MA}+w]`, (g.hasRigid ? `z=0; ${SMr.map(s => `if(!z){ j=${mv(s)}&${word(RA, 'i', 0, SM, s)}; if(j){ z=1;
-			j=(${word(RG, 'i', 0, SM, s)}>>>(ctz(j)&24))&255; j=M[${rigidGroups}+j];
-			if(!M[${BAN}+j]){ M[${BAN}+j]=1; undo=1; if(j==${state.rules.length})ER=1; } } } `).join('')}` : '')
+		${eachBit(`M[$MA+w]`, (g.hasRigid ? `z=0; ${SMr.map(s => `if(!z){ j=${mv(s)}&${word('RA', 'i', 1, 0, SM, s)}; if(j){ z=1;
+			j=(${word('RG', 'i', 1, 0, SM, s)}>>>(ctz(j)&24))&255; j=M[${rigidGroups}+j];
+			if(!M[$BAN+j]){ M[$BAN+j]=1; undo=1; if(j==${state.rules.length})ER=1; } } } `).join('')}` : '')
 			+ SMr.map(s => `if(${mv(s)})wrM${s}(i,0); `).join(''))}
-		w=0; while(w<${WN}){ M[${MA}+w]=0; w+=1; }
-		${g.hasRigid ? `w=0; while(w<${N * SM}){ M[${RA}+w]=0; M[${RG}+w]=0; w+=1; }` : ''}
+		w=0; while(w<$WN){ M[$MA+w]=0; w+=1; }
+		${g.hasRigid ? `w=0; while(w<$N*${SM}){ M[$RA+w]=0; M[$RG+w]=0; w+=1; }` : ''}
 		${SMr.map(s => `GM${s}=0; `).join('')}
 		return undo;}`);
 
 	// -------- the input: give the player, or whatever was clicked, a movement
-	const push = (i, o, d) => `${Sr.map(s => `t=${o(s)}; while(t){ l=M[${LO_OF + s * 32}+ctz(t)]; t&=t-1; ${SM === 1 ? `u0=u0|(${d}<<(l*8)); ` : SMr.map(x => `if((l>>2)==${x})u${x}=u${x}|(${d}<<((l&3)*8)); `).join('')}} `).join('')}
-		${SMr.map(s => `if(u${s})wrM${s}(${i},u${s}|${word(V, i, 0, SM, s)}); `).join('')}`;
+	const push = (i, o, d) => `${Sr.map(s => `t=${o(s)}; while(t){ l=M[$LAYER+${s * 32}+ctz(t)]; t&=t-1; ${SM === 1 ? `u0=u0|(${d}<<(l*8)); ` : SMr.map(x => `if((l>>2)==${x})u${x}=u${x}|(${d}<<((l&3)*8)); `).join('')}} `).join('')}
+		${SMr.map(s => `if(u${s})wrM${s}(${i},u${s}|${word('V', i, 1, 0, SM, s)}); `).join('')}`;
 	const pm = intsOf(state.playerMask);
 	out.push(`function begin(dir,coord,obj){
 		let w=0; let c=0; let i=0; let t=0; let l=0; let d=0; ${SMr.map(s => `let u${s}=0; `).join('')}
-		if(obj>=0){ ${Sr.map(s => `if((obj>>5)==${s})wrO${s}(coord,${word(O, 'coord', 0, S, s)}|(1<<(obj&31))); `).join('')}}
+		if(obj>=0){ ${Sr.map(s => `if((obj>>5)==${s})wrO${s}(coord,${word('O', 'coord', 1, 0, S, s)}|(1<<(obj&31))); `).join('')}}
 		if(dir>=0&&dir<5){
 			d=dir==0?1:dir==1?4:dir==2?2:dir==3?8:16;
-			${eachBit(anyOf(g.playerObjects, 'w'), `${SMr.map(s => `u${s}=0; `).join('')}${push('i', s => pm[s] ? `${word(O, 'i', 0, S, s)}&${pm[s]}` : '0', 'd')}`)}
+			${eachBit(anyOf(g.playerObjects, 'w'), `${SMr.map(s => `u${s}=0; `).join('')}${push('i', s => pm[s] ? `${word('O', 'i', 1, 0, S, s)}&${pm[s]}` : '0', 'd')}`)}
 		}
-		${g.clicks ? `if(dir==6||dir==7){ d=dir==6?32:64; ${push('coord', s => word(O, 'coord', 0, S, s), 'd')} }` : ''}
+		${g.clicks ? `if(dir==6||dir==7){ d=dir==6?32:64; ${push('coord', s => word('O', 'coord', 1, 0, S, s), 'd')} }` : ''}
 		return 0;}`);
 
 	// -------- one turn's worth of rules. Returns 1 if it gave up on failing rigid groups. back: where the start of the turn is kept.
-	const eachWord = body => `k=0; while(k<${N}){ ${Sr.map(body).join('')}k+=1; } `;
-	const at = (base, s, k = 'k') => `M[${base + s}+${S === 1 ? k : k + '*' + S}]`;
+	out.push(`function wipe(){		// forget all movements
+		let w=0; let c=0; let i=0;
+		${eachBit(`M[$MA+w]`, SMr.map(s => `if(${mv(s)})wrM${s}(i,0); `).join(''))}
+		w=0; while(w<$WN){ M[$MA+w]=0; w+=1; }
+		return 0;}`);
+	const eachWord = body => `k=0; while(k<$N){ ${Sr.map(body).join('')}k+=1; } `;
+	const at = (base, s, k = 'k', stride = S) => `M[${base}+${s}+${stride === 1 ? k : k + '*' + stride}]`;
 	out.push(`function run(dir,coord,obj,back){
 		let n=0; let undo=0; let k=0;
 		CQ=0; CC=0; ${SMr.map(s => `GM${s}=0; `).join('')}
-		${g.hasRigid ? `while(k<${state.rules.length + 1}){ M[${BAN}+k]=0; k+=1; }` : ''}
+		${g.carries ? `while(k<$N){ ${SMr.map(s => `GM${s}=GM${s}|${at('$V', s, 'k', SM)}; ${at('$VS', s, 'k', SM)}=${at('$V', s, 'k', SM)}; `).join('')}k+=1; } k=0;` : ''}
+		${g.hasRigid ? `while(k<${state.rules.length + 1}){ M[$BAN+k]=0; k+=1; }` : ''}
 		begin(dir,coord,obj);
 		while(1){
 			n+=1; early(); undo=resolve();
-			if(ER){ ${SMr.map(() => '').join('')}wipe(); return 0; }
+			if(ER){ wipe(); return 0; }
 			${g.hasRigid ? `if(undo){
-				${eachWord(s => `if(${at(O, s)}!=M[back+${s}+k*${S}])wrO${s}(k,M[back+${s}+k*${S}]); `)}
+				${eachWord(s => `if(${at('$O', s)}!=${at('back', s)})wrO${s}(k,${at('back', s)}); `)}
+				${g.carries ? `k=0; while(k<$N){ ${SMr.map(s => `if(${at('$V', s, 'k', SM)}!=${at('$VS', s, 'k', SM)})wrM${s}(k,${at('$VS', s, 'k', SM)}); `).join('')}k+=1; }` : ''}
 				begin(dir,coord,obj); CQ=0; CC=0;
 				if(n<250)continue;
 			}else{ late(); }
-			if(n>=250){ late(); wipe(); return 1; }` : 'late(); '}
+			if(n>=250){ late(); ${g.carries ? '' : 'wipe(); '}return 1; }` : 'late(); '}
 			break;
 		}
-		return 0;}`);
-	out.splice(out.length - 1, 0, `function wipe(){		// forget all movements
-		let w=0; let c=0; let i=0;
-		${eachBit(`M[${MA}+w]`, SMr.map(s => `if(${mv(s)})wrM${s}(i,0); `).join(''))}
-		w=0; while(w<${WN}){ M[${MA}+w]=0; w+=1; }
 		return 0;}`);
 
 	// -------- win conditions
@@ -692,7 +782,7 @@ function generate(g, W, H) {
 		const side = (mask, aggr) => {
 			const list = bits(mask);
 			if (!aggr && list.length === OB) return 'all';
-			if (aggr) return list.length ? '(' + list.map(o => `M[${BB + o * WN}+w]`).join('&') + ')' : '-1';
+			if (aggr) return list.length ? '(' + list.map(o => objectRow(o, 'w')).join('&') + ')' : '-1';
 			const real = list.filter(o => o < g.objectCount);
 			return real.length ? '(' + anyOf(real, 'w') + ')' : '0';
 		};
@@ -702,45 +792,50 @@ function generate(g, W, H) {
 		// anything in x has an object in it, so "all cells" adds nothing
 		const hit = kind === 1 ? (y === 'all' ? '0' : `${x}&~${y}`) : (y === 'all' ? x : `${x}&${y}`);
 		const inside = x === '-1' ? `M[${startMask(1, 1)}+w]&` : '';
-		return `w=0; c=0; while(w<${WN}){ c=c|(${inside}${hit}); w+=1; } if(${kind === 0 ? '!c' : 'c'})return 0; `;
+		return `w=0; c=0; while(w<$WN){ c=c|(${inside}${hit}); w+=1; } if(${kind === 0 ? '!c' : 'c'})return 0; `;
 	});
 	out.push(`function wonNow(){ let w=0; let c=0; ${tests.length ? tests.join('') + 'return 1;' : 'return 0;'}}`);
 
 	// -------- a whole turn, as procInp does it
 	out.push(`function syncIn(){		// work from what the caller left in b.objects
 		let k=0; let a=0; ${Sr.map(s => `let g${s}=0; `).join('')}
-		${eachWord(s => `a=${at(X, s)}; g${s}=g${s}|a; if(a!=${at(O, s)})wrO${s}(k,a); `)}
+		${eachWord(s => `a=${at('$X', s)}; g${s}=g${s}|a; if(a!=${at('$O', s)})wrO${s}(k,a); `)}
 		${Sr.map(s => `GO${s}=g${s}; `).join('')}
 		return 0;}`);
-	const same = (p, q) => `k=0; while(k<${N * S}){ if(M[${p}+k]!=M[${q}+k])break; k+=1; } `;
+	// restoreLevel clears only the first N words of the movements, however many words a cell has.
+	const back = g.carries ? 'drop(); ' : '';
+	if (g.carries) out.push(`function drop(){ let k=0; while(k<$N){ if(M[$V+k]){ ${SMr.map(s => `if(k%${SM}==${s})wrM${s}((k/${SM}),0); `).join('')}} k+=1; } return 0; }`);
+	const same = (p, q) => `k=0; while(k<$N*${S}){ if(M[${p}+k]!=M[${q}+k])break; k+=1; } `;
+	const everything = body => `k=0; while(k<$N*${S}){ ${body} k+=1; } `;
+	const copy = (to, from) => everything(`M[${to}+k]=M[${from}+k];`);
 	out.push(`function wonBoard(){ syncIn(); PRE=0; return wonNow(); }`);
 	// mode 1: a win doesn't count; 2: a restart is ignored (both while a level is starting)
 	out.push(`function turn(dir,coord,obj,mode){
 		let k=0; let q=0; let fl=0; let gave=0; let again=0; let c=0; let changed=0; let draws=0; let sub=0;
 		ER=0; SV=0; k=1;
-		if(PRE&&dir==-1){ ${same(X, SH)} k=k!=${N * S}?1:0; }
+		if(PRE&&dir==-1){ ${same('$X', '$SH')} k=k!=$N*${S}?1:0; }
 		if(k){
 			GT=0; LO=0; syncIn();
-			${g.requirePlayerMove ? `k=0; while(k<${WN}){ M[${PS}+k]=${anyOf(g.playerObjects, 'k')}; k+=1; }` : ''}
-			gave=run(dir,coord,obj,${X}); q=CQ; c=CC;
+			${g.requirePlayerMove ? `k=0; while(k<$WN){ M[$PS+k]=${anyOf(g.playerObjects, 'k')}; k+=1; }` : ''}
+			gave=run(dir,coord,obj,$X); q=CQ; c=CC;
 		}else{ gave=PR; q=PQ; c=PE; }
 		PRE=0; fl=LO?${F.LOOPED}:0;
 		if(ER){ GS=0; return ${F.CRASH}; }
-		if(gave)return ${F.LOOPED};
-		if(q&${F.UNDO})return fl|${F.UNDO};
+		if(gave){ ${back}return ${F.LOOPED}; }
+		if(q&${F.UNDO}){ ${back}return fl|${F.UNDO}; }
 		if(q&${F.GOTO})return fl|${F.GOTO};
 		if(q&${F.LINK})return fl|${F.LINK};
 		${g.requirePlayerMove ? `if(dir>=0){		// REQUIRE_PLAYER_MOVEMENT: some cell must have lost its player
 			k=0; again=0; changed=0;
-			while(k<${WN}){ again=again|M[${PS}+k]; changed=changed|(M[${PS}+k]&~(${anyOf(g.playerObjects, 'k')})); k+=1; }
-			if(again&&!changed)return fl;
+			while(k<$WN){ again=again|M[$PS+k]; changed=changed|(M[$PS+k]&~(${anyOf(g.playerObjects, 'k')})); k+=1; }
+			if(again&&!changed){ ${back}return fl; }
 			again=0;
 		}` : ''}
 		fl=fl|(q&${F.MESSAGE});
-		if(q&${F.CANCEL})return fl|${F.CANCEL};
+		if(q&${F.CANCEL}){ ${back}return fl|${F.CANCEL}; }
 		if(q&${F.RESTART}){ if(!(mode&2))return fl|${F.RESTART}; }
 		if(q&${F.QUIT})return ${F.QUIT}|(fl&${F.LOOPED});
-		${same(X, O)} changed=k!=${N * S}?1:0;
+		${same('$X', '$O')} changed=k!=$N*${S}?1:0;
 		if(changed&&dir!=-1&&!(q&${NOSAVE}))SV=1;
 		if((q&${F.RESTART})==0){
 			if(!(mode&1)){ if(q&${F.WIN})fl=fl|${F.WIN}; else if(wonNow())fl=fl|${F.WIN}; }
@@ -748,12 +843,13 @@ function generate(g, W, H) {
 				fl=fl|(q&${F.CHECKPOINT});
 				if((q&${F.AGAIN})&&changed){
 					// AGAIN only counts if another tick would do something, so engine.js tries it out.
-					${eachWord(s => `${at(SH, s)}=${at(O, s)}; `)}
+					${copy('$SH', '$O')}
 					draws=RC; sub=LO; LO=0; k=GT; GT=0;
-					gave=run(-1,0,-1,${SH});
+					gave=run(-1,0,-1,$SH);
 					if(ER){ GS=0; return ${F.CRASH}; }
-					if(gave)again=0;
+					if(gave){ ${back}again=0; }
 					else if(CQ&${F.UNDO}){
+						${back}
 						GT=0; LO=sub;
 						// It really does undo: what comes back is the start of this turn, if that was saved.
 						if(SV)return fl|${F.AGAIN};
@@ -761,45 +857,94 @@ function generate(g, W, H) {
 					}
 					else if(CQ&${F.GOTO})return fl|${F.GOTO};
 					else if(CQ&${F.LINK})return fl|${F.LINK};
-					else if(CQ&${F.CANCEL})again=CC;
+					else if(CQ&${F.CANCEL}){ ${back}again=CC; }
 					else if(CQ&${F.QUIT})return fl|${F.QUIT};
-					else if(CQ&${F.RESTART})again=1;
-					else { ${same(SH, O)} again=k!=${N * S}?1:0; if(CQ&${F.WIN})again=1; }
+					else { ${same('$SH', '$O')} again=k!=$N*${S}?1:0; if(again){ ${back}} if(CQ&${F.WIN | F.RESTART})again=1; }
 					// With no random numbers drawn the next tick will come out the same: keep it.
-					if(RC==draws&&GS==0){ PRE=1; PQ=CQ; PR=gave; PE=CC; }
-					${eachWord(s => `${at(X, s)}=${at(SH, s)}; `)}
+					if(RC==draws&&GS==0${g.carries ? '&&0' : ''}){ PRE=1; PQ=CQ; PR=gave; PE=CC; }
+					${copy('$X', '$SH')}
 					return fl|${F.CHANGED}|(again?${F.AGAIN}:0);
 				}
 			}
 		}
-		if(changed){ ${eachWord(s => `${at(X, s)}=${at(O, s)}; `)} }
+		if(changed){ ${copy('$X', '$O')} }
 		return fl|changed;}`);
-
-	const command = name => allCommands.has(name);
-	const allCommands = new Set([].concat(...[].concat(...state.rules, ...state.lateRules).map(r => r.commands.map(c => c[0]))));
-	const undoes = command('undo') && command('again');
-	const MS = undoes ? alloc(N * S) : 0;
-	const whole = body => `k=0; while(k<${N * S}){ ${body} k+=1; } `;
+	const commands = new Set([].concat(...[].concat(...state.rules, ...state.lateRules).map(r => r.commands.map(c => c[0]))));
+	const undoes = commands.has('undo') && commands.has('again');
 	out.push(`function move(dir,coord,obj){
 		let f=0; let all=0; let n=0; let k=0; let saved=0;
-		${undoes ? whole(`M[${MS}+k]=M[${X}+k];`) : ''}
+		${undoes ? copy('$MS', '$X') : ''}
 		f=turn(dir,coord,obj,0); all=f; saved=SV;
 		while(f&${F.AGAIN}){
 			if(n>=${MOVE_LIMIT}){ all=all|${F.LOOPED}; break; }
 			n+=1; f=turn(-1,0,-1,0); all=all|f;
 			${undoes ? `if((f&${F.UNDO})&&saved){		// undoes the move that these ticks belong to
-				${whole(`M[${X}+k]=M[${MS}+k];`)}
+				${copy('$X', '$MS')}
 				all=all&~${F.UNDO | F.CHANGED}; saved=0;
 			}` : ''}
 		}
 		return all&~${F.AGAIN};}`);
 
-	alloc(8);
-	const lists = alloc(listTop + reach + 16);
-	const source = out.join('\n').replace(/LISTS\+(\d+)/g, (_, n) => String(lists + Number(n)));
-	return { source, globals, init, words: top, X, O, S, N, gotos };
+	return { source: out.join('\n'), globals, gotos, blanks, statics, startMasks, instances, records, listSizes, callable, tables, undoes };
 }
 const GOSUB_DEPTH = 10000;
+
+// Decides where everything sits in M for one size, and fills in the blanks.
+function fillIn(g, p, W, H) {
+	const { state, S, SM } = g;
+	const N = W * H, WN = Math.ceil(N / 32), OB = S * 32, MR = SM * 32;
+	const cells = f => Array.from({ length: N }, (_, i) => f(i));
+	const z = { W, H, N, WN };
+	const init = [];		// [offset, values] written once when the board is made
+	let top = 64;
+	const alloc = n => { const at = top; top += n; return at; };
+	const table = values => { const at = alloc(values.length); init.push([at, values]); return at; };
+	z.X = alloc(N * S);			// b.objects: what the caller sees, and the start of the turn while one runs
+	z.O = alloc(N * S);			// the board being worked on
+	z.V = alloc(N * SM);		// movements per cell
+	z.SH = alloc(N * S);		// the board before the trial tick that decides about AGAIN
+	z.MS = p.undoes ? alloc(N * S) : 0;
+	z.VS = g.carries ? alloc(N * SM) : 0;
+	z.MA = alloc(WN);			// cells that may have a movement
+	z.PS = alloc(WN);			// where the player was at the start
+	const reach = 2 * H + 8;	// shifted reads may touch words next to a row of bits; what they find there is masked out
+	alloc(reach);
+	z.BB = alloc(OB * WN);		// per object, one bit per cell
+	alloc(reach);
+	z.MB = alloc(MR * WN);		// per movement bit, one bit per cell
+	alloc(reach);
+	z.RA = g.hasRigid ? alloc(N * SM) : 0;		// movements that rigid rules gave
+	z.RG = g.hasRigid ? alloc(N * SM) : 0;		// and which group did
+	z.BAN = alloc(state.rules.length + 1);
+	z.KEY = table(cells(i => (i % H) * W + (i / H | 0)));	// place in reading order, row by row
+	z.UNKEY = table(cells(k => (k % W) * H + (k / W | 0)));
+	z.MARK = alloc(N);
+	z.XX = table(cells(i => i / H | 0));
+	z.YY = table(cells(i => i % H));
+	z.LM = table([].concat(...state.layerMasks.map(m => Array.from(m.data))));
+	z.LAYER = table(Array.from({ length: OB }, (_, o) => g.layerOf[o] | 0));
+	z.DELTA = table([0, -1, 1, -H, H]);
+	z.STARTS = alloc(N);
+	z.STACK = alloc(state.subroutines.length ? GOSUB_DEPTH + 4 : 4);
+	z.statics = p.statics.map(table);
+	z.starts = new Map();
+	for (const [key, [dir, len]] of p.startMasks) {
+		const m = new Int32Array(WN);
+		for (let x = 0; x < W; x++) for (let y = 0; y < H; y++)
+			if (dir === 1 ? y >= len - 1 : dir === 2 ? y < H - (len - 1) : dir === 4 ? x >= len - 1 : x < W - (len - 1))
+				m[(x * H + y) >> 5] |= 1 << ((x * H + y) & 31);
+		z.starts.set(key, table(m));
+	}
+	z.instances = p.instances.map(ids => alloc(ids.length));
+	z.records = p.records.map(list => alloc(list.length));
+	z.LISTS = alloc(16 + reach + p.listSizes.reduce((a, f) => Math.max(a, f(z)), 0));
+	const values = new Int32Array(p.blanks.length);
+	p.blanks.forEach((f, i) => { values[i] = f(z); });
+	p.instances.forEach((ids, n) => init.push([z.instances[n], ids.map(id => values[id])]));
+	p.records.forEach((list, n) => init.push([z.records[n], list.map(x => typeof x === 'string' ? values[x.slice(1, -1)] : x)]));
+	const source = p.source.replace(/«(\d+)»|\$([A-Z]+)/g, (_, id, name) => id !== undefined ? values[id] : z[name]);
+	return { source, globals: p.globals, callable: p.callable, init, words: top + 8, X: z.X, O: z.O, S, N, gotos: p.gotos };
+}
 
 // ---------------------------------------------------------------- running the text as JavaScript
 
@@ -810,7 +955,9 @@ function runAsJS(code, draw) {
 		function ctz(x){ return 31-Math.clz32(x&-x); }
 		function rnd(n){ RC=(RC+1)|0; return draw(n); }
 		${jsDivision(code.source)}
-		return { turn, move, wonBoard, get GT(){return GT;}, set GS(v){GS=v;} };`);
+		const T=[${code.callable.join()}];
+		function call(f,p){ return T[f](p); }
+		return { turn, move, wonBoard, wipe, get GT(){return GT;}, set GS(v){GS=v;} };`);
 	const M = new Int32Array(buffer);
 	return { M, fns: make(M, draw) };
 }
@@ -931,6 +1078,7 @@ function toWasm(code, exported) {
 	section(1, () => { u(most + 1); for (let i = 0; i <= most; i++) { byte(0x60); u(i); for (let j = 0; j < i; j++) byte(I32); u(1); byte(I32); } });
 	section(2, () => { u(2); str('e'); str('draw'); byte(0); u(1); str('e'); str('mem'); byte(2); byte(0); u(1); });
 	section(3, () => { u(fns.length + 1); u(1); for (const a of arity) u(a); });
+	section(4, () => { u(1); byte(0x70); byte(0); u(code.callable.length); });
 	section(6, () => { u(code.globals.length); for (let i = 0; i < code.globals.length; i++) { byte(I32); byte(1); byte(0x41); byte(0); byte(0x0b); } });
 	section(7, () => {
 		u(exported.length + 2);
@@ -979,6 +1127,7 @@ function toWasm(code, exported) {
 				case 'not': test(e.a); byte(0x45); return;
 				case 'mem': { const off = address(e.at); byte(0x28); u(2); u(off); return; }
 				case 'call':
+					if (e.name === 'call') { value(e.args[1]); value(e.args[0]); byte(0x11); u(1); byte(0); return; }
 					e.args.forEach(value);
 					if (e.name === 'ctz') { byte(0x68); return; }
 					if (!fnIndex.has(e.name)) throw new Error('FastEngine: unknown function ' + e.name);
@@ -1031,6 +1180,7 @@ function toWasm(code, exported) {
 			byte(0x41); byte(0); byte(0x0b);
 		});
 	}
+	if (code.callable.length) section(9, () => { u(1); u(0); byte(0x41); byte(0); byte(0x0b); u(code.callable.length); for (const name of code.callable) u(fnIndex.get(name)); });
 	section(10, () => {
 		u(fns.length + 1);
 		const rc = globalIndex.get('RC');		// rnd(n): count the draw, then make it
@@ -1042,11 +1192,11 @@ function toWasm(code, exported) {
 
 function runAsWasm(code, draw) {
 	const memory = new WebAssembly.Memory({ initial: Math.ceil(code.words * 4 / 65536) });
-	const module = new WebAssembly.Module(toWasm(code, ['turn', 'move', 'wonBoard']));
+	const module = new WebAssembly.Module(toWasm(code, ['turn', 'move', 'wonBoard', 'wipe']));
 	const x = new WebAssembly.Instance(module, { e: { draw, mem: memory } }).exports;
 	return {
 		M: new Int32Array(memory.buffer),
-		fns: { turn: x.turn, move: x.move, wonBoard: x.wonBoard, get GT() { return x.GT.value; }, set GS(v) { x.GS.value = v; } },
+		fns: { turn: x.turn, move: x.move, wonBoard: x.wonBoard, wipe: x.wipe, get GT() { return x.GT.value; }, set GS(v) { x.GS.value = v; } },
 	};
 }
 
@@ -1064,17 +1214,29 @@ function compile(state) {
 		runsRulesOnLevelStart: 'run_rules_on_level_start' in g.meta,
 		board(width, height) {
 			if (g.problem) throw new Error(g.problem);
-			const key = width + 'x' + height;
-			if (!boards.has(key)) boards.set(key, makeBoard(g, width, height, program.backend));
+			const key = [width, height, program.backend, program.tables].join();
+			if (!boards.has(key)) boards.set(key, makeBoard(g, width, height, program.backend, program.tables));
 			return boards.get(key);
 		},
-		backend: typeof WebAssembly === 'undefined' ? 'js' : 'wasm',
+		backend: typeof WebAssembly === 'undefined' ? 'js' : 'wasm',		// may be set before board() to compare them
+		tables: null,		// true or false to force how rules are written, see plan()
 	};
 	return program;
 }
 
-function makeBoard(g, width, height, backend) {
-	const code = generate(g, width, height);
+// Above this many rules they share functions, see plan().
+const MANY_RULES = 150;
+const gcd = (a, b) => b ? gcd(b, a % b) : a;
+function codeFor(g, W, H, tables) {
+	if (tables === undefined || tables === null) tables = g.ruleCount > MANY_RULES;
+	// Shifts by a whole number of words are written differently, so sizes where those differ need a plan each.
+	const every = 32 / gcd(H, 32), key = tables + ',' + (every > g.longestRow ? 0 : every);
+	if (!g.plans.has(key)) g.plans.set(key, plan(g, tables, H));
+	return fillIn(g, g.plans.get(key), W, H);
+}
+
+function makeBoard(g, width, height, backend, tables) {
+	const code = codeFor(g, width, height, tables);
 	let uniform = Math.random;
 	const draw = n => Math.floor(uniform() * n);
 	const { M, fns } = backend === 'js' || typeof WebAssembly === 'undefined' ? runAsJS(code, draw) : runAsWasm(code, draw);
@@ -1083,7 +1245,7 @@ function makeBoard(g, width, height, backend) {
 	const objects = M.subarray(code.X, code.X + size), work = M.subarray(code.O, code.O + size);
 	const b = {
 		width, height, objects,
-		load(a) { objects.set(a); fns.GS = 0; },
+		load(a) { objects.set(a); fns.GS = 0; if (g.carries) fns.wipe(); },
 		setRandom(fn) { uniform = fn; },
 		turn(dir, coord, object) { return fns.turn(dir, coord | 0, object === undefined ? -1 : object, 0); },
 		move(dir, coord, object) { return fns.move(dir, coord | 0, object === undefined ? -1 : object); },
@@ -1104,7 +1266,7 @@ function makeBoard(g, width, height, backend) {
 }
 const program_runs = g => 'run_rules_on_level_start' in g.meta;
 
-return { compile, F, generate, analyse, toWasm };
+return { compile, F };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = FastEngine;

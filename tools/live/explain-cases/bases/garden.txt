@@ -1,0 +1,99 @@
+title Garden Thief
+author yusuf
+
+=======
+OBJECTS
+=======
+
+Background
+brown
+
+Hedge
+green darkgreen
+01010
+10101
+01010
+10101
+01010
+
+Player
+orange
+
+Carrot
+orange green
+.....
+..1..
+..0..
+..0..
+.....
+
+Rabbit
+white
+.0.0.
+.0.0.
+.000.
+.000.
+.....
+
+Basket
+yellow
+.....
+0...0
+0...0
+.000.
+.....
+
+======
+LEGEND
+======
+
+. = Background
+H = Hedge
+P = Player
+C = Carrot
+R = Rabbit
+B = Basket
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Carrot, Basket
+Player, Hedge, Rabbit
+
+=====
+RULES
+=====
+
+[ > Player | Rabbit ] -> [ Player | Rabbit ]
+late [ Player Carrot ] -> [ Player ]
+
+=============
+WINCONDITIONS
+=============
+
+No Carrot
+All Player on Basket
+
+======
+LEVELS
+======
+
+message pick every carrot, then go to the basket
+
+HHHHHHHHH
+HP..C...H
+H..R..R.H
+HC.....BH
+HHHHHHHHH
+
+HHHHHHHHH
+HC...C..H
+H..HR...H
+HB.H..P.H
+HHHHHHHHH

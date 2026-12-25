@@ -3,15 +3,17 @@
 // is match.js.
 //
 //   node tools/live/match-dev.js [--moves 300] [--game text] [--backend js|wasm] [--part 1/2] [--seed 1] [--speed]
+//        [--fuzz 200 [--first 1] [--print]]  made-up games numbered from first instead of the examples
+//        [--seconds 5]  at most this long per game  [--tables | --no-tables]  force how rules are written
 'use strict';
 const path = require('path');
 const { devGames, read } = require('./corpus.js');
 const { makeEngine } = require('../lib/engine.js');
-const FastEngine = require(path.join(__dirname, '../../src/js/live/fast_engine.js'));
+const FastEngine = require(process.env.FE || path.join(__dirname, '../../src/js/live/fast_engine.js'));
 
 const args = process.argv.slice(2);
 const option = (name, value) => args.includes('--' + name) ? args[args.indexOf('--' + name) + 1] : value;
-const MOVES = +option('moves', 300), ONLY = option('game', ''), BACKEND = option('backend', 'js'), SEED = +option('seed', 1);
+const MOVES = +option('moves', 300), ONLY = option('game', ''), BACKEND = option('backend', 'wasm'), SEED = +option('seed', 1), SECONDS = +option('seconds', 1e9);
 const [PART, PARTS] = option('part', '1/1').split('/').map(Number);
 const SPEED = args.includes('--speed');
 const F = FastEngine.F;
@@ -29,7 +31,7 @@ const EXTRA = `
 	storage_set = function () {};
 	var T_undo = DoUndo;
 	DoUndo = function (a, b, c, d, e) {
-		if (e) T_flags |= 64; else if (curLevel.commandQueue.indexOf('cancel') >= 0 && !T_trial) T_flags |= 8;
+		if (e) T_flags |= 64; else if (d === false && !T_trial) T_flags |= 8;		// only the cancel command undoes with these arguments
 		return T_undo(a, b, c, d, e);
 	};
 	var T_trial = false, T_process = processInput;
@@ -68,15 +70,17 @@ function rng(seed) {		// mulberry32
 
 const names = f => Object.keys(F).filter(k => f & F[k]).join('+') || 'none';
 
-function playGame(name) {
+function playGame(name, source) {
 	const run = makeEngine(EXTRA);
-	run('unitTesting = true; s => { compile(["loadLevel", 0], s); }')(read(name));
+	run('unitTesting = true; s => { compile(["loadLevel", 0], s); }')(FUZZ ? source : read(name));
 	run('unitTesting = false');
 	const state = run('state');
 	const t0 = Date.now();
 	const program = FastEngine.compile(state);
 	if (program.unsupported) return { name, unsupported: program.unsupported };
 	program.backend = BACKEND;
+	if (args.includes('--tables')) program.tables = true;
+	if (args.includes('--no-tables')) program.tables = false;
 	const levels = state.levels.map((l, i) => i).filter(i => state.levels[i].objects && state.levels[i].objects.length);
 	const pick = rng(SEED * 7919 + name.length);
 	const T_turn = run('T_turn'), T_load = run('T_load'), objects = run('() => curLevel.objects');
@@ -85,7 +89,7 @@ function playGame(name) {
 	const seen = {}, r = { name, moves: 0, turns: 0, seen, tOld: 0, tNew: 0 };
 	let left = 0, level = 0, b, w, h, next = 0;
 	const log = [];
-	while (r.moves < MOVES) {
+	while (r.moves < MOVES && Date.now() - t0 < SECONDS * 1000) {
 		if (left-- <= 0) {
 			level = levels[next++ % levels.length];
 			left = 10 + Math.floor(pick() * 60);
@@ -133,17 +137,134 @@ function playGame(name) {
 	return r;
 }
 
-const games = devGames().filter(n => n.includes(ONLY)).filter((_, i) => i % PARTS === PART - 1);
-let good = 0, total = 0;
+// ---------------------------------------------------------------- made-up games
+// Small nonsense games that use every feature often, to reach the corners that real games seldom do.
+function inventGame(seed, dropped) {
+	const r = rng(seed * 1000003 + 17), int = n => Math.floor(r() * n), one = list => list[int(list.length)], chance = p => r() < p;
+	const layers = 2 + int(6), wide = chance(0.25);
+	const objects = [];
+	const collision = [['Background']];
+	for (let l = 0; l < layers; l++) {
+		const list = [];
+		for (let k = 0, n = 1 + int(wide ? 7 : 3); k < n; k++) { const name = 'O' + l + 'x' + k; list.push(name); objects.push(name); }
+		collision.push(list);
+	}
+	const playerObjects = [one(objects)];
+	if (chance(0.3)) playerObjects.push(one(objects));
+	const mates = one(collision.slice(1).concat([objects]));
+	const props = { PropA: collision[1 + int(layers)], PropB: mates, PropC: [one(objects), one(objects)].filter((x, i, a) => a.indexOf(x) === i) };
+	const names = () => chance(0.2) ? 'Player' : chance(0.25) ? one(['PropA', 'PropB', 'PropC']) : one(objects);
+	const L = [];
+	const say = t => L.push(t);
+	say('title fuzz'); say('author fuzz');
+	const mouse = chance(0.15);
+	if (mouse) say('mouse_clicks');
+	if (chance(0.12)) say('require_player_movement');
+	if (chance(0.12)) say('local_radius ' + (1 + int(3)));
+	if (chance(0.1)) say('noaction');
+	if (chance(0.1)) say('realtime_interval 1');
+	say(''); say('========'); say('OBJECTS'); say('========'); say('');
+	for (const o of ['Background', ...objects]) { say(o); say('red'); say(''); }
+	say('======='); say('LEGEND'); say('======='); say('');
+	say('Player = ' + [...new Set(playerObjects)].join(' or '));
+	for (const p in props) say(p + ' = ' + props[p].join(' or '));
+	const letters = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ', keys = [];
+	say('. = Background');
+	objects.forEach((o, i) => { if (letters[i]) { say(letters[i] + ' = ' + o); keys.push(letters[i]); } });
+	const pair = [one(collision[1]), one(collision[layers])];
+	say('0 = ' + pair.join(' and ')); keys.push('0');
+	say('======='); say('SOUNDS'); say('======='); say('');
+	for (let k = 0, n = chance(0.5) ? int(12) : 0; k < n; k++) say(`${one(objects)} ${one(['move', 'move', 'cantmove', 'create', 'destroy', 'move up', 'move horizontal'])} ${1000 + int(90000) * 100 + 3}`);
+	say('================'); say('COLLISIONLAYERS'); say('================'); say('');
+	for (const c of collision) say(c.join(', '));
+	say('======'); say('RULES'); say('======'); say('');
+
+	const dirs = ['>', '<', '^', 'v', 'up', 'down', 'left', 'right', 'moving', 'stationary', 'action', 'horizontal', 'perpendicular', 'parallel', 'orthogonal', 'no', 'no'].concat(mouse ? ['lclick', 'rclick'] : []);
+	const outDirs = ['>', '<', '^', 'v', 'up', 'down', 'left', 'right', 'randomdir', 'stationary', 'action'];
+	function rule(late, gosubs) {
+		const pre = [], rows = [], after = [];
+		if (chance(0.2)) pre.push(one(['up', 'down', 'left', 'right', 'horizontal', 'vertical']));
+		if (chance(0.15)) pre.push('random'); else if (chance(0.12)) pre.push('once');
+		if (!late && chance(0.25)) pre.push('rigid');
+		if (chance(0.15)) pre.push('global');
+		const rowCount = chance(0.6) ? 1 : chance(0.8) ? 2 : 3;
+		for (let k = 0; k < rowCount; k++) {
+			const cells = [], out = [], n = 1 + int(chance(0.8) ? 3 : 5);
+			let dots = 0;
+			for (let c = 0; c < n; c++) {
+				if (c > 0 && dots < 2 && chance(0.15)) { cells.push('...'); out.push('...'); dots++; }
+				const left = [], right = [], used = new Set();
+				for (let q = 0, m = chance(0.15) ? 0 : 1 + int(2); q < m; q++) {
+					const o = names(); if (used.has(o)) continue; used.add(o);
+					const d = late ? (chance(0.25) ? 'no' : '') : chance(0.45) ? one(dirs) : '';
+					left.push(d + ' ' + o);
+					if (d === 'no') { if (chance(0.3)) right.push(o); continue; }
+					if (chance(0.8)) right.push((late ? '' : chance(0.6) ? (outDirs.includes(d) || d === '' || chance(0.5) ? one(outDirs) : d) : d === 'stationary' ? '' : d) + ' ' + o);
+				}
+				if (chance(0.25)) right.push((chance(0.2) ? 'random ' + one(['PropA', 'PropB', 'PropC', one(objects)]) : (chance(0.15) ? 'randomdir ' : '') + one(objects)));
+				cells.push(left.join(' ')); out.push(right.join(' '));
+			}
+			rows.push('[ ' + cells.join(' | ') + ' ]'); after.push('[ ' + out.join(' | ') + ' ]');
+		}
+		const commands = [];
+		if (chance(0.25)) commands.push(one(['again', 'again', 'again', 'cancel', 'cancel', 'restart', 'win', 'checkpoint', 'undo', 'nosave', 'quit', 'link', 'sfx1']));
+		if (chance(0.06)) commands.push(one(['again', 'win', 'cancel', 'restart', 'checkpoint']));
+		if (gosubs.length && chance(0.3)) commands.push('gosub ' + one(gosubs)); else if (chance(0.03)) commands.push('message hello'); else if (chance(0.02)) commands.push('goto Two');
+		return `${late ? 'late ' : ''}${pre.join(' ')} ${rows.join(' ')} -> ${commands.length && chance(0.4) ? '' : after.join(' ')} ${commands.join(' ')}`;
+	}
+	const subs = chance(0.25) ? ['first', 'second'].slice(0, 1 + int(2)) : [];
+	for (const late of [false, true]) {
+		const count = late ? int(5) : 1 + int(8);
+		let open = false;
+		for (let k = 0; k < count; k++) {
+			if (!subs.length || chance(0.5)) {
+				if (!open && chance(0.12)) { say('startloop'); open = true; } else if (open && chance(0.4)) { say('endloop'); open = false; }
+			}
+			say((k > 0 && !open && chance(0.2) ? '+ ' : '') + rule(late, late ? [] : subs));
+		}
+		if (open) say('endloop');
+	}
+	for (const s of subs) { say('subroutine ' + s); for (let k = 0, n = 1 + int(2); k < n; k++) say(rule(false, chance(0.1) ? subs : [])); }
+	say('=============='); say('WINCONDITIONS'); say('=============='); say('');
+	for (let k = 0, n = int(3); k < n; k++) say(one([`some ${names()}`, `no ${names()}`, `all ${names()} on ${names()}`, `some ${names()} on ${names()}`, `no ${names()} on ${names()}`]));
+	say('======='); say('LEVELS'); say('======='); say('');
+	const level = () => {
+		const w = 1 + int(chance(0.1) ? 36 : 7), h = 1 + int(chance(0.1) ? 36 : 7), full = 0.2 + r() * 0.6;
+		for (let y = 0; y < h; y++) say(Array.from({ length: w }, () => r() < full ? one(keys) : '.').join(''));
+		say('');
+	};
+	say('section One'); say(''); level(); level();
+	say('section Two'); say(''); level();
+	return L.filter((_, i) => !dropped.has(i + 1)).join('\n');
+}
+// Removes the lines the compiler objects to until it is content.
+function inventValid(seed) {
+	let text = inventGame(seed, new Set());
+	for (let tries = 0; tries < 12; tries++) {
+		const run = makeEngine('var T_lines = []; logError = function (t, line) { errorCount++; T_lines.push(line === undefined ? -1 : line); }; logErrorNoLine = function () { errorCount++; T_lines.push(-1); };');
+		try { run('unitTesting = true; s => { compile(["loadLevel", 0], s); }')(text); } catch (e) { return null; }
+		const bad = [...new Set(run('T_lines'))].filter(x => x > 0);
+		if (!run('T_lines').length) return run('!!state.rules') ? text : null;
+		if (!bad.length) return null;
+		text = text.split('\n').filter((_, i) => !bad.includes(i + 1)).join('\n');
+	}
+	return null;
+}
+
+const FUZZ = +option('fuzz', 0), FIRST = +option('first', 1);
+const games = FUZZ ? Array.from({ length: FUZZ }, (_, i) => 'made-up ' + (FIRST + i)).filter((_, i) => i % PARTS === PART - 1) : devGames().filter(n => n.includes(ONLY)).filter((_, i) => i % PARTS === PART - 1);
+let good = 0, total = 0, skipped = 0;
 const bad = [], seenAll = {};
 for (const name of games) {
 	let r;
 	const t = Date.now();
-	try { r = playGame(name); } catch (e) { r = { name, bad: 'fell over: ' + e.stack.split('\n').slice(0, 4).join(' | ') }; }
+	let source;
+	if (FUZZ) { source = inventValid(+name.split(' ')[1]); if (!source) { skipped++; continue; } if (args.includes('--print')) console.log(source); }
+	try { r = playGame(name, source); } catch (e) { r = { name, bad: 'fell over: ' + e.stack.split('\n').slice(0, 4).join(' | ') }; }
 	total += r.moves || 0;
 	if (r.bad || r.unsupported) { bad.push(name); console.log(`NO  ${name}: ${r.bad || 'unsupported: ' + r.unsupported}`); } else good++;
 	for (const k in r.seen) seenAll[k] = (seenAll[k] || 0) + 1;
-	if (SPEED && !r.bad) console.log(`${name}: ${r.turns} turns, original ${(1e9 * r.turns / r.tOld).toFixed(0)}/s, fast ${(1e9 * r.turns / r.tNew).toFixed(0)}/s, ${Object.entries(r.seen).map(x => x.join(' ')).join(', ')}; ${Date.now() - t} ms`);
+	if (SPEED && r.seen && !r.bad) console.log(`${name}: ${r.turns} turns, original ${(1e9 * r.turns / r.tOld).toFixed(0)}/s, fast ${(1e9 * r.turns / r.tNew).toFixed(0)}/s, ${Object.entries(r.seen).map(x => x.join(' ')).join(', ')}; ${Date.now() - t} ms`);
 }
-console.log(`${good} of ${games.length} games match (${total} moves). Games in which each thing happened:`, JSON.stringify(seenAll));
+console.log(`${good} of ${games.length - skipped} games match (${total} moves). Games in which each thing happened:`, JSON.stringify(seenAll));
 process.exitCode = bad.length ? 1 : 0;

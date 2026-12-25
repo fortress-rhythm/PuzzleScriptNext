@@ -1,0 +1,73 @@
+title Twins
+author pri
+
+=======
+OBJECTS
+=======
+
+Background
+darkblue
+
+Wall
+blue
+
+Player
+red
+
+Rock
+gray
+
+Goal
+yellow
+.....
+..0..
+.000.
+..0..
+.....
+
+======
+LEGEND
+======
+
+. = Background
+# = Wall
+P = Player
+R = Rock
+G = Goal
+Q = Rock and Goal
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Goal
+Player, Wall, Rock
+
+=====
+RULES
+=====
+
+[ > Player | Rock ] -> [ > Player | > Rock ]
+[ > Rock | Rock ] -> [ > Rock | > Rock ]
+
+=============
+WINCONDITIONS
+=============
+
+All Goal on Rock
+
+======
+LEVELS
+======
+
+#########
+#P......#
+#..RR.G.#
+#.....G.#
+#.......#
+#########

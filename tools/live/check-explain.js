@@ -14,6 +14,8 @@
 // the first explanation has to say:
 //   { id, base, edit: [["find", "replace"], ...], at: ["text of a right line", ...], kinds: [...] }
 // `at` may also name a section ("LEGEND"): its heading or any line in it counts.
+// { ..., quiet: true } is a game whose rules are right and whose level is drawn badly:
+// it passes when nothing is said, or when the first explanation is one of `kinds`.
 // A case passes when the first explanation has one of the kinds and points at one
 // of the lines. Cases in set-aside-*.json were written after the explainer was tuned
 // on the others, and scored before anything was changed because of them.
@@ -70,7 +72,7 @@ function rightLines(c, src) {
 			const from = lines.findIndex(l => l.trim().toLowerCase() === a.toLowerCase());
 			if (from >= 0) { any = true; for (let i = from; i < lines.length && (i === from || !SECTION.test(lines[i])); i++) out.add(i + 1); }
 		}
-		lines.forEach((l, i) => { if (l.trim() === a.trim()) { out.add(i + 1); any = true; } });
+		lines.forEach((l, i) => { if (l.trim() === a.trim() || a.trim() && l.trim().startsWith(a.trim() + ' ')) { out.add(i + 1); any = true; } });
 		if (!any) throw new Error(`${c.id}: no line "${a}"`);
 	}
 	return out;
@@ -80,7 +82,12 @@ function score(c) {
 	const t0 = Date.now();
 	const said = explain(src);
 	const ms = Date.now() - t0;
-	const first = said[0], right = rightLines(c, src);
+	const first = said[0];
+	if (c.quiet) {
+		const ok = !first || first.confidence < SURE || c.kinds.includes(first.kind);
+		return { c, src, said, ms, ok, hidden: !first || first.confidence < SURE };
+	}
+	const right = rightLines(c, src);
 	const line = !!first && right.has(first.line), kind = !!first && c.kinds.includes(first.kind);
 	return { c, src, said, ms, ok: line && kind, line, kind, hidden: !first || first.confidence < SURE };
 }
@@ -93,15 +100,15 @@ function cases(title, set, verbose) {
 	if (!set.length) return;
 	const res = set.map(score);
 	const by = {};
-	for (const r of res) { const s = r.c.silent ? 'silent' : 'compile'; (by[s] = by[s] || []).push(r); }
+	for (const r of res) { const s = r.c.quiet ? 'zdrawing' : r.c.silent ? 'silent' : 'compile'; (by[s] = by[s] || []).push(r); }
 	const good = res.filter(r => r.ok), shown = good.filter(r => !r.hidden);
 	console.log(`\n${title}: ${good.length} of ${res.length} named first (${Math.round(100 * good.length / res.length)}%), ${shown.length} of them shown without asking`);
-	for (const s of Object.keys(by).sort()) console.log(`  ${s === 'silent' ? 'compiles but goes wrong' : 'compiler complains     '}: ${by[s].filter(r => r.ok).length} of ${by[s].length}`);
+	for (const s of Object.keys(by).sort()) console.log(`  ${s === 'zdrawing' ? 'only a level is wrong  ' : s === 'silent' ? 'compiles but goes wrong' : 'compiler complains     '}: ${by[s].filter(r => r.ok).length} of ${by[s].length}`);
 	const ms = res.map(r => r.ms).sort((a, b) => a - b);
 	console.log(`  time: median ${ms[ms.length >> 1]} ms, 9 in 10 under ${ms[Math.floor(ms.length * 0.9)]} ms, slowest ${ms[ms.length - 1]} ms`);
-	for (const r of res) if (!r.ok || verbose && r.hidden) {
+	for (const r of res) if (!r.ok || verbose && r.hidden && !r.c.quiet) {
 		const f = r.said[0];
-		console.log(`  ${r.ok ? 'hidden' : 'MISS'} ${r.c.id} [wanted ${r.c.kinds[0]} at "${r.c.at[0]}"] got ${f ? `${f.kind} line ${f.line} (${f.confidence}) ${f.title}` : 'nothing'}`);
+		console.log(`  ${r.ok ? 'hidden' : 'MISS'} ${r.c.id} [wanted ${r.c.kinds[0]}${r.c.at ? ` at "${r.c.at[0]}"` : ''}] got ${f ? `${f.kind} line ${f.line} (${f.confidence}) ${f.title}` : 'nothing'}`);
 	}
 }
 

@@ -21,7 +21,7 @@
 .live-panel [hidden] { display: none; }
 .live-head { display: flex; align-items: center; gap: 10px; }
 .live-name { color: #fff; }
-.live-sum { flex: 1; min-width: 0; color: #a3b8cf; font-size: 14px; }
+.live-sum { flex: 1; min-width: 0; color: #a3b8cf; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .live-panel button {
 	font: inherit;
@@ -42,6 +42,11 @@
 .live-switch[aria-checked="true"]::before { background: #2f7fc9; }
 .live-switch[aria-checked="true"]::after { left: 19px; }
 
+.live-panel .live-link { padding: 0 2px; border-color: transparent; color: #a3b8cf; font-size: 14px; text-decoration: underline; white-space: nowrap; }
+.live-help { margin: 8px 0 2px; padding: 8px 12px 8px 28px; max-width: 46em; background: #0f192a; border-radius: 4px; font-size: 14px; }
+.live-help li { margin: 0 0 2px; }
+.live-spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.live-lead { margin-bottom: 9px; padding-bottom: 9px; border-bottom: 1px solid #2b3f5e; }
 .live-strip { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; max-height: 56px; overflow-y: auto; }
 .live-strip button { min-width: 40px; padding: 0 6px; font-size: 14px; line-height: 22px; border-color: #2f4561; }
 .live-strip button.live-on { border-color: #8cc4ff; background: #22385a; color: #fff; }
@@ -56,7 +61,10 @@
 .live-fix { margin: 2px 0 6px; font-size: 14px; }
 .live-fix code { font-family: Consolas, "Lucida Console", monospace; color: #fff; background: #0f192a; padding: 1px 5px; border-radius: 3px; white-space: pre-wrap; }
 .live-aside { margin-top: 9px; padding-top: 8px; border-top: 1px solid #2b3f5e; }
-.live-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.live-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; padding: 4px 0; }
+/* When the panel has to scroll, its buttons stay in sight. */
+.live-body .live-row { position: sticky; bottom: -10px; background: #16233a; }
+.live-body .live-lead ~ .live-row { position: static; }
 .live-btn { padding: 2px 12px; }
 .live-panel .live-main { background: #22609b; border-color: #22609b; color: #fff; }
 .live-panel .live-main:hover { background: #2a70b3; border-color: #8cc4ff; }
@@ -79,5 +87,11 @@
 .live-chip.live-old { opacity: 0.6; }
 .live-cell { outline: 1px solid #8cc4ff; background: #22609b; }
 
+/* Short windows, and pages zoomed in: the panel comes before the console. */
+@media (max-height: 660px) {
+	.live-panel { max-height: calc(100% - 52px); padding-top: 5px; line-height: 1.3; }
+	.live-strip { margin-top: 4px; max-height: 26px; }
+	.live-body { margin-top: 4px; }
+}
 @media (max-width: 700px) { .live-panel { padding-left: 10px; padding-right: 10px; } }
 @media (prefers-reduced-motion: reduce) { .live-switch::after { transition: none; } }

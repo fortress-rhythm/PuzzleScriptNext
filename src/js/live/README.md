@@ -58,8 +58,8 @@ after replaying it from the start.
 `level.objects` is the level as drawn: the solver plays a `run_rules_on_level_start`
 turn itself. The solver reads the rules, so it needs the compiled game:
 `program.state`, or `options.state` when the program doesn't carry it.
-Other options: `strategy` (a name or a list: 'breadth', 'greedy', 'star'; leave out
-for all of them in turns, or give each worker its own) and `maxMB` (memory, default 384).
+Other options: `strategy` (a name or a list: 'breadth', 'push', 'novel', 'greedy', 'star'; leave out
+for all of them in turns, or give each worker its own) and `maxMB` (memory, default 256).
 `result().status` can be 'won' before `step` returns true: the rest of the time goes
 into finding a shorter answer. In `moves`, `.` is a wait (a realtime tick) and `*` a
 mouse click; `movesDetail` has one `{dir, seed}` or `{x, y, button, dir, seed}` a move,
@@ -87,7 +87,7 @@ To the worker:
 
     {type:'game', id, source, rules, explain}      // read a game. It keeps the last 3 by id. rules: a hash of everything
                                                    // a level's answer depends on besides the level; it starts each level's key
-    {type:'solve', id, key, ms, levelIndex | level}   // search for about ms. level: {width, height, objects}, for a board being
+    {type:'solve', id, key, ms, room, levelIndex | level}   // room: how many times the usual memory. Search for about ms. level: {width, height, objects}, for a board being
                                                    // painted. The same key again carries on where that search stopped
     {type:'insight', id, key, what, levelIndex | level, result}   // what: 'hints', 'shortcuts', or 'why' (why it can't be won)
     {type:'stop'}

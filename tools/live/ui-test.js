@@ -3,7 +3,7 @@
 //
 //   node tools/live/ui-test.js [--shots folder]
 //
-// Needs Playwright with Chromium. Takes about a minute.
+// Needs Playwright with Chromium. Takes a minute or two.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -17,6 +17,15 @@ const PORT = 8063;
 const PAGE = `http://localhost:${PORT}/src/editor.html`;
 const shots = process.argv.includes('--shots') ? process.argv[process.argv.indexOf('--shots') + 1] : null;
 const crates = fs.readFileSync(path.join(ROOT, 'workshop/games/crate-yard.txt'), 'utf8');
+
+const examples = (() => {
+	const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'live-'));
+	execFileSync(process.execPath, [path.join(__dirname, 'page/make-examples.js'), dir]);
+	const window = {};
+	new Function('window', fs.readFileSync(path.join(dir, 'examples.js'), 'utf8'))(window);
+	fs.rmSync(dir, { recursive: true });
+	return window.EXAMPLES;
+})();
 
 let failed = 0;
 function check(name, ok, detail) {
@@ -165,6 +174,45 @@ async function main() {
 	await shot(page, 'painted');
 	await page.click('[data-act=use]');
 	check('Put it in my code writes it down', await page.evaluate(l => editor.getLine(l), row) === '#..##..#', await page.evaluate(l => editor.getLine(l), row));
+
+	// ---- which news comes first
+	const text = () => page.$eval('.live-body', e => e.innerText);
+	const show = async name => {
+		await page.evaluate(e => { loadGame(e.source); editor.setCursor(e.line - 1, 0); }, examples.find(e => e.name === name));
+		await until(page, settled);
+		await page.waitForTimeout(1500);
+		return text();
+	};
+	let said = await show('A rule that does nothing');
+	check('a rule that does nothing leads', said.indexOf('This rule') === 0 && said.indexOf("Can't be won") > 0, said.split('\n')[0]);
+	await shot(page, 'rule-first');
+	said = await show("A level that can't be won");
+	check('one stuck level gives its own reason, once', said.indexOf('Level 2') === 0 && !/Worth a look/.test(said), said.split('\n')[2]);
+	await page.keyboard.press('Alt+l');
+	await page.keyboard.press('Enter');
+	check('Alt+L and Enter: Show where', await page.$$eval('.live-cell', e => e.length) > 0);
+	await page.keyboard.press('Escape');
+	check('Esc goes back to the code', await page.evaluate(() => editor.hasFocus()));
+	await page.click('.live-link');
+	check('What is this? opens a few lines', await page.$$eval('.live-help li', e => e.length <= 6 && e[0].offsetHeight > 0));
+	await shot(page, 'help');
+	await page.click('.live-link');
+
+	// ---- a level too big to finish
+	await page.evaluate(t => { loadGame(t); }, fs.readFileSync(path.join(ROOT, 'src/demo/plus/enigmash.txt'), 'utf8').replace(/\r\n?/g, '\n'));
+	r = await until(page, s => s.levels.length === 1 && s.levels[0].sign === 'unknown', 25000);
+	if (r.ms === null) check('a big level (this one was answered, so nothing to check)', true, r.s.levels[0].text);
+	else {
+		await page.waitForTimeout(600);
+		check('a level it gives up on says so', /Not found yet/.test(await text()), (await text()).replace(/\n+/g, ' '));
+		await shot(page, 'gave-up');
+		await page.click('[data-act=keep]');
+		r = await until(page, s => s.levels[0].sign === 'looking', 3000);
+		check('Keep looking goes on', r.ms !== null);
+		await page.click('[data-act=enough]');
+		r = await until(page, s => s.levels[0].sign === 'unknown', 4000);
+		check('Stop looking stops', r.ms !== null);
+	}
 
 	// ---- the switch, and narrow windows
 	await page.click('.live-switch');

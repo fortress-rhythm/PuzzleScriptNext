@@ -1,0 +1,114 @@
+title Night at the Museum
+author Ines
+
+=======
+OBJECTS
+=======
+
+Background
+black
+
+Floor
+darkgray
+
+Wall
+lightbrown brown
+00010
+11111
+01000
+11111
+00010
+
+Player
+blue white
+..1..
+.111.
+00000
+.000.
+.0.0.
+
+Statue
+white lightgray
+.000.
+.010.
+.000.
+00000
+11111
+
+Pedestal
+yellow
+00000
+0...0
+0...0
+0...0
+00000
+
+Alarm
+red
+.....
+..0..
+.000.
+..0..
+.....
+
+======
+LEGEND
+======
+
+. = Floor
+# = Wall
+P = Player and Floor
+S = Statue and Floor
+O = Pedestal and Floor
+A = Alarm and Floor
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Floor
+Pedestal, Alarm
+Player, Wall, Statue
+
+=====
+RULES
+=====
+
+( Push the statues )
+[ > Player | Statue ] -> [ > Player | > Statue ]
+
+( Standing on an alarm sends you back )
+late [ Player Alarm ] -> restart
+
+=============
+WINCONDITIONS
+=============
+
+All Pedestal on Statue
+
+======
+LEVELS
+======
+
+message Put the statues back. Do not touch the alarms!
+
+#########
+#...A...#
+#.PS..O.#
+#...A...#
+#########
+
+message Two statues
+
+##########
+#...A....#
+#.S...O..#
+#P..#....#
+#.S...O..#
+#........#
+##########

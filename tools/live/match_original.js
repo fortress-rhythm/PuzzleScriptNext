@@ -134,7 +134,7 @@ const EXTRA = `
 	// ---- the original engine as a stand-in for the fast one, for the self-test ----
 	function __standIn(width, height) {
 		const lev = new Level(0, width, height, state.collisionLayers.length, new Int32Array(width * height * STRIDE_OBJ), '');
-		let gen = { uniform: Math.random };
+		let gen = { uniform: Math.random }, after = null;
 		const use = () => { if (curLevel !== lev) { curLevel = lev; RebuildLevelArrays(); } };
 		const LEAVE = __F.UNDO | __F.GOTO | __F.LINK | __F.QUIT;
 		const run = (dir, coord, id, dontDoWin, ignoreRestart) => {
@@ -151,13 +151,14 @@ const EXTRA = `
 			} catch (e) { __flags = __F.CRASH; lev.objects = start; RebuildLevelArrays(); return __flags; }
 			if (textMode) { textMode = false; messagetext = ''; __flags |= __F.MESSAGE; }
 			let f = __finish();
-			if (f & (ignoreRestart ? LEAVE : LEAVE | __F.RESTART)) { lev.objects = start; f &= ~(__F.WIN | __F.AGAIN); }
+			if (f & (ignoreRestart ? LEAVE : LEAVE | __F.RESTART)) { after = lev.objects; lev.objects = start; f &= ~(__F.WIN | __F.AGAIN); }
 			else for (let i = 0; i < start.length; i++) if (start[i] !== lev.objects[i]) { f |= __F.CHANGED; break; }
 			againing = false;
 			return f;
 		};
 		return {
 			get objects() { return lev.objects; },
+			get after() { return after; },
 			load(a) { lev.objects.set(a); },
 			setRandom(fn) { gen = { uniform: fn }; },
 			turn(dir, coord, id) { return run(dir, coord, id, false, false); },

@@ -57,6 +57,7 @@ var LiveWorker = (function () {
 	var ROOM = (navigator.deviceMemory || 4) >= 8 ? 200 : (navigator.deviceMemory || 4) >= 4 ? 120 : 60;
 	var games = new Map();      // id -> { compiled, program, levels }, newest last
 	var sessions = new Map();   // key -> a search that can go on, newest last
+	var big = null;             // the key of the one that was given extra room
 	var job = null;             // the search being run
 	var missing = [];
 
@@ -176,7 +177,13 @@ var LiveWorker = (function () {
 			return;
 		}
 		try {
-			var search = sessions.get(m.key) || LiveSolver.start(game.program, levelOf(game, m), { state: game.compiled.state, maxMB: ROOM });
+			var search = sessions.get(m.key);
+			if (m.room > 1 && big !== m.key) {       // a big one starts afresh, with the room to itself
+				sessions.clear();
+				search = null;
+				big = m.key;
+			}
+			search = search || LiveSolver.start(game.program, levelOf(game, m), { state: game.compiled.state, maxMB: ROOM * (m.room || 1) });
 			keep(sessions, m.key, search, 2);
 		} catch (e) {
 			send({ type: 'result', id: m.id, key: m.key, result: { status: 'unknown', reason: 'failed', detail: String(e && e.message || e) } });

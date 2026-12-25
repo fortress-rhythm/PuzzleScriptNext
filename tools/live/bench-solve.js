@@ -1,5 +1,5 @@
 // How many levels of the example games get an answer within a time budget.
-//   node tools/live/bench-solve.js [--dev] [--ms 2000] [--sample N] [--jobs 2] [--game text] [--check] [--original] [--strategy a,b] [--list]
+//   node tools/live/bench-solve.js [--dev] [--ms 2000] [--sample N] [--jobs 2] [--game text] [--check] [--original] [--strategy a,b] [--list] [--cpu]
 // --check replays every answer in the original engine and searches small "impossible" levels with it.
 // Only totals are printed for games outside the tuning list.
 'use strict';
@@ -13,6 +13,10 @@ const args = process.argv.slice(2);
 const flag = n => args.includes('--' + n);
 const value = (n, d) => { const i = args.indexOf('--' + n); return i < 0 ? d : args[i + 1]; };
 const ms = +value('ms', 2000);
+// --cpu counts the time this thread really ran instead of the clock on the wall:
+// for when other programs are using the machine.
+const clock = flag('cpu') ? () => { const c = process.threadCpuUsage(); return (c.user + c.system) / 1000; } : () => performance.now();
+LiveSolver.setClock(clock);
 
 function replay(g, level, r) {
 	const ref = original.load(g.source), b = ref.program.board(level.width, level.height), S = ref.state.STRIDE_OBJ;
@@ -71,11 +75,11 @@ function exhaust(g, level, budget) {
 }
 
 function runGame(name) {
-	const source = corpus.read(name), t0 = performance.now();
+	const source = corpus.read(name), t0 = clock();
 	const g = original.load(source);
 	if (!g) return [];
 	g.source = source;
-	const compiled = performance.now();
+	const compiled = clock();
 	let program = g.program, slow = true;
 	if (!flag('original') && fs.existsSync(fastFile)) {
 		const p = require(fastFile).compile(g.state);
@@ -85,14 +89,14 @@ function runGame(name) {
 	const every = +value('every', 1), at = +value('at', 0);
 	const names = (value('strategy') || '').split(',').filter(Boolean);
 	return g.levels.filter((l, i) => i % every === at % every).map(level => {
-		const t = performance.now();
+		const t = clock();
 		let r;
 		try {
 			const s = LiveSolver.start(program, level, { state: g.state, engine: slow ? null : require(fastFile), strategy: names.length ? names : undefined });
-			while (performance.now() - t < ms) { if (s.step(Math.min(50, ms - (performance.now() - t))) || s.result().status === 'won') break; }
+			while (clock() - t < ms) { if (s.step(Math.min(50, ms - (clock() - t))) || s.result().status === 'won') break; }
 			r = s.result();
 		} catch (e) { r = { status: 'unknown', reason: 'error: ' + e.message, moves: '' }; }
-		const out = { name, level: level.index, size: level.width + 'x' + level.height, status: r.status, reason: r.reason, moves: r.moves, positions: r.positions, luck: r.luck, shortest: r.shortest, ms: performance.now() - t, compileMs, slow };
+		const out = { name, level: level.index, size: level.width + 'x' + level.height, status: r.status, reason: r.reason, moves: r.moves, positions: r.positions, luck: r.luck, shortest: r.shortest, ms: clock() - t, compileMs, slow };
 		if (flag('check')) {
 			if (r.status === 'won') out.wrong = !replay(g, level, r);
 			if (r.status === 'impossible') { const e = exhaust(g, level, 3000); out.wrong = e === true; out.checked = e !== null; }
@@ -122,7 +126,7 @@ if (process.send) {
 			for (const r of all) if (r.wrong) console.log('WRONG', r.name, r.level, r.status, r.reason, r.moves);
 		}
 		console.log('status', by(r => r.status), 'reasons', by(r => r.reason && r.reason.replace(/:.*/, '') || 'won' + (r.luck ? ' with luck' : '')));
-		console.log(`answered ${all.filter(answered).length} of ${n}: ${(100 * all.filter(answered).length / n).toFixed(1)}% within ${ms} ms; counting compile time ${(100 * all.filter(r => answered(r) && r.ms + r.compileMs <= ms).length / n).toFixed(1)}%`);
+		console.log(`answered ${all.filter(answered).length} of ${n}: ${(100 * all.filter(answered).length / n).toFixed(1)}% within ${ms} ms${flag('cpu') ? ' of processor time' : ''}; counting compile time ${(100 * all.filter(r => answered(r) && r.ms + r.compileMs <= ms).length / n).toFixed(1)}%`);
 		if (flag('check')) console.log('wrong answers', all.filter(r => r.wrong).length, ' impossible answers confirmed by exhaustive search', all.filter(r => r.checked).length);
 		if (value('out')) fs.writeFileSync(value('out'), JSON.stringify(all));
 	};
