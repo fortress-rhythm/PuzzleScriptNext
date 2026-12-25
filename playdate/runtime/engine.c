@@ -6,6 +6,7 @@ Game G;
 #define D G.d
 #define H G.h
 #define LOOP_LIMIT 200
+#define APART __attribute__((cold, noinline)) // rare code, kept away from the common paths: the device's code cache may be only 4 KB
 
 // ---------------------------------------------------------------- memory
 static void *zalloc(size_t n) { void *p = pl_alloc(n ? n : 4); if (p) memset(p, 0, n); return p; }
@@ -18,21 +19,37 @@ struct Snapshot {
 	uint32_t bytes;
 	uint32_t dat[];
 };
-static Snapshot *undoTop; static uint32_t undoBytes;
+static Snapshot *undoTop, *spare; static uint32_t undoBytes;
+// spare: a whole snapshot, there before each turn so that keeping an undo state cannot fail. With no undo state yet it holds the board too, see topKnown.
 #define UNDO_BUDGET (3u << 20)
 
 // per-board tables
-static uint32_t *board, *cnt; static uint32_t bw;  // one bit per cell, for every object and movement bit
-static uint32_t *rigidGI, *rigidMA;
+// One bit per cell, for every object and movement bit: bw words, with an empty word either side so that
+// shifted reads need no edge cases. Before them, sw words tell which of the bw are not zero.
+static uint32_t *board; static uint32_t bw, sw, stride;
+#define BOARD(id) (board + (id) * stride + sw + 1)
+typedef struct { uint32_t n, at; } Count; static Count *cnt; // for each of those bits: cells that have it, when it last changed
+static uint32_t *wordAt, *have;              // for each word of a cell: when anything in it last changed, and the bits some cell has
+#define LOG 2048
+static struct { uint16_t cell, word; uint32_t bits; } changes[LOG]; // the latest changes, by time
+static uint32_t now = 1, forgot = 1;         // now counts changes; for forgot see Known
+static uint32_t *rigidGI, *rigidMA, *startMoves; // startMoves: the movements a turn began with, for starting it again
 static uint16_t *xOf, *yOf;
+// The objects as they were when the turn began. "dirty" are the cells changed since, "stale" those where the
+// newest undo snapshot, or else the spare one, may differ from turnStart (if topKnown), so that neither needs a look at the whole board.
+typedef struct { uint32_t *bit; uint16_t *at; uint32_t n; } Cells;
+static uint32_t *turnStart; static Cells dirty, stale; static int topKnown;
+static inline void mark(Cells *s, uint32_t i) { uint32_t b = 1u << (i & 31); if (!(s->bit[i >> 5] & b)) { s->bit[i >> 5] |= b; s->at[s->n++] = (uint16_t)i; } }
+static void unmark(Cells *s) { while (s->n) s->bit[s->at[--s->n] >> 5] = 0; }
 static int *movers; static int nMovers;
-static uint32_t *cand; static uint16_t *playersAtStart;
+typedef struct { uint32_t at[64], n; } Slides; static Slides slides[2], *shown = slides, *fresh = slides + 1; // where G.moved and newMoved are set, if there are no more than 64 such places
+static uint32_t *cand; static uint16_t *playersAtStart, *near; static uint32_t *colFill, *seen, *picked; static uint32_t *inside; // inside: for vertical rows of 2 to 8 cells, up then down, where they fit
 static uint8_t *banned;
 static uint8_t *newMoved; static int anyNew;       // this turn's slides, shown only if the turn is finished
 static Fx fxA[MAX_FX], fxB[MAX_FX], *newFx = fxB; static int nNewFx, fxOnMake, dryTurn;
 
 typedef struct { uint16_t i, k1, k2; } Match;
-static Match *arena; static uint32_t arenaCap, arenaTop;
+static Match *arena; static uint32_t arenaCap, arenaTop; static int cutShort; // cutShort: matches were left out for want of memory, so what was learned about rules may be wrong
 
 // ---------------------------------------------------------------- random numbers (rng.js)
 static struct { uint8_t s[256], i, j; } rc4;
@@ -43,48 +60,99 @@ static void rngSeed(const char *seed) {
 	if (!n) return;
 	for (int i = 0; i < 256; i++) { j = (j + rc4.s[i] + (uint8_t)seed[i % n]) & 255; uint8_t t = rc4.s[i]; rc4.s[i] = rc4.s[j]; rc4.s[j] = t; }
 }
-static uint8_t rngByte(void) {
-	rc4.i++; rc4.j = (uint8_t)(rc4.j + rc4.s[rc4.i]);
-	uint8_t t = rc4.s[rc4.i]; rc4.s[rc4.i] = rc4.s[rc4.j]; rc4.s[rc4.j] = t;
-	return rc4.s[(uint8_t)(rc4.s[rc4.i] + rc4.s[rc4.j])];
+static uint32_t rngBytes(int n) {
+	uint32_t i = rc4.i, j = rc4.j, v = 0; uint8_t *s = rc4.s;
+	while (n--) { i = (i + 1) & 255; uint32_t a = s[i], b; j = (j + a) & 255; b = s[j]; s[i] = (uint8_t)b; s[j] = (uint8_t)a; v = v << 8 | s[(a + b) & 255]; }
+	rc4.i = (uint8_t)i; rc4.j = (uint8_t)j; return v;
+}
+static APART uint32_t rngExact(uint32_t hi, uint32_t lo, uint32_t n) {
+	double o = (double)hi * 65536.0 + (double)(lo >> 8); o *= 256.0; o += (double)(lo & 255);
+	return (uint32_t)(o / 72057594037927935.0 * (double)n);
 }
 static uint32_t rngBelow(uint32_t n) { // floor(uniform() * n), in doubles as the original
-	double o = 0; for (int i = 0; i < 7; i++) { o *= 256.0; o += rngByte(); }
-	return (uint32_t)(o / 72057594037927935.0 * (double)n);
+	uint32_t hi = rngBytes(4), lo = rngBytes(3);
+	// The device has no double unit. The first 32 bits settle it unless they land within a rounding error of a whole number.
+	uint64_t p = (uint64_t)hi * n; uint32_t f = (uint32_t)p; if (n < 65536 && f && f < 0xffffffffu - n) return (uint32_t)(p >> 32);
+	return rngExact(hi, lo, n);
 }
 
 // ---------------------------------------------------------------- cells
 static inline void setWord(uint32_t i, uint32_t w, uint32_t v) {
-	uint32_t *c = &G.cell[i * G.s + w], x = *c ^ v; *c = v;
-	uint32_t bit = 1u << (i & 31), wi = i >> 5;
-	while (x) { uint32_t b = (uint32_t)__builtin_ctz(x); x &= x - 1; uint32_t id = w * 32 + b; board[id * bw + wi] ^= bit; if (v >> b & 1) cnt[id]++; else cnt[id]--; }
-}
-static void rebuildBoards(void) {
-	uint32_t ids = G.s * 32;
-	memset(board, 0, (size_t)ids * bw * 4); memset(cnt, 0, (size_t)ids * 4);
-	for (uint32_t i = 0; i < (uint32_t)G.n; i++) for (uint32_t w = 0; w < G.s; w++) {
-		uint32_t x = G.cell[i * G.s + w];
-		while (x) { uint32_t b = (uint32_t)__builtin_ctz(x); x &= x - 1; board[(w * 32 + b) * bw + (i >> 5)] |= 1u << (i & 31); cnt[w * 32 + b]++; }
+	uint32_t *c = &G.cell[i * G.s + w], x = *c ^ v; if (!x) return;
+	uint32_t bit = 1u << (i & 31), wi = i >> 5; *c = v; wordAt[w] = ++now; changes[now % LOG].cell = (uint16_t)i; changes[now % LOG].word = (uint16_t)w; changes[now % LOG].bits = x; if (w < G.so) mark(&dirty, i);
+	while (x) {
+		uint32_t b = (uint32_t)__builtin_ctz(x); x &= x - 1; uint32_t id = w * 32 + b, *t = board + id * stride, left = t[sw + 1 + wi] ^= bit;
+		if (v >> b & 1) { if (!cnt[id].n++) have[w] |= 1u << b; t[wi >> 5] |= 1u << (wi & 31); } else { if (!--cnt[id].n) have[w] &= ~(1u << b); if (!left) t[wi >> 5] &= ~(1u << (wi & 31)); }
+		cnt[id].at = now;
 	}
+}
+static void putCells(const uint32_t *objs, const uint32_t *movs) { // the whole board, touching only what differs; no movements if movs is 0
+	const uint32_t *c = G.cell;
+	for (uint32_t i = 0; i < (uint32_t)G.n; i++, c += G.s) {
+		for (uint32_t w = 0; w < G.so; w++, objs++) if (c[w] != *objs) setWord(i, w, *objs);
+		for (uint32_t w = G.so; w < G.s; w++) { uint32_t v = movs ? *movs++ : 0; if (c[w] != v) setWord(i, w, v); }
+	}
+}
+static void setObjects(uint32_t i, const uint32_t *o) { const uint32_t *c = G.cell + i * G.s; for (uint32_t w = 0; w < G.so; w++) if (c[w] != o[w]) setWord(i, w, o[w]); }
+static int sameObjects(uint32_t i, const uint32_t *o) { const uint32_t *c = G.cell + i * G.s; for (uint32_t w = 0; w < G.so; w++) if (c[w] != o[w]) return 0; return 1; }
+static void beginTurn(void) { // turnStart becomes the board as it is
+	for (uint32_t k = 0; k < dirty.n; k++) { uint32_t i = dirty.at[k], *o = turnStart + i * G.so; const uint32_t *c = G.cell + i * G.s; for (uint32_t w = 0; w < G.so; w++) if (o[w] != c[w]) { o[w] = c[w]; if (topKnown) mark(&stale, i); } }
+	unmark(&dirty);
 }
 static inline uint32_t movOf(uint32_t i, uint32_t layer) { return G.cell[i * G.s + G.so + (layer >> 2)] >> ((layer & 3) * 8) & 255u; }
 
-static void freeBoard(void) {
-	void *p[] = { G.cell, board, cnt, rigidGI, rigidMA, xOf, yOf, movers, cand, playersAtStart, G.moved, newMoved };
-	for (unsigned i = 0; i < sizeof p / sizeof *p; i++) if (p[i]) pl_free(p[i]);
-	G.cell = 0; board = cnt = rigidGI = rigidMA = 0; xOf = yOf = 0; movers = 0; cand = 0; playersAtStart = 0; G.moved = newMoved = 0; G.anyMoved = anyNew = 0; G.nFx = 0;
+// What was learned about each rule and rule group: "still" is the last time it was
+// tried and nothing came of it, and until something it reads changes it can be skipped.
+typedef struct { uint32_t still, reads, first, lack, count, tried, bound; } Known; // reads: offset in readPool of {n, {word, mask}...}; first: a group's first rule; for a rule, NOISY, MAY_IDLE, LOCAL and SINGLE.
+// lack: what a rule was missing altogether the last time (a filter entry); for a group, see groupLacks(). count: matches the last time.
+// tried: when a rule's matches were last looked for and then all applied (0 if never).
+// bound: with local_radius, a rule also depends on where the player is, and what was learned before "forgot" does not hold
+static struct { Known *group, *rule, *block; } known[2]; // block: BLOCK groups in a row, with no loop among them if "first" is set
+#define BLOCK 32
+ static uint32_t nKnown; static uint32_t *readPool;
+static void forgetAll(void) { for (uint32_t i = 0; i < nKnown; i++) known[0].group[i].still = known[0].group[i].tried = 0; if (G.cell) { memset(wordAt, 0, G.s * 4); for (uint32_t i = 0; i < G.s * 32; i++) cnt[i].at = 0; } now = forgot = 1; }
+// If every rule of a group lacks something, the group can wait until one of those things appears. They are kept after its "reads".
+static inline int groupLacks(const Known *k) { const uint32_t *r = readPool + k->reads, *m; uint32_t n = *r++; for (m = r + n * 2; n; n--, r += 2) if (have[r[0]] & *m++) return 0; return 1; }
+static __attribute__((noinline)) void noteLacks(Known *kg, const Known *kr, uint32_t n) {
+	uint32_t *r = readPool + kg->reads, k = *r++, *m = r + k * 2; kg->lack = 0;
+	for (uint32_t i = 0; i < n; i++) if (!kr[i].lack) return;
+	memset(m, 0, k * 4);
+	for (uint32_t i = 0; i < n; i++) { const uint32_t *f = D + kr[i].lack + 1; for (uint32_t j = *f++, w = 0; j; j--, f++) { while (r[w * 2] != *f >> 5) w = w + 1 < k ? w + 1 : 0; m[w] |= 1u << (*f & 31); } }
+	kg->lack = 1;
 }
+static inline int wordsUnchanged(const Known *k) { // a quicker, coarser test for groups, which read many things
+	const uint32_t *r = readPool + k->reads; if (!k->still || (k->bound && k->still < forgot)) return 0;
+	for (uint32_t n = *r++; n; n--, r += 2) if (wordAt[r[0]] > k->still) return 0;
+	return 1;
+}
+static inline int unchanged(const Known *k) {
+	uint32_t t = k->still; if (!t || (k->bound && t < forgot)) return 0;
+	const uint32_t *r = readPool + k->reads;
+	for (uint32_t n = *r++; n; n--, r += 2) if (wordAt[r[0]] > t) for (uint32_t m = r[1]; m; m &= m - 1) if (cnt[r[0] * 32 + (uint32_t)__builtin_ctz(m)].at > t) return 0;
+	return 1;
+}
+
+static void freeBoard(void) {
+	if (spare) { pl_free(spare); spare = 0; }
+	void *p[] = { G.cell, board, cnt, wordAt, have, rigidGI, rigidMA, startMoves, xOf, yOf, turnStart, movers, cand, dirty.bit, dirty.at, stale.bit, stale.at, playersAtStart, near, seen, picked, G.moved, newMoved, colFill, inside };
+	for (unsigned i = 0; i < sizeof p / sizeof *p; i++) if (p[i]) pl_free(p[i]);
+	G.cell = 0; board = wordAt = have = rigidGI = rigidMA = startMoves = 0; cnt = 0; xOf = yOf = 0; turnStart = inside = 0; movers = 0; cand = 0; playersAtStart = near = 0; colFill = seen = picked = 0; memset(&dirty, 0, sizeof dirty); memset(&stale, 0, sizeof stale); topKnown = 0;
+	G.moved = newMoved = 0; G.anyMoved = anyNew = 0; G.nFx = 0; shown->n = fresh->n = 0;
+}
+static int lacking; static void *need(size_t n) { void *p = zalloc(n); if (!p) lacking = 1; return p; }
 static int makeBoard(int w, int h) { // RebuildLevelArrays. 0 if there is no memory for it: then there is no board at all
 	if (G.cell && G.w == w && G.hgt == h) return 1;
 	freeBoard();
-	G.w = w; G.hgt = h; G.n = w * h; bw = (uint32_t)(G.n + 31) >> 5;
-	size_t n = (size_t)G.n;
-	G.cell = zalloc(n * G.s * 4); board = zalloc((size_t)G.s * 32 * bw * 4); cnt = zalloc((size_t)G.s * 32 * 4);
-	if (H->nRigid) { rigidGI = zalloc(n * G.sm * 4); rigidMA = zalloc(n * G.sm * 4); }
-	xOf = zalloc(n * 2); yOf = zalloc(n * 2);
-	movers = zalloc(n * sizeof(int)); cand = zalloc(bw * 4); playersAtStart = zalloc(n * 2); G.moved = zalloc(n * H->nLayers); newMoved = zalloc(n * H->nLayers);
-	if (!G.cell || !board || !cnt || (H->nRigid && (!rigidGI || !rigidMA)) || !xOf || !yOf || !movers || !cand || !playersAtStart || !G.moved || !newMoved) { freeBoard(); G.w = G.hgt = G.n = 0; G.hasBoard = 0; G.anyMoved = 0; return 0; }
+	G.w = w; G.hgt = h; G.n = w * h; bw = (uint32_t)(G.n + 31) >> 5; sw = (bw + 31) >> 5; stride = sw + bw + 2;
+	size_t n = (size_t)G.n; lacking = 0;
+	G.cell = need(n * G.s * 4); board = need((size_t)G.s * 32 * stride * 4); colFill = need((size_t)h * 4); cnt = need((size_t)G.s * 32 * sizeof(Count)); wordAt = need((size_t)G.s * 4); have = need((size_t)G.s * 4);
+	if (H->nRigid) { rigidGI = need(n * G.sm * 4); rigidMA = need(n * G.sm * 4); startMoves = need(n * G.sm * 4); }
+	xOf = need(n * 2); yOf = need(n * 2); turnStart = need(n * G.so * 4); inside = need(14 * bw * 4);
+	movers = need(n * sizeof(int)); cand = need(bw * 4); dirty.bit = need(bw * 4); dirty.at = need(n * 2); stale.bit = need(bw * 4); stale.at = need(n * 2); playersAtStart = need(n * 2); near = need(n * 2); seen = need(bw * 4); picked = need(bw * 4); G.moved = need(n * H->nLayers); newMoved = need(n * H->nLayers);
+	if (lacking) { freeBoard(); G.w = G.hgt = G.n = 0; bw = sw = 0; G.hasBoard = 0; return 0; }
 	for (int i = 0; i < G.n; i++) { xOf[i] = (uint16_t)(i / h); yOf[i] = (uint16_t)(i % h); }
+	for (int i = 0; i < G.n; i++) for (int k = 0; k < 7; k++) { if (yOf[i] > k) inside[(uint32_t)(k * 2) * bw + ((uint32_t)i >> 5)] |= 1u << (i & 31); if (yOf[i] < h - 1 - k) inside[(uint32_t)(k * 2 + 1) * bw + ((uint32_t)i >> 5)] |= 1u << (i & 31); }
+	forgetAll();
 	return 1;
 }
 static void addFx(int cell, uint32_t obj, uint32_t seed, int kind, uint32_t dir) {
@@ -99,7 +167,19 @@ static void noteMade(int cell, uint32_t w, uint32_t made, uint32_t killed) { // 
 	}
 }
 static int hasPlayer(uint32_t i) { const uint32_t *p = D + H->playerMask, *c = G.cell + i * G.s; for (uint32_t w = 0; w < G.so; w++) if (c[w] & p[w]) return 1; return 0; }
-int ps_player(void) { for (int i = 0; i < G.n; i++) if (hasPlayer((uint32_t)i)) return i; return -1; }
+// Cells with any bit of "mask" (words of a cell, from word "from"), found through the boards; returns 0 if there are none.
+static int gather(uint32_t *out, uint32_t from, uint32_t words, const uint32_t *mask) {
+	int any = 0; if (!G.cell) return 0;
+	memset(out, 0, bw * 4);
+	for (uint32_t w = 0; w < words; w++) for (uint32_t m = mask ? mask[w] : NONE; m; m &= m - 1) {
+		uint32_t id = (from + w) * 32 + (uint32_t)__builtin_ctz(m); if (!cnt[id].n) continue;
+		const uint32_t *b = BOARD(id), *sum = board + id * stride; any = 1;
+		for (uint32_t q = 0; q < sw; q++) for (uint32_t t = sum[q]; t; t &= t - 1) { uint32_t z = q * 32 + (uint32_t)__builtin_ctz(t); out[z] |= b[z]; }
+	}
+	return any;
+}
+static void stopAll(void) { if (gather(cand, G.so, G.sm, 0)) for (uint32_t z = 0; z < bw; z++) for (uint32_t m = cand[z]; m; m &= m - 1) for (uint32_t w = G.so; w < G.s; w++) setWord(z * 32 + (uint32_t)__builtin_ctz(m), w, 0); }
+int ps_player(void) { if (gather(cand, 0, G.so, D + H->playerMask)) for (uint32_t z = 0; z < bw; z++) if (cand[z]) return (int)(z * 32 + (uint32_t)__builtin_ctz(cand[z])); return -1; }
 
 // ---------------------------------------------------------------- matching
 static inline int cellMatches(uint32_t p, uint32_t i) { // CellPattern.matches
@@ -108,8 +188,8 @@ static inline int cellMatches(uint32_t p, uint32_t i) { // CellPattern.matches
 	for (; a; a--) { uint32_t k = *q++, hit = 0; for (; k; k--, q += 2) hit |= c[q[0]] & q[1]; if (!hit) return 0; }
 	return 1;
 }
-static int growArena(void) {
-	uint32_t cap = arenaCap ? arenaCap * 2 : 4096; Match *m = pl_alloc(cap * sizeof(Match)); if (!m) return 0;
+static APART int growArena(void) {
+	uint32_t cap = arenaCap ? arenaCap * 2 : 4096; Match *m = pl_alloc(cap * sizeof(Match)); if (!m) { cutShort = 1; return 0; }
 	if (arena) { memcpy(m, arena, arenaTop * sizeof(Match)); pl_free(arena); }
 	arena = m; arenaCap = cap; return 1;
 }
@@ -117,14 +197,103 @@ static inline void pushMatch(uint32_t i, uint32_t k1, uint32_t k2) { if (arenaTo
 
 static int firstPlayer; // playerPositions[0] as of the start of applyRules
 
-static int filterFails(const uint32_t *f) {
-	uint32_t n = *f++;
-	for (; n; n--) { uint32_t k = f[1], sum = 0; for (uint32_t j = 0; j < k; j++) sum += cnt[f[2 + j]]; if (!sum) return 1; f += 2 + k; }
+static void setLocal(void) { // with local_radius, what a rule can match also depends on where the player is
+	static uint32_t was = NONE; uint32_t r = G.meta[M_LOCAL_RADIUS]; int p = firstPlayer;
+	if (r != NONE) firstPlayer = ps_player();
+	if (r != was || (r != NONE && p != firstPlayer)) { was = r; forgot = ++now; }
+}
+
+static inline int missing(const uint32_t *f) { for (uint32_t k = f[1], j = 0; j < k; j++) if (cnt[f[2 + j]].n) return 0; return 1; } // f: a filter entry
+// Returns the entry of the filter that nothing on the board meets, or 0 and in "best" the one that fewest cells do.
+static const uint32_t *filterFails(const uint32_t *f, const uint32_t **best) {
+	uint32_t n = *f++, least = NONE; *best = 0;
+	for (; n; n--) {
+		uint32_t k = f[1], sum = 0; for (uint32_t j = 0; j < k; j++) sum += cnt[f[2 + j]].n;
+		if (!sum) return f;
+		if (f[0] != NONE && sum < least) { least = sum; *best = f; }
+		f += 2 + k;
+	}
 	return 0;
 }
+typedef struct { const uint32_t *b; uint32_t s; } Layer; // a board seen from "off" cells away
+static inline Layer layer(uint32_t id, int off) { Layer l = { BOARD(id) + (off >> 5), (uint32_t)off & 31 }; return l; }
+static inline uint32_t peek(const Layer *l, int z) { return l->b[z] >> l->s | l->b[z + 1] << 1 << (31 - l->s); }
+#define MAX_LAYERS 32
+#define MAX_NONE 24
+
+// Boards run down columns; the engine scans horizontal rules along rows.
+static __attribute__((noinline)) void byLine(uint32_t start, uint32_t n) {
+	while (arenaTop + n > arenaCap) if (!growArena()) return;
+	Match *a = arena + start, *t = a + n; int h = G.hgt;
+	if (n < 12) { for (uint32_t j = 1; j < n; j++) { Match v = a[j]; uint32_t k = j; for (; k && yOf[a[k - 1].i] > yOf[v.i]; k--) a[k] = a[k - 1]; a[k] = v; } return; }
+	uint32_t at = 0; memcpy(t, a, n * sizeof(Match)); memset(colFill, 0, (size_t)h * 4);
+	for (uint32_t j = 0; j < n; j++) colFill[yOf[t[j].i]]++;
+	for (int y = 0; y < h; y++) { uint32_t c = colFill[y]; colFill[y] = at; at += c; }
+	for (uint32_t j = 0; j < n; j++) a[colFill[yOf[t[j].i]]++] = t[j];
+}
+static APART void matchGaps(const uint32_t *row, uint32_t i, uint32_t dir, int d) {
+	uint32_t cells = row[0] & 255, gaps = row[0] >> 8 & 255, g1 = row[0] >> 16 & 255, g2 = row[0] >> 24, j = 0; const uint32_t *pat = row + 2;
+	for (; j < g1; j++) if (!cellMatches(pat[j], (uint32_t)((int)i + (int)j * d))) return;
+	int len = (int)cells, x = xOf[i], y = yOf[i], kmax = dir == 4 ? x - len + 2 : dir == 8 ? G.w - (x + len) + 1 : dir == 2 ? G.hgt - (y + len) + 1 : y - len + 2;
+	for (int k1 = 0; k1 < kmax; k1++) {
+		uint32_t e = gaps == 1 ? cells : g2;
+		for (j = g1; j < e; j++) if (!cellMatches(pat[j], (uint32_t)((int)i + d * (k1 + (int)j)))) break;
+		if (j < e) continue;
+		if (gaps == 1) { pushMatch(i, (uint32_t)k1, 0); continue; }
+		for (int k2 = 0; k1 + k2 < kmax; k2++) {
+			for (j = g2; j < cells; j++) if (!cellMatches(pat[j], (uint32_t)((int)i + d * (k1 + k2 + (int)j)))) break;
+			if (j == cells) pushMatch(i, (uint32_t)k1, (uint32_t)k2);
+		}
+	}
+}
+// The rest of what a row asks, as boards: things that must not be there, and the long either-or lists
+// the filter leaves out. Returns whether that was all, so that cells passing it need no check of their own.
+typedef struct { Layer none[MAX_NONE], any[MAX_NONE]; uint8_t ends[MAX_NONE]; uint32_t nNone, nAny, nEnds; int all; } Rest;
+static __attribute__((noinline)) void makeRest(const uint32_t *pat, uint32_t cells, int d, Rest *o) {
+	o->nNone = o->nAny = o->nEnds = 0; o->all = 0;
+	for (uint32_t j = 0; j < cells; j++) {
+		const uint32_t *q = D + pat[j]; uint32_t n = q[0] & 255, any = q[0] >> 8; int off = (int)j * d;
+		for (q += 2; n; n--, q += 3) {
+			if (q[2] & ~q[1]) return; // can never match
+			for (uint32_t x = q[1] & ~q[2] & have[q[0]]; x; x &= x - 1) { if (o->nNone == MAX_NONE) return; o->none[o->nNone++] = layer(q[0] * 32 + (uint32_t)__builtin_ctz(x), off); }
+		}
+		for (; any; any--) {
+			uint32_t k = *q++, bits = 0, from = o->nAny; for (uint32_t e = 0; e < k; e++) bits += (uint32_t)__builtin_popcount(q[e * 2 + 1]);
+			if (bits > 8) {
+				if (o->nEnds == MAX_NONE) return;
+				for (uint32_t e = 0; e < k; e++) for (uint32_t x = q[e * 2 + 1] & have[q[e * 2]]; x; x &= x - 1) { if (o->nAny == MAX_NONE) { o->nAny = from; return; } o->any[o->nAny++] = layer(q[e * 2] * 32 + (uint32_t)__builtin_ctz(x), off); }
+				o->ends[o->nEnds++] = (uint8_t)o->nAny;
+			}
+			q += k * 2;
+		}
+	}
+	o->all = 1;
+}
+// When what the row needs is in three cells at most, those are looked at directly.
+static __attribute__((noinline)) uint32_t matchFew(const uint32_t *row, const uint32_t *best, int d, int horizontal, const int *box) {
+	uint32_t n = 0, start = arenaTop, cells = row[0] & 255; int at[3], key[3], off = (int)best[0] * d;
+	for (uint32_t j = 0; j < best[1]; j++) {
+		uint32_t left = cnt[best[2 + j]].n; if (!left) continue;
+		const uint32_t *t = board + best[2 + j] * stride;
+		for (uint32_t q = 0; left; q++) for (uint32_t some = t[q]; some; some &= some - 1) {
+			uint32_t z = q * 32 + (uint32_t)__builtin_ctz(some);
+			for (uint32_t m = t[sw + 1 + z]; m; m &= m - 1, left--) {
+				int i = (int)(z * 32) + __builtin_ctz(m) - off, x, y; if (i < 0 || i >= G.n) continue;
+				x = xOf[i]; y = yOf[i]; if (x < box[0] || x >= box[1] || y < box[2] || y >= box[3]) continue;
+				int k = horizontal ? y << 16 | x : i; uint32_t p = n; while (p && key[p - 1] > k) p--;
+				if (p && key[p - 1] == k) continue;
+				for (uint32_t v = n++; v > p; v--) { key[v] = key[v - 1]; at[v] = at[v - 1]; }
+				key[p] = k; at[p] = i;
+			}
+		}
+	}
+	for (uint32_t k = 0; k < n; k++) { uint32_t j = 0; for (; j < cells; j++) if (!cellMatches(row[2 + j], (uint32_t)(at[k] + (int)j * d))) break; if (j == cells) pushMatch((uint32_t)at[k], 0, 0); }
+	return arenaTop - start;
+}
+
 // matchCellRow / matchCellRowWildCard. Appends matches in the engine's order.
-static uint32_t matchRow(const uint32_t *row, uint32_t dir, int global) {
-	uint32_t start = arenaTop, cells = row[0] & 255, gaps = row[0] >> 8 & 255, g1 = row[0] >> 16 & 255, g2 = row[0] >> 24;
+static uint32_t matchRow(const uint32_t *row, uint32_t dir, int global, const uint32_t *best) {
+	uint32_t start = arenaTop, cells = row[0] & 255, gaps = row[0] >> 8 & 255;
 	const uint32_t *pat = row + 2; int h = G.hgt, w = G.w, len = (int)cells;
 	int x0 = 0, x1 = w, y0 = 0, y1 = h, d = dir == 1 ? -1 : dir == 2 ? 1 : dir == 4 ? -h : h;
 	if (G.meta[M_LOCAL_RADIUS] != NONE && !global && !gaps) {
@@ -135,74 +304,100 @@ static uint32_t matchRow(const uint32_t *row, uint32_t dir, int global) {
 	if (dir == 1) y0 += len - 1; else if (dir == 2) y1 -= len - 1; else if (dir == 4) x0 += len - 1; else x1 -= len - 1;
 	if (x0 >= x1 || y0 >= y1) return 0;
 
-	// Narrow to candidate cells: AND together the boards of everything that must be there.
-	const uint32_t *f = D + row[1]; uint32_t nf = *f++; int have = 0;
-	uint32_t *c = cand;
-	for (; nf; nf--) {
-		uint32_t off = f[0], k = f[1]; const uint32_t *ids = f + 2; f += 2 + k;
-		if (off == NONE) continue;
-		int sh = (int)off * d; uint32_t any = 0;
-		int ws = (sh < 0 ? -sh : sh) >> 5, bs = (sh < 0 ? -sh : sh) & 31;
-		for (int z = 0; z < (int)bw; z++) {
-			uint32_t v = 0;
-			if (have && !c[z]) continue;
-			int lo = sh >= 0 ? z + ws : z - ws, hi = sh >= 0 ? lo + 1 : lo - 1;
-			for (uint32_t j = 0; j < k; j++) {
-				const uint32_t *b = board + ids[j] * bw;
-				uint32_t a0 = lo >= 0 && lo < (int)bw ? b[lo] : 0;
-				if (!bs) v |= a0;
-				else { uint32_t a1 = hi >= 0 && hi < (int)bw ? b[hi] : 0; v |= sh >= 0 ? a0 >> bs | a1 << (32 - bs) : a0 << bs | a1 >> (32 - bs); }
-			}
-			c[z] = have ? c[z] & v : v; any |= c[z];
-		}
-		have = 1; if (!any) return 0;
+	if (best && !gaps) {
+		uint32_t many = 0; for (uint32_t j = 0; j < best[1]; j++) many += cnt[best[2 + j]].n;
+		if (many <= 3) { const int box[4] = { x0, x1, y0, y1 }; return matchFew(row, best, d, dir > 2, box); }
 	}
-	if (!have) { memset(c, 255, bw * 4); if (G.n & 31) c[bw - 1] = (1u << (G.n & 31)) - 1; }
-
-	int horizontal = dir > 2, sorted = 1; uint32_t lastKey = 0;
-	for (uint32_t z = 0; z < bw; z++) for (uint32_t m = c[z]; m; m &= m - 1) {
-		uint32_t i = z * 32 + (uint32_t)__builtin_ctz(m); int x = xOf[i], y = yOf[i];
-		if (x < x0 || x >= x1 || y < y0 || y >= y1) continue;
-		uint32_t before = arenaTop;
-		if (!gaps) {
-			uint32_t j = 0; for (; j < cells; j++) if (!cellMatches(pat[j], (uint32_t)((int)i + (int)j * d))) break;
-			if (j == cells) pushMatch(i, 0, 0);
-		} else {
-			uint32_t j = 0; for (; j < g1; j++) if (!cellMatches(pat[j], (uint32_t)((int)i + (int)j * d))) break;
-			if (j < g1) continue;
-			int kmax = dir == 4 ? x - len + 2 : dir == 8 ? w - (x + len) + 1 : dir == 2 ? h - (y + len) + 1 : y - len + 2;
-			for (int k1 = 0; k1 < kmax; k1++) {
-				uint32_t e = gaps == 1 ? cells : g2;
-				for (j = g1; j < e; j++) if (!cellMatches(pat[j], (uint32_t)((int)i + d * (k1 + (int)j)))) break;
-				if (j < e) continue;
-				if (gaps == 1) { pushMatch(i, (uint32_t)k1, 0); continue; }
-				for (int k2 = 0; k1 + k2 < kmax; k2++) {
-					for (j = g2; j < cells; j++) if (!cellMatches(pat[j], (uint32_t)((int)i + d * (k1 + k2 + (int)j)))) break;
-					if (j == cells) pushMatch(i, (uint32_t)k1, (uint32_t)k2);
+	// Candidates are cells where the boards of everything the row needs overlap. Go through the rarest of
+	// those first and look at the others only where it is. (Extra layers may be left out: every cell is checked in full.)
+	Layer rare[MAX_LAYERS], need[MAX_LAYERS]; uint8_t ends[MAX_LAYERS]; uint32_t nRare = 0, nNeed = 0, nEnds = 0; Rest rest; int known = 0, all;
+	const uint32_t *f = D + row[1]; int back = 0;
+	if (best) { back = (int)best[0] * d; for (uint32_t j = 0; j < best[1]; j++) if (cnt[best[2 + j]].n) rare[nRare++] = layer(best[2 + j], back); back >>= 5; }
+	all = !gaps; for (uint32_t nf = *f++; nf; nf--, f += 2 + f[1]) if (f[0] != NONE && f != best) {
+		if (nNeed + f[1] > MAX_LAYERS) { all = 0; continue; }
+		for (uint32_t j = 0; j < f[1]; j++) if (cnt[f[2 + j]].n) need[nNeed++] = layer(f[2 + j], (int)f[0] * d);
+		ends[nEnds++] = (uint8_t)nNeed;
+	}
+	int vertical = dir < 4 && len > 1, box = (G.meta[M_LOCAL_RADIUS] != NONE && !global && !gaps) || (vertical && len > 8), first = x0 * h >> 5, next = first, last = (x1 * h - 1) >> 5; // box: too odd a shape to do with masks
+	const uint32_t *fits = vertical && !box ? inside + ((uint32_t)(len - 2) * 2 + dir - 1) * bw : 0; uint32_t head = NONE << (x0 * h & 31), tail = x1 * h & 31 ? (1u << (x1 * h & 31)) - 1 : NONE;
+	for (uint32_t sq = 0; sq < sw && next <= last; sq++) {
+		uint32_t some = best ? 0 : NONE; if (best) for (uint32_t j = 0; j < best[1]; j++) some |= board[best[2 + j] * stride + sq];
+		for (; some; some &= some - 1) {
+			int hit = (int)(sq * 32) + __builtin_ctz(some) - back, z = hit - 1; // a word of the shifted board draws on two
+			if (z < next) z = next;
+			if (hit > last) hit = last;
+			for (; z <= hit; z++) {
+				next = z + 1;
+				uint32_t m = fits ? fits[z] : NONE, sure = 0;
+				if (z == first) m &= head;
+				if (z == last) m &= tail;
+				if (best) { uint32_t v = 0; for (uint32_t j = 0; j < nRare; j++) v |= peek(rare + j, z); m &= v; }
+				for (uint32_t t = 0, j = 0; t < nEnds && m; t++) { uint32_t v = 0; for (; j < ends[t]; j++) v |= peek(need + j, z); m &= v; }
+				uint32_t two = m & (m - 1); if (two & (two - 1)) { // crowded: settle what is left in bulk too
+					if (!known) { makeRest(pat, gaps ? row[0] >> 16 & 255 : cells, d, &rest); known = 1; }
+					for (uint32_t j = 0; j < rest.nNone && m; j++) m &= ~peek(rest.none + j, z);
+					for (uint32_t t = 0, j = 0; t < rest.nEnds && m; t++) { uint32_t v = 0; for (; j < rest.ends[t]; j++) v |= peek(rest.any + j, z); m &= v; }
+					sure = all && rest.all;
+				}
+				for (; m; m &= m - 1) {
+					uint32_t i = (uint32_t)z * 32 + (uint32_t)__builtin_ctz(m);
+					if (box) { int x = xOf[i], y = yOf[i]; if (x < x0 || x >= x1 || y < y0 || y >= y1) continue; }
+					if (sure) { pushMatch(i, 0, 0); continue; }
+					if (gaps) { matchGaps(row, i, dir, d); continue; }
+					uint32_t j = 0; for (int c = (int)i; j < cells; j++, c += d) if (!cellMatches(pat[j], (uint32_t)c)) break;
+					if (j == cells) pushMatch(i, 0, 0);
 				}
 			}
 		}
-		if (arenaTop != before) { if ((uint32_t)y < lastKey) sorted = 0; lastKey = (uint32_t)y; }
 	}
 	uint32_t n = arenaTop - start;
-	// Boards run down columns; the engine scans horizontal rules along rows.
-	if (horizontal && n > 1 && !sorted) {
-		while (arenaTop + n > arenaCap) if (!growArena()) return n;
-		Match *a = arena + start, *t = a + n; uint32_t at = 0;
-		memcpy(t, a, n * sizeof(Match));
-		for (int y = y0; y < y1 && at < n; y++) for (uint32_t j = 0; j < n; j++) if (yOf[t[j].i] == y) a[at++] = t[j];
-	}
+	if (dir > 2 && n > 1) byLine(start, n);
 	return n;
+}
+// Whether applying a rule would leave the board as it is, judged by the boards alone: 0 when in doubt.
+// Rules are often tried again right after they did their work, with every match still there.
+static __attribute__((noinline)) int idle(const uint32_t *r) {
+	uint32_t rows = r[0] >> 24, dir = r[0] & 255; int h = G.hgt, d = dir == 1 ? -1 : dir == 2 ? 1 : dir == 4 ? -h : h;
+	for (uint32_t k = 0; k < rows; k++) {
+		const uint32_t *row = D + r[3 + k], *f = D + row[1]; int len = (int)(row[0] & 255), x0 = dir == 4 ? len - 1 : 0, x1 = dir == 8 ? G.w - len + 1 : G.w;
+		if (x0 >= x1) return 1;
+		if (dir < 4 && len > h) return 1;
+		Layer need[MAX_LAYERS], none[MAX_LAYERS], add[MAX_LAYERS], del[MAX_LAYERS]; uint8_t ends[MAX_LAYERS]; uint32_t nNeed = 0, nEnds = 0, nNone = 0, nAdd = 0, nDel = 0;
+		for (int j = 0; j < len; j++) {
+			const uint32_t *q = D + row[2 + j], *e = D + q[1]; uint32_t n = q[0] & 255; int off = j * d;
+			if (q[1]) for (uint32_t t = e[0]; t; t--) { const uint32_t *c = e + 1 + t * 3; uint32_t base = c[0] * 32;
+				for (uint32_t x = c[2]; x; x &= x - 1) { if (nAdd == MAX_LAYERS) return 0; add[nAdd++] = layer(base + (uint32_t)__builtin_ctz(x), off); }
+				for (uint32_t x = c[1] & ~c[2]; x; x &= x - 1) { uint32_t id = base + (uint32_t)__builtin_ctz(x); if (!cnt[id].n) continue; if (nDel == MAX_LAYERS) return 0; del[nDel++] = layer(id, off); } }
+			for (q += 2; n; n--, q += 3) for (uint32_t x = q[1] & ~q[2]; x && nNone < MAX_LAYERS; x &= x - 1) { uint32_t id = q[0] * 32 + (uint32_t)__builtin_ctz(x); if (cnt[id].n) none[nNone++] = layer(id, off); }
+		}
+		if (!nAdd && !nDel) continue;
+		for (uint32_t nf = *f++; nf; nf--, f += 2 + f[1]) if (f[0] != NONE && nNeed + f[1] <= MAX_LAYERS) { for (uint32_t j = 0; j < f[1]; j++) if (cnt[f[2 + j]].n) need[nNeed++] = layer(f[2 + j], (int)f[0] * d); ends[nEnds++] = (uint8_t)nNeed; }
+		const uint32_t *fits = dir < 4 && len > 1 ? inside + ((uint32_t)(len - 2) * 2 + dir - 1) * bw : 0;
+		for (int z = x0 * h >> 5, last = (x1 * h - 1) >> 5; z <= last; z++) {
+			uint32_t m = fits ? fits[z] : NONE, v = 0;
+			for (uint32_t t = 0, j = 0; t < nEnds && m; t++) { v = 0; for (; j < ends[t]; j++) v |= peek(need + j, z); m &= v; }
+			if (!m) continue;
+			if (z == last && (x1 * h & 31)) m &= (1u << (x1 * h & 31)) - 1;
+			if (z == x0 * h >> 5) m &= NONE << (x0 * h & 31);
+			v = 0; for (uint32_t j = 0; j < nAdd; j++) v |= ~peek(add + j, z);
+			for (uint32_t j = 0; j < nDel; j++) v |= peek(del + j, z);
+			m &= v; for (uint32_t j = 0; j < nNone && m; j++) m &= ~peek(none + j, z);
+			if (m) return 0;
+		}
+	}
+	return 1;
 }
 #define MAX_ROWS 15
 typedef struct { uint32_t n, start[MAX_ROWS], count[MAX_ROWS]; } Matches;
 
-static int findMatches(const uint32_t *r, Matches *m) { // Rule.findMatches
-	uint32_t rows = r[0] >> 24, dir = r[0] & 255; int global = r[0] >> 8 & RULE_GLOBAL;
+static int findMatches(const uint32_t *r, Matches *m, Known *k) { // Rule.findMatches
+	const uint32_t *best[MAX_ROWS]; uint32_t rows = r[0] >> 24, dir = r[0] & 255; int global = r[0] >> 8 & RULE_GLOBAL;
 	G.rulesTried++;
-	for (uint32_t i = 0; i < rows; i++) if (filterFails(D + D[r[3 + i] + 1])) return 0;
+	for (uint32_t i = 0; i < rows; i++) { const uint32_t *f = filterFails(D + D[r[3 + i] + 1], best + i); if (f) { k->lack = (uint32_t)(f - D); return 0; } }
 	m->n = rows;
-	for (uint32_t i = 0; i < rows; i++) { m->start[i] = arenaTop; if (!(m->count[i] = matchRow(D + r[3 + i], dir, global))) return 0; }
+	uint32_t first = 0; // begin with the row whose rarest object is rarest: if it fails, the others need no search
+	if (rows > 1) { uint32_t least = NONE; for (uint32_t i = 0; i < rows; i++) if (best[i]) { uint32_t n = 0; for (uint32_t j = 0; j < best[i][1]; j++) n += cnt[best[i][2 + j]].n; if (n < least) { least = n; first = i; } } }
+	for (uint32_t k = 0; k < rows; k++) { uint32_t i = k ? k - (k <= first) : first; m->start[i] = arenaTop; if (!(m->count[i] = matchRow(D + r[3 + i], dir, global, best[i]))) return 0; }
 	G.rulesMatched++;
 	return 1;
 }
@@ -211,13 +406,12 @@ static int findMatches(const uint32_t *r, Matches *m) { // Rule.findMatches
 static uint32_t *sfxMade, *sfxKilled;
 
 static int replaceCell(uint32_t q, uint32_t i, uint32_t rigid) { // CellPattern.replace
-	if (!q) return 0;
 	const uint32_t *p = D + q; uint32_t nw = p[0], ne = p[1], nd = p[2], lm = p[3]; const uint32_t *t = p + 4, *ents = t + nw * 3, *dirs = ents + ne;
 	uint32_t *c = G.cell + i * G.s; int changed = 0;
 	#define APPLY(w, v) do { uint32_t W = (w), V = (v), O = c[W]; if (V != O) { changed = 1; if (W < G.so) { sfxMade[W] |= V & ~O; sfxKilled[W] |= O & ~V; if (fxOnMake) noteMade((int)i, W, V & ~O, O & ~V); } setWord(i, W, V); } } while (0)
 	if (!ne && !nd) for (; nw; nw--, t += 3) APPLY(t[0], (c[t[0]] & ~t[1]) | t[2]);
 	else {
-		uint32_t clr[64], set[64]; memset(clr, 0, G.s * 4); memset(set, 0, G.s * 4);
+		uint32_t clr[64], set[64]; for (uint32_t w = 0; w < G.s; w++) { clr[w] = set[w] = 0; __asm__ volatile(""); } // the asm stops gcc from calling memset for a few words
 		for (; nw; nw--, t += 3) { clr[t[0]] = t[1]; set[t[0]] = t[2]; }
 		if (ne) {
 			uint32_t o = ents[rngBelow(ne)], l = D[H->objLayer + o]; const uint32_t *lmask = D + H->layerMasks + l * G.so;
@@ -234,17 +428,34 @@ static int replaceCell(uint32_t q, uint32_t i, uint32_t rigid) { // CellPattern.
 	}
 	return changed;
 }
-static int stillMatches(const uint32_t *row, Match m, int d) {
-	uint32_t cells = row[0] & 255, gaps = row[0] >> 8 & 255, g1 = gaps ? row[0] >> 16 & 255 : 255, g2 = gaps > 1 ? row[0] >> 24 : 255;
-	for (uint32_t j = 0; j < cells; j++) if (!cellMatches(row[2 + j], (uint32_t)(m.i + d * (int)(j + (j >= g1 ? m.k1 : 0) + (j >= g2 ? m.k2 : 0))))) return 0;
-	return 1;
+static int replaceCells(uint32_t q, const Match *m, uint32_t n) { // for a rule of a single cell: matches cannot affect each other
+	const uint32_t *p = D + q; int changed = 0;
+	if (p[1] | p[2]) { for (; n; n--, m++) changed |= replaceCell(q, m->i, 0); return changed; }
+	for (; n; n--, m++) {
+		const uint32_t *t = p + 4, *c = G.cell + m->i * G.s;
+		for (uint32_t k = p[0]; k; k--, t += 3) { uint32_t w = t[0], O = c[w], V = (O & ~t[1]) | t[2]; if (V == O) continue; changed = 1; if (w < G.so) { sfxMade[w] |= V & ~O; sfxKilled[w] |= O & ~V; if (fxOnMake) noteMade((int)m->i, w, V & ~O, O & ~V); } setWord(m->i, w, V); }
+	}
+	return changed;
+}
+static APART int applyGaps(const uint32_t *row, const Match *m, int d, uint32_t rigid, int check) { // check: only tell whether it still matches
+	uint32_t cells = row[0] & 255, gaps = row[0] >> 8 & 255, g1 = row[0] >> 16 & 255, g2 = gaps > 1 ? row[0] >> 24 : 255; int res = 0;
+	for (uint32_t j = 0; j < cells; j++) {
+		uint32_t i = (uint32_t)(m->i + d * (int)(j + (j >= g1 ? m->k1 : 0) + (j >= g2 ? m->k2 : 0)));
+		if (!check) { uint32_t q = D[row[2 + j] + 1]; if (q) res |= replaceCell(q, i, rigid); } else if (!cellMatches(row[2 + j], i)) return 0;
+	}
+	return check ? 1 : res;
 }
 static int applyAt(const uint32_t *r, const Match *t, int check) { // Rule.applyAt
 	uint32_t rows = r[0] >> 24, dir = r[0] & 255, rigid = r[0] >> 16 & 255; int d = dir == 1 ? -1 : dir == 2 ? 1 : dir == 4 ? -G.hgt : G.hgt, res = 0;
-	if (check) for (uint32_t i = 0; i < rows; i++) if (!stillMatches(D + r[3 + i], t[i], d)) return 0;
-	for (uint32_t i = 0; i < rows; i++) {
-		const uint32_t *row = D + r[3 + i]; uint32_t cells = row[0] & 255, gaps = row[0] >> 8 & 255, g1 = gaps ? row[0] >> 16 & 255 : 255, g2 = gaps > 1 ? row[0] >> 24 : 255;
-		for (uint32_t j = 0; j < cells; j++) res |= replaceCell(D[row[2 + j] + 1], (uint32_t)(t[i].i + d * (int)(j + (j >= g1 ? t[i].k1 : 0) + (j >= g2 ? t[i].k2 : 0))), rigid);
+	if (check) for (uint32_t k = 0; k < rows; k++) {
+		const uint32_t *row = D + r[3 + k];
+		if (row[0] >> 8 & 255) { if (!applyGaps(row, t + k, d, 0, 1)) return 0; }
+		else { int i = t[k].i; for (uint32_t j = 0; j < (row[0] & 255); j++, i += d) if (!cellMatches(row[2 + j], (uint32_t)i)) return 0; }
+	}
+	for (uint32_t k = 0; k < rows; k++) {
+		const uint32_t *row = D + r[3 + k];
+		if (row[0] >> 8 & 255) res |= applyGaps(row, t + k, d, rigid, 0);
+		else { int i = t[k].i; for (uint32_t j = 0; j < (row[0] & 255); j++, i += d) { uint32_t q = D[row[2 + j] + 1]; if (q) res |= replaceCell(q, (uint32_t)i, rigid); } }
 	}
 	return res;
 }
@@ -275,66 +486,125 @@ static void queueCommands(const uint32_t *r) { // Rule.queueCommands
 }
 
 // ---------------------------------------------------------------- rule groups
-static int tryApply(const uint32_t *r) { // Rule.tryApply
-	uint32_t mark = arenaTop; Matches m; int res = 0;
-	if (!findMatches(r, &m)) { arenaTop = mark; return 0; }
-	if (r[0] >> 8 & RULE_REPLACES) {
-		uint32_t at[MAX_ROWS] = { 0 }; Match t[MAX_ROWS]; int check = 0;
+enum { CHANGED = 1, NOISY = 2, MAY_IDLE = 4, LOCAL = 8, SINGLE = 16 }; // NOISY: did something a second try could do again, such as queue a command. MAY_IDLE: see idle(). LOCAL: see matchNear(). SINGLE: see replaceCells()
+static int wouldChange(uint32_t q, uint32_t i) { // without randomness
+	const uint32_t *p = D + q, *c = G.cell + i * G.s; if (!q) return 0;
+	for (uint32_t n = p[0]; n; n--, p += 3) if (((c[p[4]] & ~p[5]) | p[6]) != c[p[4]]) return 1;
+	return 0;
+}
+// For a rule of one plain row whose matches were all applied before: those that touch nothing changed since
+// would do nothing again. So look only around the changes, and then around the matches found there, as
+// applying one can give an overlapping one something to do. Returns the number of matches, or NONE to look everywhere.
+static __attribute__((noinline)) uint32_t matchNear(const uint32_t *r, const Known *k) {
+	const uint32_t *row = D + r[3], *reads = readPool + k->reads; uint32_t dir = r[0] & 255, len = row[0] & 255, n = 0, limit = (bw * 3 + 20) / (4 * len) + 1, nr = *reads++, start = arenaTop, found = 0;
+	int dx = dir == 4 ? -1 : dir == 8, dy = dir == 1 ? -1 : dir == 2, d = dx * G.hgt + dy, active = 0, full = 0;
+	if (limit > (uint32_t)G.n) limit = (uint32_t)G.n;
+	#define NEAR(i) do { uint32_t I = (i), B = 1u << (I & 31); if (!(seen[I >> 5] & B)) { if (n == limit) full = 1; else { seen[I >> 5] |= B; near[n++] = (uint16_t)I; } } } while (0)
+	for (uint32_t t = k->tried + 1; t <= now && !full; t++) for (uint32_t c = 0, w = changes[t % LOG].word; c < nr; c++) if (reads[c * 2] == w) { if (reads[c * 2 + 1] & changes[t % LOG].bits) NEAR(changes[t % LOG].cell); break; }
+	for (uint32_t from = 0, grown = 0; from < n && !full;) {
+		for (; from < n; from++) for (int j = 0; j < (int)len; j++) { // every place where the row would cover this cell
+			int x = xOf[near[from]] - j * dx, y = yOf[near[from]] - j * dy, ex = x + (int)(len - 1) * dx, ey = y + (int)(len - 1) * dy; uint32_t i = (uint32_t)(near[from] - j * d), c = 0;
+			if (x < 0 || y < 0 || ex < 0 || ey < 0 || x >= G.w || ex >= G.w || y >= G.hgt || ey >= G.hgt || (picked[i >> 5] >> (i & 31) & 1)) continue;
+			while (c < len && cellMatches(row[2 + c], (uint32_t)((int)i + (int)c * d))) c++;
+			if (c < len) continue;
+			for (c = 0; c < len && !active; c++) active = wouldChange(D[row[2 + c] + 1], (uint32_t)((int)i + (int)c * d));
+			picked[i >> 5] |= 1u << (i & 31); found++; pushMatch(i, 0, 0);
+		}
+		if (active && len > 1) for (; grown < found && !full; grown++) for (uint32_t c = 0; c < len; c++) NEAR((uint32_t)(arena[start + grown].i + (int)c * d));
+	}
+	while (n) seen[near[--n] >> 5] = 0;
+	for (uint32_t m = 0; m < found; m++) picked[arena[start + m].i >> 5] = 0;
+	if (full || !active) { arenaTop = start; return full ? NONE : 0; }
+	for (uint32_t j = start + 1; j < arenaTop; j++) { Match v = arena[j]; uint32_t q = j; for (; q > start && arena[q - 1].i > v.i; q--) arena[q] = arena[q - 1]; arena[q] = v; }
+	if (dir > 2 && found > 1) byLine(start, found);
+	return found;
+}
+static int tryApply(const uint32_t *rule, Known *k) { // Rule.tryApply
+	if (k->lack && missing(D + k->lack)) return 0;
+	if (unchanged(k)) return 0;
+	const uint32_t *r = D + *rule;
+	uint32_t mark = arenaTop, then = now; Matches m; int res = 0;
+	k->lack = 0; m.count[0] = NONE;
+	if (k->first & LOCAL && k->tried && now - k->tried <= bw + 8 && now - k->tried < LOG) {
+		const uint32_t *b = 0, *f = filterFails(D + D[r[3] + 1], &b); uint32_t some = 0;
+		if (f) { k->lack = (uint32_t)(f - D); k->count = 0; k->tried = k->still = now; return 0; }
+		if (b) for (uint32_t j = 0; j < b[1]; j++) some += cnt[b[2 + j]].n;
+		if (!b || some > 3) { m.n = 1; m.start[0] = mark; m.count[0] = matchNear(r, k); } // with so few places to look, looking there is cheaper
+		if (!m.count[0]) { k->tried = k->still = now; return 0; }
+	}
+	if (m.count[0] == NONE) {
+		if (k->first & MAY_IDLE && k->count > 3 && idle(r)) { k->tried = k->still = now; return 0; } // worth asking only after a try with several matches
+		k->count = 0;
+		if (!findMatches(r, &m, k)) { arenaTop = mark; k->tried = k->still = now; return 0; }
+	}
+	k->count = m.count[0]; for (uint32_t i = 1; i < m.n; i++) k->count *= m.count[i];
+	if (k->first & SINGLE) res = replaceCells(D[D[r[3] + 2] + 1], arena + m.start[0], m.count[0]);
+	else if (r[0] >> 8 & RULE_REPLACES) {
+		uint32_t at[MAX_ROWS] = { 0 }; Match t[MAX_ROWS];
 		for (;;) { // the first row varies fastest, as generateTuples orders them
 			for (uint32_t i = 0; i < m.n; i++) t[i] = arena[m.start[i] + at[i]];
-			res |= applyAt(r, t, check); check = 1;
+			res |= applyAt(r, t, now != then);
 			uint32_t i = 0; while (i < m.n && ++at[i] == m.count[i]) at[i++] = 0;
 			if (i == m.n) break;
 		}
 	}
-	arenaTop = mark; queueCommands(r);
-	return res;
+	arenaTop = mark; queueCommands(r); k->tried = then;
+	if (res) return CHANGED;
+	if (k->first & NOISY) return NOISY;
+	k->still = now; return 0;
 }
-static int applyRandomGroup(const uint32_t *rules, uint32_t n) { // applyRandomRuleGroup
+static __attribute__((noinline)) int applyRandomGroup(const uint32_t *rules, uint32_t n, Known *kg, Known *kr) { // applyRandomRuleGroup
 	uint32_t total = 0, mark = arenaTop; Matches m;
-	for (uint32_t i = 0; i < n; i++) { arenaTop = mark; if (findMatches(D + rules[i], &m)) { uint32_t p = 1; for (uint32_t k = 0; k < m.n; k++) p *= m.count[k]; total += p; } }
-	arenaTop = mark;
-	if (!total) return 0;
-	uint32_t pick = rngBelow(total);
 	for (uint32_t i = 0; i < n; i++) {
-		arenaTop = mark; if (!findMatches(D + rules[i], &m)) continue;
-		uint32_t p = 1; for (uint32_t k = 0; k < m.n; k++) p *= m.count[k];
-		if (pick >= p) { pick -= p; continue; }
-		Match t[MAX_ROWS]; for (uint32_t k = 0; k < m.n; k++) { t[k] = arena[m.start[k] + pick % m.count[k]]; pick /= m.count[k]; }
-		int res = applyAt(D + rules[i], t, 0); arenaTop = mark; queueCommands(D + rules[i]); return res;
+		Known *k = kr + i; if (k->lack && missing(D + k->lack)) { k->count = 0; continue; }
+		if (!unchanged(k)) { k->lack = 0; k->count = 0; if (findMatches(D + rules[i], &m, k)) { k->count = 1; for (uint32_t j = 0; j < m.n; j++) k->count *= m.count[j]; } k->still = now; arenaTop = mark; }
+		total += k->count;
 	}
-	return 0;
+	kg->lack = 0; if (!total) { kg->still = now; noteLacks(kg, kr, n); return 0; }
+	uint32_t pick = rngBelow(total), i = 0;
+	while (pick >= kr[i].count) pick -= kr[i++].count;
+	if (!findMatches(D + rules[i], &m, kr + i)) { arenaTop = mark; return NOISY; }
+	Match t[MAX_ROWS]; for (uint32_t k = 0; k < m.n; k++) { t[k] = arena[m.start[k] + pick % m.count[k]]; pick /= m.count[k]; }
+	int res = applyAt(D + rules[i], t, 0); arenaTop = mark; queueCommands(D + rules[i]); return res ? CHANGED : NOISY;
 }
-static int applyGroup(const uint32_t *g) { // applyRuleGroup
+static int applyGroup(const uint32_t *g, Known *kg, Known *kr) { // applyRuleGroup
+	if ((kg->lack && groupLacks(kg)) || wordsUnchanged(kg)) return 0;
 	uint32_t n = g[1]; const uint32_t *rules = D + g[2];
-	if (g[0]) return applyRandomGroup(rules, n);
-	int any = 0, going = 1, loops = 0; int32_t quiet = -1;
+	if (g[0]) return applyRandomGroup(rules, n, kg, kr + kg->first);
+	int any = 0, going = 1, loops = 0; int32_t quiet = -1; uint32_t still = 0; kr += kg->first;
 	while (going) {
 		if (++loops > LOOP_LIMIT) { G.runaway = 1; break; }
 		going = 0;
 		for (uint32_t i = 0; i < n; i++) {
-			const uint32_t *r = D + rules[i];
-			if (tryApply(r)) { if (!(r[0] >> 8 & RULE_ONCE)) going = 1; quiet = 0; } else quiet++;
+			int did = tryApply(rules + i, kr + i);
+			if (did) still = 0; else still++;
+			if (did & CHANGED) { if (!(D[rules[i]] >> 8 & RULE_ONCE)) going = 1; quiet = 0; } else quiet++;
 			if (quiet == (int32_t)n) break;
 		}
 		if (going) any = 1;
 	}
-	return any;
+	kg->lack = 0; if (still >= n) { kg->still = now; noteLacks(kg, kr, n); return any; }
+	return any ? CHANGED : NOISY;
 }
 static void applyRules(uint32_t set, const uint8_t *ban) { // applyRules
 	const uint32_t *s = D + set, *groups = D + s[1], *loop = D + s[2], *ends = D + s[3]; uint32_t n = s[0];
 	uint32_t stack[64]; int top = 0, prop = 0, loops = 0; uint32_t g = 0, end = ends[0];
-	firstPlayer = ps_player();
+	Known *kg = known[set == H->late].group, *kr = known[set == H->late].rule, *kb = known[set == H->late].block; int quiet = 0; // quiet: every group since the start of this block did nothing
+	setLocal();
 	while (g < end) {
-		if (!(ban && ban[g])) prop |= applyGroup(groups + g * 3);
-		if (prop && loop[g] != NONE) { g = loop[g]; prop = 0; if (++loops > LOOP_LIMIT) { G.runaway = 1; break; } }
+		if (!(g % BLOCK) && !ban) { Known *b = kb + g / BLOCK; if (b->first && g + BLOCK < end && unchanged(b)) { g += BLOCK; continue; } quiet = 1; }
+		if (!(ban && ban[g])) {
+			int did = applyGroup(groups + g * 3, kg + g, kr); if (did) { prop |= did & CHANGED; quiet = 0; }
+			if (g % BLOCK == BLOCK - 1 && quiet) kb[g / BLOCK].still = now;
+		}
+		if (prop && loop[g] != NONE) { g = loop[g]; prop = quiet = 0; if (++loops > LOOP_LIMIT) { G.runaway = 1; break; } }
 		else if (gosubTarget != NONE) {
 			if (top == 64) { G.runaway = 1; gosubTarget = NONE; break; }
-			stack[top++] = g; g = gosubTarget; end = ends[g <= n ? g : n]; gosubTarget = NONE;
+			stack[top++] = g; g = gosubTarget; quiet = 0; end = ends[g <= n ? g : n]; gosubTarget = NONE;
 		} else {
 			g++;
-			if (g == end && prop && loop[g] != NONE) { g = loop[g]; prop = 0; if (++loops > LOOP_LIMIT) { G.runaway = 1; break; } }
-			while (g == end && top > 0) { g = stack[--top]; end = ends[g]; g++; }
+			if (g == end && prop && loop[g] != NONE) { g = loop[g]; prop = quiet = 0; if (++loops > LOOP_LIMIT) { G.runaway = 1; break; } }
+			while (g == end && top > 0) { g = stack[--top]; end = ends[g]; g++; quiet = 0; }
 		}
 	}
 }
@@ -343,12 +613,14 @@ static void applyRules(uint32_t set, const uint8_t *ban) { // applyRules
 #define MAX_SEEDS 64
 static uint32_t seedsMove[MAX_SEEDS], seedsCant[MAX_SEEDS]; static int nMove, nCant;
 static void addSeed(uint32_t *l, int *n, uint32_t s) {
-	 for (int i = 0; i < *n; i++) if (l[i] == s) return; if (*n < MAX_SEEDS) l[(*n)++] = s; }
+	for (int i = 0; i < *n; i++) if (l[i] == s) return;
+	if (*n < MAX_SEEDS) l[(*n)++] = s;
+}
 
 static int resolveMovements(uint8_t *ban, int dry) { // resolveMovements
 	uint32_t so = G.so, sm = G.sm, NL = H->nLayers; int moved = 1, undo = 0;
 	nMovers = 0;
-	for (int i = 0; i < G.n; i++) { const uint32_t *m = G.cell + (uint32_t)i * G.s + so; for (uint32_t w = 0; w < sm; w++) if (m[w]) { movers[nMovers++] = i; break; } }
+	if (gather(cand, so, sm, 0)) for (uint32_t z = 0; z < bw; z++) for (uint32_t m = cand[z]; m; m &= m - 1) movers[nMovers++] = (int)(z * 32 + (uint32_t)__builtin_ctz(m));
 	while (moved) {
 		moved = 0;
 		for (int q = 0; q < nMovers; q++) {
@@ -369,7 +641,7 @@ static int resolveMovements(uint8_t *ban, int dry) { // resolveMovements
 					if (movOf(i, l) & fx[2]) { if (fx[3] >> 31) addFx((int)t, fx[0], fx[3], FX_MOVE, dir); else addSeed(seedsMove, &nMove, fx[3]); }
 				}
 				if (t != i) for (uint32_t w = 0; w < so; w++) { uint32_t e = c[w] & lm[w]; if (e) { setWord(i, w, c[w] & ~lm[w]); setWord(t, w, tc[w] | e); } }
-				if (!dry && newMoved) { newMoved[t * NL + l] = (uint8_t)dir; anyNew = 1; }
+				if (!dry) { newMoved[t * NL + l] = (uint8_t)dir; anyNew = 1; if (fresh->n < 64) fresh->at[fresh->n] = t * NL + l; if (fresh->n < 65) fresh->n++; }
 				mm[l >> 2] &= ~(dir << ((l & 3) * 8)); moved = 1;
 			}
 			for (uint32_t w = 0; w < sm; w++) if (mm[w] != c[so + w]) setWord(i, so + w, mm[w]);
@@ -408,39 +680,53 @@ static Snapshot *backupLevel(void) { Snapshot *s = pl_alloc(sizeof(Snapshot) + (
 static void setRestartTarget(Snapshot *s) { if (G.restartTarget && G.restartTarget != G.checkpoint) pl_free(G.restartTarget); G.restartTarget = s; }
 static void setCheckpoint(Snapshot *s) { if (G.checkpoint && G.checkpoint != G.restartTarget) pl_free(G.checkpoint); G.checkpoint = s; }
 
-static void clearUndo(void) { while (undoTop) { Snapshot *p = undoTop->prev; pl_free(undoTop); undoTop = p; } undoBytes = 0; G.undoCount = 0; }
+static void clearUndo(void) { while (undoTop) { Snapshot *p = undoTop->prev; pl_free(undoTop); undoTop = p; } undoBytes = 0; if (spare) { pl_free(spare); spare = 0; } topKnown = 0; unmark(&stale); G.undoCount = 0; }
 static void trimUndo(void) { // drop the oldest half when the history outgrows its budget
 	int keep = G.undoCount / 2; Snapshot *s = undoTop; for (int i = 1; i < keep && s; i++) s = s->prev;
 	if (!s) return;
 	Snapshot *o = s->prev; s->prev = 0; while (o) { Snapshot *p = o->prev; undoBytes -= o->bytes; G.undoCount--; pl_free(o); o = p; }
 }
-static void addUndo(Snapshot *s) { // addUndoState. Only the newest is kept whole; older ones are differences from the next.
-	if (!s) return;
-	Snapshot *o = undoTop; uint32_t n = (uint32_t)(s->w * s->h) * G.so;
-	if (o && o->nDiff == NONE && o->w == s->w && o->h == s->h) {
-		uint32_t k = 0; for (uint32_t i = 0; i < n; i++) k += o->dat[i] != s->dat[i];
+static int ready(void) { return spare || (spare = pl_alloc(sizeof(Snapshot) + (size_t)G.n * G.so * 4)); } // see spare
+static void pushUndo(const uint32_t *meta, const int *flick) { // addUndoState, for the board as it was at turnStart. Only the newest is kept whole; older ones are differences from the next.
+	Snapshot *o = undoTop, *s = 0; uint32_t n = (uint32_t)G.n * G.so, so = G.so;
+	if (o && (o->nDiff != NONE || o->w != G.w || o->h != G.hgt)) o = 0;
+	if (o) {
+		uint32_t k = 0, cells = topKnown ? stale.n : (uint32_t)G.n;
+		for (uint32_t q = 0; q < cells; q++) { uint32_t i = (topKnown ? stale.at[q] : q) * so; for (uint32_t w = i; w < i + so; w++) k += o->dat[w] != turnStart[w]; }
 		if (k * 2 < n) {
 			Snapshot *c = pl_alloc(sizeof(Snapshot) + k * 8);
-			if (c) { memcpy(c, o, sizeof(Snapshot)); c->nDiff = k; c->bytes = (uint32_t)(sizeof(Snapshot) + k * 8); k = 0;
-				for (uint32_t i = 0; i < n; i++) if (o->dat[i] != s->dat[i]) { c->dat[k++] = i; c->dat[k++] = o->dat[i]; }
-				undoBytes += c->bytes - o->bytes; pl_free(o); undoTop = c; }
+			if (c) { // its board is brought up to date and becomes the new one's
+				memcpy(c, o, sizeof(Snapshot)); c->nDiff = k; c->bytes = (uint32_t)(sizeof(Snapshot) + k * 8); k = 0;
+				for (uint32_t q = 0; q < cells; q++) { uint32_t i = (topKnown ? stale.at[q] : q) * so; for (uint32_t w = i; w < i + so; w++) if (o->dat[w] != turnStart[w]) { c->dat[k++] = w; c->dat[k++] = o->dat[w]; o->dat[w] = turnStart[w]; } }
+				s = o; undoTop = c; undoBytes += c->bytes - s->bytes; stamp(s);
+			}
 		}
 	}
-	s->prev = undoTop; undoTop = s; undoBytes += s->bytes; G.undoCount++;
+	if (!s) {
+		if (!ready()) return; // only if a restart in the middle of a turn used it up
+		s = spare; spare = 0; if (undoTop || !topKnown) memcpy(s->dat, turnStart, n * 4);
+		else for (uint32_t q = 0; q < stale.n; q++) { uint32_t i = stale.at[q] * so; for (uint32_t w = i; w < i + so; w++) s->dat[w] = turnStart[w]; }
+		stamp(s);
+	}
+	if (meta) memcpy(s->meta, meta, sizeof s->meta);
+	if (flick) memcpy(s->flick, flick, sizeof s->flick);
+	s->prev = undoTop; undoTop = s; undoBytes += s->bytes; G.undoCount++; unmark(&stale); topKnown = 1;
 	if (undoBytes > UNDO_BUDGET) trimUndo();
 }
 static void popUndo(void) {
-	Snapshot *s = undoTop, *o = s->prev; uint32_t gone = s->bytes;
-	if (o && o->nDiff != NONE) { // make the next one whole again, in the place of this one so that it cannot fail
-		gone = o->bytes; for (uint32_t i = 0; i < o->nDiff; i++) s->dat[o->dat[i * 2]] = o->dat[i * 2 + 1];
-		uint32_t whole = s->bytes; memcpy(s, o, sizeof(Snapshot)); s->nDiff = NONE; s->bytes = whole; Snapshot *t = o; o = s; s = t;
+	Snapshot *s = undoTop, *o = s->prev;
+	if (o && o->nDiff != NONE) { // the next one takes over this one's board
+		for (uint32_t i = 0; i < o->nDiff; i++) { uint32_t w = o->dat[i * 2]; s->dat[w] = o->dat[i * 2 + 1]; if (topKnown) mark(&stale, w / G.so); }
+		uint32_t bytes = s->bytes; undoBytes -= o->bytes; memcpy(s, o, offsetof(Snapshot, nDiff)); s->nDiff = NONE; s->bytes = bytes; pl_free(o); G.undoCount--; return;
 	}
-	undoBytes -= gone; pl_free(s); undoTop = o; G.undoCount--;
+	undoBytes -= s->bytes; undoTop = o; G.undoCount--;
+	if (!o && topKnown) { if (spare) pl_free(spare); spare = s; } else { pl_free(s); unmark(&stale); topKnown = 0; }
 }
-static void clearMoved(void) { if (G.anyMoved && G.moved) memset(G.moved, 0, (size_t)G.n * H->nLayers); G.anyMoved = 0; G.nFx = 0; }
-static void clearNew(void) { if (anyNew && newMoved) memset(newMoved, 0, (size_t)G.n * H->nLayers); anyNew = 0; nNewFx = 0; }
+static void clearSlides(uint8_t *m, int any, Slides *s) { if (any && m) { if (s->n <= 64) while (s->n) m[s->at[--s->n]] = 0; else memset(m, 0, (size_t)G.n * H->nLayers); } s->n = 0; }
+static void clearMoved(void) { clearSlides(G.moved, G.anyMoved, shown); G.anyMoved = 0; G.nFx = 0; }
+static void clearNew(void) { clearSlides(newMoved, anyNew, fresh); anyNew = 0; nNewFx = 0; }
 static void showMoved(void) { // the turn is finished: its slides replace the last ones
-	uint8_t *m = G.moved; int a = G.anyMoved; Fx *f = G.fx; G.moved = newMoved; G.anyMoved = anyNew; newMoved = m; anyNew = a; G.fx = newFx; G.nFx = nNewFx; newFx = f; nNewFx = 0; G.turns++;
+	uint8_t *m = G.moved; int a = G.anyMoved; Fx *f = G.fx; Slides *l = shown; G.moved = newMoved; G.anyMoved = anyNew; newMoved = m; anyNew = a; shown = fresh; fresh = l; G.fx = newFx; G.nFx = nNewFx; newFx = f; nNewFx = 0; G.turns++;
 }
 
 static void restoreLevel(const Snapshot *s, int resetTween) { // restoreLevel
@@ -448,10 +734,12 @@ static void restoreLevel(const Snapshot *s, int resetTween) { // restoreLevel
 	if (s->level >= 0) G.curLevel = s->level;
 	if (!makeBoard(s->w, s->h)) { G.oom = 1; ps_toTitle(); return; }
 	memcpy(G.flick, s->flick, sizeof G.flick);
-	const uint32_t *p = s->dat; uint32_t *c = G.cell;
-	for (int i = 0; i < G.n; i++, c += G.s) { for (uint32_t w = 0; w < G.so; w++) c[w] = *p++; for (uint32_t w = G.so; w < G.s; w++) c[w] = 0; }
+	if (s == undoTop && topKnown) { // it can only differ in a few places
+		for (uint32_t k = 0; k < stale.n; k++) setObjects(stale.at[k], s->dat + stale.at[k] * G.so);
+		for (uint32_t k = 0; k < dirty.n; k++) setObjects(dirty.at[k], s->dat + dirty.at[k] * G.so);
+		stopAll();
+	} else putCells(s->dat, 0);
 	if (rigidMA) { memset(rigidMA, 0, (size_t)G.n * G.sm * 4); memset(rigidGI, 0, (size_t)G.n * G.sm * 4); }
-	rebuildBoards();
 	if (s->camValid) { G.camX = s->camX; G.camY = s->camY; G.camValid = 1; }
 	if (G.meta[M_TWIDDLE] != NONE) memcpy(G.meta, s->meta, sizeof G.meta);
 	G.statusText = 0; G.againing = 0; G.messageText = 0; nQueue = 0;
@@ -466,6 +754,11 @@ static void simple(int event) { uint32_t s = D[H->events + (uint32_t)event]; if 
 
 static int sameAsTop(void) {
 	if (undoTop->w != G.w || undoTop->h != G.hgt) return 0;
+	if (topKnown) {
+		for (uint32_t k = 0; k < stale.n; k++) if (!sameObjects(stale.at[k], undoTop->dat + stale.at[k] * G.so)) return 0;
+		for (uint32_t k = 0; k < dirty.n; k++) if (!sameObjects(dirty.at[k], undoTop->dat + dirty.at[k] * G.so)) return 0;
+		return 1;
+	}
 	const uint32_t *p = undoTop->dat, *c = G.cell;
 	for (int i = 0; i < G.n; i++, c += G.s) for (uint32_t w = 0; w < G.so; w++) if (c[w] != *p++) return 0;
 	return 1;
@@ -489,7 +782,7 @@ static void doRestart(int force) { // DoRestart
 	if (!force && G.meta[M_NORESTART] != NONE) return;
 	if (G.againing) doUndo(force, 1, 1, 0);
 	restarting = 1;
-	if (!force) addUndo(backupLevel());
+	if (!force && ready()) { beginTurn(); pushUndo(0, 0); }
 	if (!G.restartTarget) { loadData(G.curLevel); restarting = 0; return; } // there was no memory to keep one
 	restoreLevel(G.restartTarget, 1); initCamera(); simple(E_RESTART);
 	if (G.meta[M_RUN_ON_START] != NONE) procInput(-1, 1, 0);
@@ -538,11 +831,12 @@ static void doWin(void) { // DoWin
 static void checkWin(int dont) { // checkWin
 	int won = 0;
 	if (queued(C_WIN)) won = 1;
-	else if (H->nWins) {
+	else if (H->nWins && G.cell) {
 		const uint32_t *p = D + H->wins; won = 1;
 		for (uint32_t k = 0; k < H->nWins && won; k++, p += 2 + 2 * G.so) {
-			const uint32_t *a = p + 2, *b = a + G.so; int some = 0; const uint32_t *c = G.cell;
-			for (int i = 0; i < G.n; i++, c += G.s) if (holds(c, a, p[1] & 1) && (p[0] == 2 ? !holds(c, b, p[1] >> 1 & 1) : holds(c, b, p[1] >> 1 & 1))) { some = 1; break; }
+			const uint32_t *a = p + 2, *b = a + G.so; int some = 0, every = p[1] & 1; for (uint32_t w = 0; w < G.so; w++) if (a[w]) every = 0;
+			if (every) memset(cand, 255, bw * 4); else gather(cand, 0, G.so, a); // "all of nothing" is everywhere
+			const uint32_t *c = G.cell; for (uint32_t i = 0; i < (uint32_t)G.n; i++, c += G.s) if (!cand[i >> 5]) { i |= 31; c = G.cell + i * G.s; } else if ((cand[i >> 5] >> (i & 31) & 1) && holds(c, a, p[1] & 1) && (p[0] == 2 ? !holds(c, b, p[1] >> 1 & 1) : holds(c, b, p[1] >> 1 & 1))) { some = 1; break; }
 			if (p[0] == 1 ? !some : some) won = 0;
 		}
 	}
@@ -577,13 +871,12 @@ static void loadData(int index) { // loadLevelFromLevelDat
 	if (l[0] == 2) { solve(levelSection(G.curLevel)); ps_gotoLevel((int)l[1]); return; }
 	if (!makeBoard((int)l[1], (int)l[2])) { clearUndo(); if (!makeBoard((int)l[1], (int)l[2])) { G.oom = 1; ps_toTitle(); return; } }
 	G.textMode = 0; G.hasBoard = 1; clearMoved();
-	const uint32_t *p = l + 6; uint32_t *c = G.cell;
-	for (int i = 0; i < G.n; i++, c += G.s) { for (uint32_t w = 0; w < G.so; w++) c[w] = *p++; for (uint32_t w = G.so; w < G.s; w++) c[w] = 0; }
-	rebuildBoards(); nQueue = 0;
+	putCells(l + 6, 0); nQueue = 0;
 	resetFlick(G.meta[M_FLICK] != NONE ? G.meta[M_FLICK] : G.meta[M_ZOOM] != NONE ? G.meta[M_ZOOM] : G.meta[M_SMOOTH]);
 	initCamera();
 	if (G.meta[M_ALLOW_UNDO_LEVEL] == NONE) clearUndo();
-	setRestartTarget(backupLevel());
+	setRestartTarget(backupLevel()); beginTurn();
+	if (!undoTop && !topKnown && ready()) { memcpy(spare->dat, turnStart, (size_t)G.n * G.so * 4); unmark(&stale); topKnown = 1; }
 	if (G.meta[M_RUN_ON_START] != NONE && !bare) { runOnStart = 1; procInput(-1, 1, 0); runOnStart = 0; }
 }
 void ps_loadLevel(int index) { // loadLevelFromState
@@ -672,18 +965,26 @@ static void outputCommands(void) { // processOutputCommands
 }
 static int clickCell; static uint32_t clickObj;
 static void dropObject(void) { uint32_t w = clickObj >> 5, i = (uint32_t)clickCell; setWord(i, w, G.cell[i * G.s + w] | 1u << (clickObj & 31)); }
+static int restartInTurn(void) { // the restart may play a turn of its own; this one still ends compared with its own start. 0 if there is no memory for that
+	uint32_t n = (uint32_t)G.n, so = G.so, *kept = pl_alloc((size_t)n * so * 4);
+	if (kept) memcpy(kept, turnStart, (size_t)n * so * 4);
+	doRestart(1); if (!kept) return 0;
+	if ((uint32_t)G.n == n) for (uint32_t i = 0; i < n; i++) if (memcmp(turnStart + i * so, kept + i * so, so * 4)) { memcpy(turnStart + i * so, kept + i * so, so * 4); mark(&dirty, i); if (topKnown) mark(&stale, i); }
+	pl_free(kept); return G.cell && ready();
+}
 static int procInput(int dir, int dontWin, int dry) { // procInp. 5: drop a mouse object, 6 and 7: left and right click
 	uint32_t so = G.so, s = G.s; int nStart = 0;
 	if (!G.cell) return 0;
-	// All the memory a turn cannot do without is asked for before anything
-	// changes: with none left, not even without the undo history, nothing happens.
-	Snapshot *bak = backupLevel(); uint32_t *moves = 0;
-	if (H->nRigid && bak) { moves = pl_alloc((size_t)G.n * G.sm * 4); if (!moves) { pl_free(bak); bak = 0; } }
-	if (!bak) { if (dry || !undoTop) return 0; clearUndo(); return procInput(dir, dontWin, dry); }
+	// All the memory a turn cannot do without is there before anything changes:
+	// with none left, not even without the undo history, nothing happens.
+	if (!ready()) { if (dry || !undoTop) return 0; clearUndo(); return procInput(dir, dontWin, dry); }
 	if (!dry) clearNew();
+	if (now > 3000000000u || cutShort) { forgetAll(); cutShort = 0; }
 	G.againing = 0; int wasDry = dryTurn; dryTurn = dry;
-	const uint32_t *before = bak->dat;
-	for (int i = 0; i < G.n; i++) if (hasPlayer((uint32_t)i)) playersAtStart[nStart++] = (uint16_t)i;
+	beginTurn();
+	uint32_t metaBefore[M_COUNT]; memcpy(metaBefore, G.meta, sizeof metaBefore); int flickBefore[4]; memcpy(flickBefore, G.flick, sizeof flickBefore);
+	#define PUSH_BEFORE() pushUndo(metaBefore, flickBefore)
+	if (gather(cand, 0, so, D + H->playerMask)) for (uint32_t z = 0; z < bw; z++) for (uint32_t m = cand[z]; m; m &= m - 1) playersAtStart[nStart++] = (uint16_t)(z * 32 + (uint32_t)__builtin_ctz(m));
 	if (dir == 5) dropObject();
 	else if (dir > 5) { for (uint32_t w = 0; w < so; w++) for (uint32_t x = G.cell[(uint32_t)clickCell * s + w]; x; x &= x - 1) { uint32_t l = D[H->objLayer + w * 32 + (uint32_t)__builtin_ctz(x)], at = so + (l >> 2); setWord((uint32_t)clickCell, at, G.cell[(uint32_t)clickCell * s + at] | (dir == 6 ? 32u : 64u) << ((l & 3) * 8)); } }
 	else if (dir >= 0) { // startMovement
@@ -697,40 +998,37 @@ static int procInput(int dir, int dontWin, int dry) { // procInp. 5: drop a mous
 	nQueue = 0; memset(sfxMade, 0, so * 4); memset(sfxKilled, 0, so * 4); nMove = nCant = 0;
 	if (dir != -1) G.statusText = 0;
 	int tries = 0, again = 0;
-	if (H->nRigid) { memset(banned, 0, D[H->early] + 1); for (int i = 0; i < G.n; i++) memcpy(moves + (uint32_t)i * G.sm, G.cell + (uint32_t)i * s + so, G.sm * 4); }
+	if (H->nRigid) { memset(banned, 0, D[H->early] + 1); for (int i = 0; i < G.n; i++) memcpy(startMoves + (uint32_t)i * G.sm, G.cell + (uint32_t)i * s + so, G.sm * 4); }
 	do {
 		again = 0; tries++;
 		applyRules(H->early, H->nRigid ? banned : 0);
 		if (resolveMovements(banned, dry)) {
-			again = 1; const uint32_t *p = before, *m = moves; uint32_t *c = G.cell;
-			for (int i = 0; i < G.n; i++, c += s) { memcpy(c, p, so * 4); p += so; memcpy(c + so, m, G.sm * 4); m += G.sm; }
-			rebuildBoards(); if (dir == 5) dropObject(); nQueue = 0; memset(sfxMade, 0, so * 4); memset(sfxKilled, 0, so * 4);
+			again = 1; putCells(turnStart, startMoves); if (dir == 5) dropObject(); nQueue = 0; memset(sfxMade, 0, so * 4); memset(sfxKilled, 0, so * 4);
 			if (!dry) clearNew();
 		} else applyRules(H->late, 0);
 	} while (tries < 250 && again);
-	if (moves) pl_free(moves);
 	int ret;
 	#define DONE(v) do { ret = (v); goto out; } while (0)
-	if (tries >= 250) { applyRules(H->late, 0); addUndo(bak); bak = 0; doUndo(1, 0, 1, 0); DONE(0); }
+	if (tries >= 250) { applyRules(H->late, 0); PUSH_BEFORE(); doUndo(1, 0, 1, 0); DONE(0); }
 	if (queued(C_UNDO)) { G.messageText = 0; doUndo(1, 0, 1, 1); DONE(1); }
 	for (int i = 0; i < nQueue; i++) if (queue[i].type == C_GOTO) { ps_gotoLevel((int)queue[i].arg); DONE(1); }
 	if (queued(C_LINK)) { gotoLink(); DONE(1); }
 	if (nStart && G.meta[M_REQUIRE_MOVE] != NONE && dir >= 0) {
 		int some = 0; for (int i = 0; i < nStart && !some; i++) if (!hasPlayer(playersAtStart[i])) some = 1;
-		if (!some) { addUndo(bak); bak = 0; doUndo(1, 0, 0, 0); DONE(0); }
+		if (!some) { PUSH_BEFORE(); doUndo(1, 0, 0, 0); DONE(0); }
 	}
 	if (queued(C_CANCEL)) {
 		if (!dry) outputCommands();
-		int left = nQueue > 1; addUndo(bak); bak = 0; uint32_t msg = G.textMode ? G.messageText : 0; doUndo(1, 0, 0, 0); if (G.textMode) G.messageText = msg; simple(E_CANCEL); DONE(left);
+		int left = nQueue > 1; PUSH_BEFORE(); uint32_t msg = G.textMode ? G.messageText : 0; doUndo(1, 0, 0, 0); if (G.textMode) G.messageText = msg; simple(E_CANCEL); DONE(left);
 	}
 	int restarted = queued(C_RESTART);
-	if (restarted) { if (!dry) outputCommands(); Snapshot *c = pl_alloc(bak->bytes); if (c) memcpy(c, bak, bak->bytes); addUndo(bak); bak = c; if (!dry) doRestart(1); if (!c || !G.cell) DONE(1); before = c->dat; }
+	if (restarted) { if (!dry) outputCommands(); PUSH_BEFORE(); if (!dry && !restartInTurn()) DONE(1); if (!ready()) DONE(1); }
 	if (queued(C_QUIT)) { if (G.meta[M_PAUSE] != NONE) { G.titleMode = 3; G.titleScreen = 1; G.textMode = 1; if (G.againing) doUndo(1, 0, 1, 0); G.againing = 0; G.wantScreen = SCREEN_PAUSE; } else ps_toSelect(); G.messageText = 0; DONE(1); }
 	int save = !(!G.winning && queued(C_NOSAVE)), modified = 0;
-	{ const uint32_t *p = before, *c = G.cell; for (int i = 0; i < G.n && !modified; i++, c += s) for (uint32_t w = 0; w < so; w++) if (c[w] != *p++) { modified = 1; break; } }
+	for (uint32_t k = 0; k < dirty.n && !modified; k++) modified = !sameObjects(dirty.at[k], turnStart + dirty.at[k] * so);
 	if (modified) {
-		if (dry) { addUndo(bak); bak = 0; doUndo(1, 0, 0, 0); DONE(1); }
-		if (dir != -1 && save) { addUndo(bak); bak = 0; }
+		if (dry) { PUSH_BEFORE(); doUndo(1, 0, 0, 0); DONE(1); }
+		if (dir != -1 && save) { PUSH_BEFORE(); }
 		updateCamera();
 	}
 	if ((dry && queued(C_WIN)) || queued(C_RESTART)) DONE(1);
@@ -750,7 +1048,6 @@ static int procInput(int dir, int dontWin, int dry) { // procInp. 5: drop a mous
 	nQueue = 0; ret = 1; showMoved();
 out:
 	dryTurn = wasDry;
-	if (bak) pl_free(bak);
 	if (G.winning) G.againing = 0;
 	return ret;
 }
@@ -771,6 +1068,49 @@ static int usable(const PsdHeader *h, size_t len) {
 	const uint32_t *t = d + h->sounds; for (uint32_t i = 0; i < h->nSounds; i++, t += 3) if (t[0] > len || t[1] > len - t[0]) return 0;
 	return 1;
 }
+static uint32_t putReads(const uint32_t *mask, uint32_t at, int write) {
+	uint32_t n = 0; for (uint32_t w = 0; w < G.s; w++) if (mask[w]) { if (write) { readPool[at + 1 + n * 2] = w; readPool[at + 2 + n * 2] = mask[w]; } n++; }
+	if (write) readPool[at] = n;
+	return at + 1 + n * 2;
+}
+static int makeKnown(void) { // which parts of a cell each rule and group depends on
+	const uint32_t sets[2] = { H->early, H->late }; uint32_t ng[2], nr[2] = { 0, 0 }, nb[2], at = 0;
+	for (int k = 0; k < 2; k++) { const uint32_t *s = D + sets[k], *g = D + s[1]; ng[k] = s[0]; for (uint32_t i = 0; i < ng[k]; i++) nr[k] += g[i * 3 + 1]; }
+	if (known[0].group) pl_free(known[0].group);
+	if (readPool) pl_free(readPool);
+	readPool = 0; nb[0] = ng[0] / BLOCK + 1; nb[1] = ng[1] / BLOCK + 1; nKnown = ng[0] + ng[1] + nr[0] + nr[1] + nb[0] + nb[1]; Known *a = known[0].group = zalloc(nKnown * sizeof(Known)); if (!a) return 0;
+	known[1].group = a + ng[0]; known[0].rule = known[1].group + ng[1]; known[1].rule = known[0].rule + nr[0]; known[0].block = known[1].rule + nr[1]; known[1].block = known[0].block + nb[0];
+	for (int write = 0; write < 2; write++) {
+		if (write && !(readPool = pl_alloc(at * 4 + 4))) return 0;
+		at = 0;
+		for (int k = 0; k < 2; k++) for (uint32_t i = 0, ri = 0, blk[64] = { 0 }; i < ng[k]; i++) {
+			const uint32_t *g = D + D[sets[k] + 1] + i * 3; uint32_t all[64] = { 0 }; known[k].group[i].first = ri;
+			for (uint32_t j = 0; j < g[1]; j++, ri++) {
+				const uint32_t *r = D + D[g[2] + j]; uint32_t mask[64] = { 0 }; int single = r[0] >> 24 == 1 && (D[r[3]] & 0xffff) == 1 && (r[0] >> 8 & RULE_REPLACES) && !(r[0] >> 16 & 255); int noisy = r[1] || (r[0] >> 16 & 255), sure = !(r[0] >> 8 & RULE_REPLACES), plain = r[0] >> 24 == 1 && !(D[r[3]] >> 8 & 255) ;
+				uint32_t bound = 0; for (uint32_t q = 0; q < r[0] >> 24; q++) if (D[H->meta + M_LOCAL_RADIUS] != NONE && !(r[0] >> 8 & RULE_GLOBAL) && !(D[r[3 + q]] >> 8 & 255)) bound = 1;
+				if (bound) { known[k].rule[ri].bound = known[k].group[i].bound = 1; plain = 0; }
+				for (uint32_t q = 0; q < r[0] >> 24; q++) for (uint32_t row = r[3 + q], c = 0; c < (D[row] & 255); c++) {
+					if (D[row] >> 8 & 255 || (D[row] & 255) > 8) sure = 1;
+					const uint32_t *p = D + D[row + 2 + c], *e = D + p[1]; uint32_t n = p[0] & 255, any = p[0] >> 8; if (p[1] && (e[1] || e[2])) noisy = 1;
+					if (!p[1]) single = 0;
+					if (p[1]) for (uint32_t t = 0; t < e[0]; t++) mask[e[4 + t * 3]] |= e[5 + t * 3] | e[6 + t * 3]; // writing the same again must stay without effect
+					for (p += 2; n; n--, p += 3) {
+						mask[p[0]] |= p[1];
+						if (e != D) for (uint32_t t = 0; t < e[0]; t++) { const uint32_t *a = e + 4 + t * 3; if (a[0] == p[0] && ((a[1] & ~a[2] & p[1] & p[2]) | (a[2] & p[1] & ~p[2]))) sure = 1; } // it removes what must be there or adds what must not
+					}
+					for (; any; any--) for (n = *p++; n; n--, p += 2) mask[p[0]] |= p[1];
+				}
+				for (uint32_t w = 0; w < G.s; w++) all[w] |= mask[w];
+				known[k].rule[ri].first = (noisy ? NOISY : (sure ? 0 : MAY_IDLE) | (plain ? LOCAL : 0)) | (single ? SINGLE : 0); known[k].rule[ri].reads = at; at = putReads(mask, at, write);
+			}
+			known[k].group[i].reads = at; at = putReads(all, at, write); for (uint32_t w = 0; w < G.s; w++) { at += all[w] != 0; blk[w] |= all[w]; }
+			Known *b = known[k].block + i / BLOCK; if (i % BLOCK == 0) b->first = 1;
+			if (D[D[sets[k] + 2] + i] != NONE) b->first = 0;
+			b->bound |= known[k].group[i].bound; if (i % BLOCK == BLOCK - 1) { b->reads = at; at = putReads(blk, at, write); memset(blk, 0, sizeof blk); }
+		}
+	}
+	return 1;
+}
 int ps_open(const void *data, size_t len) {
 	const PsdHeader *h = data; if (!usable(h, len)) return 0;
 	freeBoard(); clearUndo(); ps_clearLinks(); setRestartTarget(0); setCheckpoint(0);
@@ -785,7 +1125,8 @@ int ps_open(const void *data, size_t len) {
 	sfxMade = zalloc(G.so * 8); banned = zalloc(D[h->early] + 1); G.solved = zalloc((h->nSections + 2) * 4); inputDone = zalloc(h->nLevels);
 	if (!sfxMade || !banned || !G.solved || !inputDone) { G.h = 0; return 0; }
 	sfxKilled = sfxMade + G.so;
-	fxOnMake = 0; for (int t = 0; t < 2; t++) { const uint32_t *f = D + (t ? h->killSfx : h->makeSfx); for (uint32_t k = *f++; k; k--, f += 4) fxOnMake |= (int)(f[3] >> 31); }
+	if (!makeKnown()) { G.h = 0; return 0; }
+	forgetAll(); fxOnMake = 0; for (int t = 0; t < 2; t++) { const uint32_t *f = D + (t ? h->killSfx : h->makeSfx); for (uint32_t k = *f++; k; k--, f += 4) fxOnMake |= (int)(f[3] >> 31); }
 	memcpy(G.meta, D + h->meta, sizeof G.meta); gosubTarget = NONE; restarting = runOnStart = bare = jumps = resumed = 0; nQueue = 0; arenaTop = 0;
 	G.textMode = G.titleScreen = 1; G.wantScreen = SCREEN_TITLE;
 	return 1;
