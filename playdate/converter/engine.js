@@ -53,4 +53,4 @@ function compile(ctx, src) {
 	const errors = ctx.run('errorCount') > 0 ? ctx.run('errorStringsOnly').map(s => String(s).replace(/<[^>]*>/g, '')) : [];
 	return { state: ctx.__state, errors };
 }
-module.exports = { makeEngine, compile };
+module.exports = { makeEngine, compile, FILES, defaultRoot };
