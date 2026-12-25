@@ -1,0 +1,81 @@
+title Coin Run
+author Sam
+
+=======
+OBJECTS
+=======
+
+Background
+green
+
+Wall
+darkgreen
+
+Player
+blue
+
+Coin
+yellow
+.....
+.000.
+.000.
+.000.
+.....
+
+Door
+red
+
+======
+LEGEND
+======
+
+. = Background
+# = Wall
+P = Player
+C = Coin
+D = Door
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Coin, Door
+Player, Wall
+
+=====
+RULES
+=====
+
+( pick up coins )
+late [ Player Coin ] -> [ Player ]
+
+=============
+WINCONDITIONS
+=============
+
+No Coin
+Some Player on Door
+
+======
+LEVELS
+======
+
+message Get all the coins, then go to the door
+
+##########
+#P...#..C#
+#.##.#.#.#
+#..#...#.#
+#C.###.#D#
+##########
+
+########
+#C...PC#
+#.####.#
+#..DC..#
+########

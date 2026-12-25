@@ -1,0 +1,357 @@
+// Live level checking, off the main thread. Holds its own copy of the engine's
+// compiler (the files in LIVE_FILES, unchanged) and runs the live files on what
+// it produces. ui.js starts it in one of three ways:
+//   - as an ordinary Worker, which loads the other files itself
+//   - as a Worker made from a blob, with LIVE_BASE or LIVE_PRELOADED set first
+//   - in a hidden frame on the main thread, in short slices, where Workers are
+//     refused. The frame loads the files with script tags and sets LIVE_PRELOADED.
+// The messages are listed in README.md.
+
+var LIVE_FILES = [
+	'storagewrapper.js', 'globalVariables.js', 'debug.js', 'font.js', 'rng.js', 'riffwave.js', 'sfxr.js',
+	'codemirror/stringstream.js', 'colors.js', 'engine.js', 'parser.js', 'compiler.js', 'soundbar.js',
+];
+var LIVE_OPTIONAL = ['live/fast_engine.js', 'live/solver.js', 'live/insight.js', 'live/explain.js'];
+
+// What the engine files expect to find and the checker has no use for.
+var lastDownTarget = null, canvas = null, forceRegenImages = false;
+function canvasResize() {}
+function redraw() {}
+function regenText() {}
+function regenSpriteImages() {}
+function consolePrint() {}
+function consolePrintFromRule() {}
+function consoleError() {}
+function consoleCacheDump() {}
+function addToDebugTimeline() {}
+function editorClearSelectionState() {}
+
+var LiveWorker = (function () {
+	'use strict';
+	var inWorker = typeof document === 'undefined';
+	var noop = function () {};
+
+	(function stubs() {
+		var quiet = { log: noop, warn: noop, error: noop, info: noop, debug: noop, trace: noop, profile: noop, profileEnd: noop };
+		var storage = { getItem: function () { return null; }, setItem: noop, removeItem: noop };
+		function put(name, value) {
+			try { Object.defineProperty(self, name, { value: value, configurable: true, writable: true }); } catch (e) { /* keep the real one */ }
+		}
+		put('console', quiet);
+		put('localStorage', storage);
+		if (!inWorker) return;
+		// An element that accepts anything and gives back more of itself.
+		var element = function () {
+			return new Proxy(function () {}, {
+				get: function (t, k) { return k === Symbol.toPrimitive ? function () { return ''; } : element(); },
+				apply: function () { return element(); },
+				set: function () { return true; },
+			});
+		};
+		put('window', self);
+		put('document', element());
+	})();
+
+	var SLICE = inWorker ? 40 : 8;
+	// How much memory (MB) one search may take. Old laptops have little to spare.
+	var ROOM = (navigator.deviceMemory || 4) >= 8 ? 200 : (navigator.deviceMemory || 4) >= 4 ? 120 : 60;
+	var games = new Map();      // id -> { compiled, program, levels }, newest last
+	var sessions = new Map();   // key -> a search that can go on, newest last
+	var job = null;             // the search being run
+	var missing = [];
+
+	function send(message) {
+		if (inWorker) self.postMessage(message);
+		else parent.postMessage({ live: message }, '*');
+	}
+	function keep(map, key, value, limit) {
+		map.delete(key);
+		map.set(key, value);
+		while (map.size > limit) map.delete(map.keys().next().value);
+	}
+	var plain = function (html) {
+		return String(html).replace(/<[^>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim();
+	};
+
+	// ---- compiling -----------------------------------------------------------
+
+	// The same steps as compile() in compiler.js, without starting the game.
+	function compileSource(source) {
+		matchCache = {};
+		errorCount = 0;
+		errorStrings = [];
+		errorStringsOnly = [];
+		compiling = true;
+		var made = null, thrown = null;
+		try {
+			made = loadFile(source) || null;
+		} catch (e) {
+			thrown = e;
+		} finally {
+			compiling = false;
+		}
+		if (made && made.invalid) made = null;
+		if (made && made.levels && made.levels.length === 0) logError('No levels found. Add some levels!', undefined, true);
+		var read = function (s) {
+			var text = plain(s), m = /^line (\d+)\s*:\s*/.exec(text);
+			return { line: m ? +m[1] : null, text: m ? text.slice(m[0].length) : text };
+		};
+		var onlyErrors = errorStringsOnly.slice();
+		var result = {
+			errors: onlyErrors.map(read),
+			warnings: errorStrings.filter(function (s) { return onlyErrors.indexOf(s) < 0; }).map(read),
+			state: made,
+		};
+		if (thrown && !result.errors.length) result.errors.push({ line: null, text: plain(thrown.message || thrown) });
+		if (!made && !result.errors.length) result.errors.push({ line: null, text: 'The game could not be read.' });
+		return result;
+	}
+
+	// Same as levelKey in ui.js.
+	function levelKey(rules, level) {
+		var a = 0x811c9dc5, b = level.width * 1000 + level.height, o = level.objects;
+		for (var i = 0; i < o.length; i++) {
+			a = Math.imul(a ^ o[i], 0x01000193);
+			b = Math.imul(b ^ (o[i] >>> 13) ^ o[i], 0x5bd1e995) + i | 0;
+		}
+		return rules + ':' + level.width + 'x' + level.height + ':' + (a >>> 0).toString(36) + (b >>> 0).toString(36);
+	}
+
+	function openGame(m) {
+		var compiled = compileSource(m.source), state = compiled.state;
+		var game = { source: m.source, compiled: compiled, program: null, levels: [], problem: null };
+		var ok = !!state && compiled.errors.length === 0;
+		if (ok) {
+			state.levels.forEach(function (level, index) {
+				var isLevel = level.message === undefined && level.target === undefined;
+				game.levels.push({
+					index: index, lineNumber: level.lineNumber, width: level.width, height: level.height,
+					message: !isLevel, title: level.title, section: level.section,
+					key: isLevel ? levelKey(m.rules, level) : null,
+				});
+			});
+			if (typeof FastEngine === 'undefined' || typeof LiveSolver === 'undefined') game.problem = 'missing';
+			else {
+				try {
+					game.program = FastEngine.compile(state);
+					if (game.program.unsupported) game.problem = 'unsupported';
+				} catch (e) {
+					game.problem = 'failed';
+					game.detail = String(e && e.message || e);
+				}
+			}
+		}
+		keep(games, m.id, game, 3);
+		var explanations = [];
+		if (m.explain && typeof LiveExplain !== 'undefined') {
+			try { explanations = LiveExplain.explain(m.source, compiled) || []; } catch (e) { explanations = []; }
+		}
+		var p = game.program || {};
+		send({
+			type: 'compiled', id: m.id, ok: ok, levels: game.levels,
+			errors: compiled.errors.slice(0, 20), warnings: compiled.warnings.slice(0, 20),
+			explanations: explanations.slice(0, 10),
+			problem: game.problem, unsupported: p.unsupported || null, detail: game.detail || null,
+			usesRandom: !!p.usesRandom, usesMouse: !!p.usesMouse, isRealtime: !!p.isRealtime,
+		});
+	}
+
+	// ---- solving -------------------------------------------------------------
+
+	var channel = typeof MessageChannel !== 'undefined' ? new MessageChannel() : null;
+	if (channel) channel.port1.onmessage = function () { turn(); };
+	function again() {
+		if (inWorker && channel) channel.port2.postMessage(0);
+		else setTimeout(turn, 4);
+	}
+
+	function levelOf(game, m) {
+		return m.level || game.compiled.state.levels[m.levelIndex];
+	}
+
+	function solve(m) {
+		var game = games.get(m.id);
+		if (!game || !game.program || game.problem) {
+			send({ type: 'result', id: m.id, key: m.key, result: { status: 'unknown', reason: game && game.problem || 'gone' } });
+			return;
+		}
+		try {
+			var search = sessions.get(m.key) || LiveSolver.start(game.program, levelOf(game, m), { state: game.compiled.state, maxMB: ROOM });
+			keep(sessions, m.key, search, 2);
+		} catch (e) {
+			send({ type: 'result', id: m.id, key: m.key, result: { status: 'unknown', reason: 'failed', detail: String(e && e.message || e) } });
+			return;
+		}
+		job = { m: m, search: search, spent: 0, told: 0 };
+		turn();
+	}
+
+	function turn() {
+		var j = job;
+		if (!j) return;
+		var before = performance.now(), done = false, failed = null;
+		try { done = j.search.step(Math.min(SLICE, Math.max(1, j.m.ms - j.spent))); } catch (e) { failed = String(e && e.message || e); }
+		var now = performance.now();
+		j.spent += now - before;
+		if (failed !== null || done || j.spent >= j.m.ms) return finish(done, failed);
+		if (now - j.told > 250) {
+			j.told = now;
+			var r = j.search.result();
+			send({ type: 'progress', id: j.m.id, key: j.m.key, positions: r.positions, ms: j.spent });
+		}
+		again();
+	}
+
+	function finish(done, failed, stopped) {
+		var j = job;
+		job = null;
+		var r = failed ? { status: 'unknown', reason: 'failed', detail: failed } : j.search.result();
+		if (done || failed) sessions.delete(j.m.key);
+		send({ type: 'result', id: j.m.id, key: j.m.key, result: r, finished: !!done, stopped: !!stopped, spent: j.spent });
+	}
+
+	// ---- hints and shortcuts ---------------------------------------------------
+
+	// For a level that can't be won: goes through every position again, noting
+	// what never moves and what is never reached, and says so in words. Only
+	// speaks when it has seen them all, so what it says is certain.
+	function whyNot(game, level, reason) {
+		var state = game.compiled.state, program = game.program, h = level.height;
+		if (program.usesMouse || program.isRealtime || !state.winconditions.length) return [];
+		var S = level.objects.length / (level.width * h), n = level.width * h;
+		var board = program.board(level.width, h), x = 12345;
+		board.setRandom(function () { x = Math.imul(x, 48271) >>> 0; return x / 4294967296; });
+		board.load(level.objects);
+		if ('run_rules_on_level_start' in state.metadata) board.move(-1);
+		var first = new Int32Array(board.objects), lines = game.source.split('\n');
+		var test = function (vec, all) {
+			var d = vec.data;
+			return all ? function (o, i) { for (var w = 0; w < S; w++) if ((o[i * S + w] & d[w]) !== d[w]) return false; return true; }
+				: function (o, i) { for (var w = 0; w < S; w++) if (o[i * S + w] & d[w]) return true; return false; };
+		};
+		var goals = state.winconditions.map(function (c) {
+			var words = (lines[c[3] - 1] || '').replace(/\(.*?\)|\/\/.*$/g, '').trim().toLowerCase().split(/\s+/);
+			var g = { kind: c[0], a: test(c[1], c[4]), b: test(c[2], c[5]), nameA: words[1] || 'thing', nameB: words[2] === 'on' ? words[3] : null,
+				leftA: new Uint8Array(n), leftB: new Uint8Array(n), met: new Uint8Array(n), best: 0, total: 0 };
+			for (var i = 0; i < n; i++) if (g.a(first, i)) g.total++;
+			return g;
+		});
+		// More places to fill than things to fill them with needs no search.
+		if (reason === 'too-few-targets') {
+			var many = function (count, name) { return count + ' ' + name + (count === 1 || /s$/.test(name) ? '' : 's'); };
+			for (var t = 0; t < goals.length; t++) {
+				var g = goals[t], has = 0;
+				for (var i = 0; i < n; i++) if (g.b(first, i)) has++;
+				if (g.kind === 1 && g.nameB && g.total > has)
+					return [{ text: 'There ' + (g.total === 1 ? 'is ' : 'are ') + many(g.total, g.nameA) + ' but ' + (has ? 'only ' : '') + (has ? many(has, g.nameB) : 'no ' + g.nameB) + ' to go with ' + (g.total === 1 ? 'it.' : 'them.'), cells: [] }];
+			}
+			return [];
+		}
+		var seen = new Set(), queue = [first], end = performance.now() + 700;
+		seen.add(first.join());
+		for (var q = 0; q < queue.length; q++) {
+			if (performance.now() > end || queue.length > 60000) return [];
+			var now = queue[q];
+			queue[q] = null;
+			goals.forEach(function (g) {
+				var good = 0;
+				for (var i = 0; i < n; i++) {
+					var a = g.a(now, i), b = g.b(now, i);
+					if (!a) g.leftA[i] = 1;
+					if (!b) g.leftB[i] = 1;
+					if (a && b) { g.met[i] = 1; good++; }
+				}
+				g.best = Math.max(g.best, good);
+			});
+			program.inputs.forEach(function (dir) {
+				board.load(now);
+				board.move(dir);
+				var key = board.objects.join();
+				if (!seen.has(key)) { seen.add(key); queue.push(new Int32Array(board.objects)); }
+			});
+		}
+		var place = function (i) { return 'row ' + (i % h + 1) + ', column ' + (Math.floor(i / h) + 1); };
+		var cell = function (i) { return { x: Math.floor(i / h), y: i % h }; };
+		var out = [];
+		goals.forEach(function (g) {
+			var stuckA = [], stuckB = [], never = [], startB = 0;
+			for (var i = 0; i < n; i++) {
+				var a = g.a(first, i), b = g.b(first, i);
+				if (g.nameB && b) startB++;
+				if (a && !g.leftA[i]) {
+					if (g.kind === 1 && !g.met[i]) never.push(i);
+					if (g.kind === -1 && !g.nameB) stuckA.push(i);
+				}
+				if (g.nameB && b && !a && !g.leftB[i]) stuckB.push(i);
+			}
+			if (g.kind === -1) {
+				if (stuckA.length) out.push({ text: 'The ' + g.nameA + ' at ' + place(stuckA[0]) + ' can never be cleared away.', cells: stuckA.map(cell) });
+				return;
+			}
+			if (!g.nameB || g.kind !== 1) return;
+			// "All crate on target" and "all target on crate" ask for the same thing:
+			// whichever of the two ever moves is the one to talk about moving.
+			var bMoves = startB > stuckB.length || stuckB.some(function (i) { return !g.a(first, i); }) && never.length === g.total;
+			var aMoves = false;
+			for (var k = 0; k < n; k++) if (g.a(first, k) && g.leftA[k]) aMoves = true;
+			if (never.length) {
+				if (aMoves) out.push({ text: 'The ' + g.nameA + ' at ' + place(never[0]) + ' can never be moved from there.', cells: never.map(cell) });
+				else out.push({ text: 'No ' + g.nameB + ' can ever get to the ' + g.nameA + ' at ' + place(never[0]) + '.', cells: never.map(cell) });
+			}
+			if (bMoves && !aMoves && stuckB.length && stuckB.length < 4)
+				out.push({ text: 'The ' + g.nameB + ' at ' + place(stuckB[0]) + ' can never be moved from there.', cells: stuckB.map(cell) });
+			if (!never.length && g.total > 1 && g.best < g.total)
+				out.push({ text: 'At best, ' + g.best + ' of the ' + g.total + ' can be done at the same time ("all ' + g.nameA + ' on ' + g.nameB + '").', cells: [] });
+		});
+		return out.slice(0, 2);
+	}
+
+	function insight(m) {
+		var game = games.get(m.id), out = { type: 'insight', id: m.id, key: m.key, what: m.what, list: [] };
+		if (game && game.program && m.what === 'why') {
+			try { out.list = whyNot(game, levelOf(game, m), m.result && m.result.reason); } catch (e) { out.failed = String(e && e.message || e); }
+		} else if (game && game.program && typeof LiveInsight !== 'undefined') {
+			try {
+				if (m.what === 'hints') out.list = LiveInsight.hints(game.program, levelOf(game, m), m.result) || [];
+				else if (LiveInsight.shortcuts) out.list = LiveInsight.shortcuts(game.source, compileSource, m.levelIndex, m.result) || [];
+			} catch (e) {
+				out.failed = String(e && e.message || e);
+			}
+		}
+		send(out);
+	}
+
+	function receive(m) {
+		if (!m || !m.type) return;
+		if (m.type === 'stop') { if (job) finish(false, null, true); return; }
+		if (job) finish(false, null, true);
+		if (m.type === 'game') {
+			try { openGame(m); }
+			catch (e) { send({ type: 'compiled', id: m.id, ok: false, levels: [], errors: [{ line: null, text: plain(e && e.message || e) }], warnings: [], explanations: [] }); }
+		}
+		else if (m.type === 'solve') solve(m);
+		else if (m.type === 'insight') insight(m);
+	}
+
+	function start() {
+		if (typeof FastEngine === 'undefined') missing.push('fast_engine.js');
+		if (typeof LiveSolver === 'undefined') missing.push('solver.js');
+		if (typeof LiveInsight === 'undefined') missing.push('insight.js');
+		if (typeof LiveExplain === 'undefined') missing.push('explain.js');
+		var canBuild = true;
+		try { canBuild = new Function('return 7')() === 7; } catch (e) { canBuild = false; }
+		if (inWorker) self.onmessage = function (e) { receive(e.data); };
+		else self.addEventListener('message', function (e) { if (e.source === parent && e.data && e.data.live) receive(e.data.live); });
+		send({ type: 'ready', missing: missing, canBuild: canBuild, engine: typeof loadFile === 'function' });
+	}
+	return { start: start };
+})();
+
+if (!self.LIVE_PRELOADED && typeof importScripts === 'function') {
+	var liveBase = self.LIVE_BASE || self.location.href.replace(/live\/worker\.js.*$/, '');
+	importScripts.apply(self, LIVE_FILES.map(function (f) { return liveBase + f; }));
+	LIVE_OPTIONAL.forEach(function (f) {
+		try { importScripts(liveBase + f); } catch (e) { /* the page works without it, and says so */ }
+	});
+	LiveWorker.start();
+}

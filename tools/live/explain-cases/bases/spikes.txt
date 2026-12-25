@@ -1,0 +1,83 @@
+title Mind the Spikes
+author Chris
+
+=======
+OBJECTS
+=======
+
+Background
+LightBlue
+
+Wall
+Blue
+
+Player
+Orange
+
+Spikes
+Red
+.....
+..0..
+.0.0.
+0...0
+.....
+
+Crate
+Brown
+
+Flag
+Green
+.000.
+.000.
+.0...
+.0...
+.0...
+
+======
+LEGEND
+======
+
+. = Background
+# = Wall
+P = Player
+^ = Spikes
+* = Crate
+F = Flag
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Spikes, Flag
+Player, Wall, Crate
+
+=====
+RULES
+=====
+
+[ > Player | Crate ] -> [ > Player | > Crate ]
+late [ Crate Spikes ] -> [ Crate ]
+late [ Player Spikes ] -> restart
+
+=============
+WINCONDITIONS
+=============
+
+All Player on Flag
+
+======
+LEVELS
+======
+
+message Crates squash spikes
+
+#########
+#...#...#
+#.P*^.F.#
+#...#...#
+#########

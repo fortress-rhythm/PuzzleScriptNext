@@ -1,0 +1,85 @@
+title Flower Power
+author Lee
+
+=======
+OBJECTS
+=======
+
+Background
+brown
+
+Wall
+gray
+
+Player
+yellow
+
+Seed
+lightbrown
+.....
+..0..
+.000.
+..0..
+.....
+
+Flower
+pink green
+.000.
+.000.
+..1..
+.111.
+..1..
+
+======
+LEGEND
+======
+
+. = Background
+# = Wall
+P = Player
+S = Seed
+F = Flower
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Seed, Flower
+Player, Wall
+
+=====
+RULES
+=====
+
+late [ Player Seed ] -> [ Player Flower ]
+
+=============
+WINCONDITIONS
+=============
+
+No Seed
+
+======
+LEVELS
+======
+
+message Walk on the seeds to grow flowers
+
+#######
+#P.S..#
+#..S..#
+#.S.S.#
+#######
+
+message Last one
+
+########
+#S.##.S#
+#..P...#
+#S.##.S#
+########

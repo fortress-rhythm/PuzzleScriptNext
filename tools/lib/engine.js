@@ -42,6 +42,7 @@ const PRELUDE = `
 	const performance = { now: () => Date.now() };
 	const location = { href: '', search: '' };
 	const window = { console, document, localStorage, navigator, location, Event, get CodeMirror() { return CodeMirror; } };
+	var xmin, xmax, ymin, ymax, j; // the engine assigns these without declaring them; as true globals they are slow
 	const self = window, require = undefined, module = undefined, exports = undefined, process = undefined;
 `;
 

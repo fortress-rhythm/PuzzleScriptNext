@@ -1,0 +1,62 @@
+title Locked In
+author Jo
+
+OBJECTS
+
+Background
+black
+
+Wall
+gray
+
+Player
+pink
+
+Key
+yellow
+.....
+.00..
+.0000
+.00.0
+.....
+
+Gate
+brown
+
+Exit
+lightgreen
+
+LEGEND
+
+. = Background
+# = Wall
+P = Player
+K = Key
+G = Gate
+E = Exit
+
+SOUNDS
+
+COLLISIONLAYERS
+
+Background
+Key, Exit
+Player, Wall, Gate
+
+RULES
+
+late [ Player Key ] [ Gate ] -> [ Player ] [ ]
+
+WINCONDITIONS
+
+All Player on Exit
+
+LEVELS
+
+message Find the key to open the gates
+
+#########
+#P..#..E#
+#...G...#
+#.K.#...#
+#########

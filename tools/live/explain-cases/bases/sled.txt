@@ -1,0 +1,76 @@
+title Pull the Sled
+author Kim
+homepage example.com
+
+=======
+OBJECTS
+=======
+
+Background
+White
+
+Tree
+DarkGreen
+
+Player
+Red
+
+Sled
+Brown
+
+Cabin
+Orange
+
+======
+LEGEND
+======
+
+. = Background
+T = Tree
+P = Player
+S = Sled
+C = Cabin
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Cabin
+Player, Tree, Sled
+
+=====
+RULES
+=====
+
+(walk away from the sled and it follows you)
+[ < Player | Sled ] -> [ < Player | < Sled ]
+
+=============
+WINCONDITIONS
+=============
+
+All Sled on Cabin
+
+======
+LEVELS
+======
+
+message Pull the sled home
+
+TTTTTTTTT
+T.......T
+T.SP..C.T
+T.......T
+TTTTTTTTT
+
+TTTTTTTTT
+T..T....T
+T..SP.T.T
+T......CT
+T.......T
+TTTTTTTTT

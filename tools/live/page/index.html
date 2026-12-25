@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Live level checker</title>
+<meta name="claude:search" content="A PuzzleScript puzzle game editor that says whether each level can be won while you draw it, gives hints, and explains a broken rule in plain words. Try it on the ready-made examples, see how far it is from its targets, and read what is still needed. Orange header, dark code editor below.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Pixelify+Sans:wght@600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#17120f);--ink:light-dark(#1c1410,#f6ede6);--dim:light-dark(#5f5047,#c4b3a7);--soft:light-dark(#fdeee2,#2a1f18);--line:light-dark(#e5cdbb,#4a382c);--crate:#e8772e;--sky:light-dark(#1f5fd0,#8db6ff);--on-sky:light-dark(#fff,#10131c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 'Atkinson Hyperlegible',system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(24px,3.4vw,48px) max(4vw,16px)}
+.in{max-width:1240px;margin:auto}
+header{background:var(--crate);color:#1c1410}
+header.band{padding-block:22px 20px}
+h1,h2{font-weight:700;line-height:1.08;margin:0}
+h1{font-family:'Pixelify Sans','Atkinson Hyperlegible',system-ui,sans-serif;font-weight:600;font-size:clamp(32px,4.4vw,50px)}
+h2{font-size:30px;margin-bottom:14px}
+header p{margin:8px 0 14px;max-width:66ch}
+.tries{display:flex;flex-wrap:wrap;gap:8px}
+button{font:inherit;min-height:44px;padding:8px 15px;border-radius:5px;cursor:pointer;border:2px solid #1c1410;background:transparent;color:#1c1410}
+button[aria-pressed=true]{background:#1c1410;color:#fff}
+button:focus-visible,a:focus-visible{outline:3px solid var(--sky);outline-offset:2px}
+#say{margin:12px 0 0;min-height:3.1em;font-weight:700;max-width:80ch}
+.stage{background:#0f192a;overflow-x:auto}
+.stage iframe{display:block;border:0;width:100%;min-width:900px;height:min(78vh,820px);background:#0f192a}
+.stage.big{position:fixed;inset:0;z-index:9}.stage.big iframe{height:100%}
+#big{border-color:currentColor}
+.stage.big+.bar{position:fixed;right:12px;bottom:12px;z-index:10;padding:0;background:none}
+.stage.big+.bar #big{background:var(--crate)}.stage.big+.bar span{display:none}
+.bar{background:#0f192a;color:#e8eefb;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:10px max(4vw,16px)}
+.bar button{color:inherit}.stage.big+.bar button{color:#1c1410}
+.goal{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:6px 32px;padding:16px 0;border-top:1px solid var(--line)}
+.goal b{display:block;font-size:19px}.goal p{margin:2px 0 0;color:var(--dim)}
+.meter{position:relative;height:26px;background:var(--soft);border-radius:3px;margin-top:4px}
+.meter i{display:block;height:100%;background:var(--crate);border-radius:3px}
+.meter u{position:absolute;top:-5px;bottom:-5px;width:3px;background:var(--ink)}
+.now{font-weight:700}
+.need{background:var(--soft)}
+ol{padding-left:1.4em;margin:0;display:grid;gap:16px;max-width:78ch}
+ol b{display:block;font-size:19px}
+ul{padding-left:1.2em;margin:0;max-width:78ch;display:grid;gap:6px}
+.when{color:var(--dim);margin:0 0 10px}
+@media(max-width:700px){.goal{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<header class="band"><div class="in">
+<h1>Live level checker</h1>
+<p>Draw a level in the editor below. It says whether the level can be won without you pressing RUN. When the game is broken, it says what's wrong in plain words.</p>
+<div class="tries" id="tries"></div>
+<p id="say" aria-live="polite"></p>
+</div></header>
+<div class="stage" id="stage"><iframe id="ed" src="editor.html" title="PuzzleScript Next editor with live level checking"></iframe></div>
+<div class="bar"><span>It needs a keyboard and a screen at least as wide as a small laptop's.</span><button id="big">Fill the window</button></div>
+<section class="band"><div class="in">
+<h2>How close it is</h2>
+<p class="when" id="when"></p>
+<div id="goals"></div>
+</div></section>
+<section class="band need"><div class="in">
+<h2>What I need from you</h2>
+<ol id="needs"></ol>
+</div></section>
+<section class="band"><div class="in">
+<h2>What doesn't work yet</h2>
+<ul id="rough"></ul>
+</div></section>
+<script src="status.js"></script>
+<script src="examples.js"></script>
+<script>{
+const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const ed=$('ed');let ready=false,want=0;
+$('tries').innerHTML=EXAMPLES.map((e,i)=>`<button data-i="${i}" aria-pressed="false">${esc(e.name)}</button>`).join('');
+const open=i=>{want=i;$('say').textContent=EXAMPLES[i].say;document.querySelectorAll('#tries button').forEach((b,j)=>b.setAttribute('aria-pressed',i===j));ed.contentWindow.postMessage({type:'open',source:EXAMPLES[i].source,line:EXAMPLES[i].line},'*')};
+$('tries').onclick=e=>{const b=e.target.closest('button');if(b)open(+b.dataset.i)};
+addEventListener('message',e=>{if(e.source===ed.contentWindow&&e.data&&e.data.type==='ready'&&!ready){ready=true;open(want)}});
+$('say').textContent=EXAMPLES[0].say;
+const big=on=>{$('stage').classList.toggle('big',on);$('big').textContent=on?'Back to the page':'Fill the window'};
+$('big').onclick=()=>big(!$('stage').classList.contains('big'));
+addEventListener('keydown',e=>{if(e.key==='Escape')big(false)});
+$('when').textContent=STATUS.when;
+$('goals').innerHTML=STATUS.goals.map(g=>`<div class="goal"><div><b>${esc(g.goal)}</b><p>${esc(g.note)}</p></div><div><span class="now">${esc(g.now)}</span>${g.pct==null?'':`<div class="meter"><i style="width:${+g.pct}%"></i><u style="left:${+g.target>=100?'calc(100% - 3px)':+g.target+'%'}"></u></div>`}</div></div>`).join('');
+$('needs').innerHTML=STATUS.needs.map(n=>`<li><b>${esc(n.ask)}</b>${esc(n.why)}</li>`).join('');
+$('rough').innerHTML=STATUS.rough.map(r=>`<li>${esc(r)}</li>`).join('');
+}</script>
+</body>
+</html>

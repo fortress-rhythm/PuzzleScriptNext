@@ -1,0 +1,104 @@
+title Stepping Stones
+author Robin
+
+=======
+OBJECTS
+=======
+
+Background
+lightgreen green
+00000
+00100
+00000
+01000
+00001
+
+Fence
+brown
+
+Player
+red pink blue
+..0..
+.111.
+22222
+..2..
+.2.2.
+
+Stone
+gray darkgray
+.000.
+00000
+00010
+00100
+.000.
+
+Water
+blue lightblue
+00000
+01100
+00000
+00011
+00000
+
+House
+darkred yellow
+..0..
+.000.
+00000
+01010
+00010
+
+======
+LEGEND
+======
+
+. = Background
+# = Fence
+P = Player
+O = Stone
+W = Water
+H = House
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Water, House
+Player, Fence, Stone
+
+=====
+RULES
+=====
+
+[ > Player | Stone ] -> [ > Player | > Stone ]
+[ > Player | Water ] -> [ Player | Water ]
+late [ Stone Water ] -> [ ]
+
+=============
+WINCONDITIONS
+=============
+
+Some Player on House
+
+======
+LEVELS
+======
+
+message Push stones into the water to cross
+
+##########
+#....W...#
+#.PO.W.H.#
+#....W...#
+##########
+
+##########
+#..O.W.W.#
+#P.O.W.WH#
+#....W.W.#
+##########

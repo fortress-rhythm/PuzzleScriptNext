@@ -1,0 +1,83 @@
+/* Level check: the notes above levels and the panel over the console. */
+
+.live-panel {
+	position: absolute;
+	top: 30px;
+	left: 0;
+	right: 0;
+	z-index: 5;
+	box-sizing: border-box;
+	max-height: calc(100% - 90px);
+	overflow-y: auto;
+	padding: 8px 14px 10px;
+	background: #16233a;
+	border-bottom: 1px solid #2b3f5e;
+	color: #d1e2f2;
+	font-family: "Source Sans Pro", Helvetica, Arial, sans-serif;
+	font-size: 15px;
+	line-height: 1.4;
+}
+.live-panel.live-off { padding-bottom: 8px; }
+.live-panel [hidden] { display: none; }
+.live-head { display: flex; align-items: center; gap: 10px; }
+.live-name { color: #fff; }
+.live-sum { flex: 1; min-width: 0; color: #a3b8cf; font-size: 14px; }
+
+.live-panel button {
+	font: inherit;
+	color: #d1e2f2;
+	background: transparent;
+	border: 1px solid #47617f;
+	border-radius: 4px;
+	cursor: pointer;
+}
+.live-panel button:hover { border-color: #8fb6de; color: #fff; }
+.live-panel button:focus-visible { outline: 2px solid #8cc4ff; outline-offset: 1px; }
+.live-panel button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+
+/* The switch: a word and a sliding dot, so it reads without colour. */
+.live-switch { position: relative; padding: 0 8px 0 36px; min-width: 66px; text-align: left; font-size: 14px !important; line-height: 22px !important; }
+.live-switch::before { content: ""; position: absolute; left: 7px; top: 5px; width: 22px; height: 12px; border-radius: 7px; background: #47617f; }
+.live-switch::after { content: ""; position: absolute; left: 9px; top: 7px; width: 8px; height: 8px; border-radius: 50%; background: #fff; transition: left 0.12s; }
+.live-switch[aria-checked="true"]::before { background: #2f7fc9; }
+.live-switch[aria-checked="true"]::after { left: 19px; }
+
+.live-strip { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; max-height: 56px; overflow-y: auto; }
+.live-strip button { min-width: 40px; padding: 0 6px; font-size: 14px; line-height: 22px; border-color: #2f4561; }
+.live-strip button.live-on { border-color: #8cc4ff; background: #22385a; color: #fff; }
+
+.live-body { margin-top: 7px; max-width: 46em; overflow-wrap: anywhere; }
+.live-body p { margin: 0 0 4px; }
+.live-say { font-weight: 600; color: #fff; }
+.live-quiet { color: #a3b8cf; white-space: pre-wrap; }
+.live-text { color: #d1e2f2; }
+.live-warn { padding-left: 9px; border-left: 2px solid #8cc4ff; }
+.live-hints { margin: 2px 0 6px; padding-left: 22px; }
+.live-fix { margin: 2px 0 6px; font-size: 14px; }
+.live-fix code { font-family: Consolas, "Lucida Console", monospace; color: #fff; background: #0f192a; padding: 1px 5px; border-radius: 3px; white-space: pre-wrap; }
+.live-aside { margin-top: 9px; padding-top: 8px; border-top: 1px solid #2b3f5e; }
+.live-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.live-btn { padding: 2px 12px; }
+.live-panel .live-main { background: #22609b; border-color: #22609b; color: #fff; }
+.live-panel .live-main:hover { background: #2a70b3; border-color: #8cc4ff; }
+
+/* The note above a level. It sits at the end of the line before the first row,
+   so it neither moves the code nor breaks up the level. */
+.live-chip {
+	margin-left: 1ch;
+	color: #8ba3bd;
+	font-family: "Source Sans Pro", Helvetica, Arial, sans-serif;
+	font-size: 0.95em;
+	font-style: normal;
+	font-weight: normal;
+	cursor: pointer;
+	-webkit-user-select: none;
+	user-select: none;
+}
+.live-chip.live-here { color: #d1e2f2; }
+.live-chip.live-impossible, .live-line.live-impossible .live-say { color: #ffc48a; }
+.live-chip.live-old { opacity: 0.6; }
+.live-cell { outline: 1px solid #8cc4ff; background: #22609b; }
+
+@media (max-width: 700px) { .live-panel { padding-left: 10px; padding-right: 10px; } }
+@media (prefers-reduced-motion: reduce) { .live-switch::after { transition: none; } }

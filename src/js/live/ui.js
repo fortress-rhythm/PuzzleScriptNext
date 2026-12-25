@@ -1,0 +1,1195 @@
+// The level checker's face in the editor: a note above each level in the code,
+// and a small panel over the console. The work happens in worker.js.
+// Nothing here touches the game being played, except Show me, which plays an
+// answer in the game view because someone pressed a button.
+
+var LiveUI = (function () {
+	'use strict';
+
+	var BASE = (function () {        // the js/ folder
+		var src = document.currentScript && document.currentScript.src || '';
+		return src.replace(/live\/ui\.js.*$/, '');
+	})();
+	var OFF_KEY = 'live_check_off';
+	var TYPING_PAUSE = 300;          // ms after the last keystroke before reading the game
+	var CALM_PAUSE = 1200;           // before saying something is wrong
+	var CALM_PAUSE_HERE = 2500;      // the same, when the cursor is still on that line
+	var FIRST_LOOK = 1500;           // ms of searching each level gets to begin with
+	var SECOND_LOOK = 6000;          // then, for those not answered yet
+	var CURRENT_LOOK = 12000;        // and the one being worked on
+	var LONG_LOOK = 60000;           // each press of Keep looking
+	var SILENCE = { solve: 6000, game: 12000, insight: 20000 };   // a worker this quiet is stuck
+
+	var on = false;
+	var ed = null;                   // the CodeMirror editor
+	var panel, bodyEl, stripEl, sumEl, switchEl, noteTimer = null;
+	var game = null;                 // the text as last read: { id, source, rules, status, levels, ... }
+	var good = null;                 // the last one that had no problems
+	var painted = null;              // the board in the level editor: { key, id, level, index }
+	var paintGame = null;            // the game that board belongs to, when it isn't `game`
+	var answers = new Map();         // level key -> { result, spent, final, hints, shortcuts, ... }
+	var chips = new Map();           // place in the list of levels -> { mark, el }
+	var selected = 0;                // which level the panel is about (counting playable ones)
+	var nextId = 1, lastKey = 0, typeTimer = null, calmTimer = null, tickTimer = null, paintTimer = null;
+	var problemShown = null, problemAt = 0, problemStep = 0;
+	var unfolded = '';               // the remark being read in full
+	var hidden = {};                 // remarks on a working game that were waved away
+	var note = '';                   // one passing line, such as what a fix did
+	var hintCells = [];
+	var show = null;                 // Show me, while it runs
+
+	// ---- small helpers ---------------------------------------------------------
+
+	function remember(key, value) {
+		try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); } catch (e) { /* storage blocked */ }
+	}
+	function recall(key) {
+		try { return localStorage.getItem(key); } catch (e) { return null; }
+	}
+	function make(tag, className, text) {
+		var el = document.createElement(tag);
+		if (className) el.className = className;
+		if (text !== undefined) el.textContent = text;
+		return el;
+	}
+	function count(n, one, many) { return n + ' ' + (n === 1 ? one : many || one + 's'); }
+
+	function hash(text) {
+		var h = 0x811c9dc5, g = 5381;
+		for (var i = 0; i < text.length; i++) {
+			var c = text.charCodeAt(i);
+			h = Math.imul(h ^ c, 0x01000193);
+			g = Math.imul(g, 33) + c | 0;
+		}
+		return (h >>> 0).toString(36) + (g >>> 0).toString(36);
+	}
+	// Everything a level's answer depends on besides the level: the text above
+	// LEVELS, and any links between levels.
+	function rulesKey(source) {
+		var at = source.search(/^[ \t]*levels[ \t]*$/im);
+		if (at < 0) return hash(source);
+		var links = source.slice(at).match(/^[ \t]*link\b.*$/gim);
+		return hash(source.slice(0, at) + (links ? links.join('\n') : ''));
+	}
+	// Same as levelKey in worker.js.
+	function levelKey(rules, level) {
+		var a = 0x811c9dc5, b = level.width * 1000 + level.height, o = level.objects;
+		for (var i = 0; i < o.length; i++) {
+			a = Math.imul(a ^ o[i], 0x01000193);
+			b = Math.imul(b ^ (o[i] >>> 13) ^ o[i], 0x5bd1e995) + i | 0;
+		}
+		return rules + ':' + level.width + 'x' + level.height + ':' + (a >>> 0).toString(36) + (b >>> 0).toString(36);
+	}
+	function looksLikeAGame(source) {
+		return /^[ \t]*(objects|rules|levels|legend)[ \t]*$/im.test(source);
+	}
+	function source() { return ed.getValue() + '\n'; }   // as compile() reads it
+
+	// ---- workers ---------------------------------------------------------------
+
+	var pool = [];                   // { port, gameId, sent, job, heard }
+	var kind = null;                 // how workers are made here
+	var blocked = null;              // a sentence, when they can't be
+	var starting = false, startRun = 0;
+
+	var KINDS = {
+		// The ordinary way.
+		url: function () { return fromWorker(new Worker(BASE + 'live/worker.js')); },
+		// From a file:// page a Worker can't be opened by address, but one made
+		// from text may still load the files.
+		blob: function () {
+			return fromText('self.LIVE_BASE=' + JSON.stringify(BASE) + ';importScripts(self.LIVE_BASE+"live/worker.js");');
+		},
+		// A packed page carries the files as text.
+		packed: function () {
+			return fromText('self.LIVE_PRELOADED=true;\n' + window.LIVE_SOURCES + '\n;LiveWorker.start();');
+		},
+		// No Workers at all: a hidden frame with its own copy of everything,
+		// taking short turns with the page.
+		frame: function () {
+			var frame = make('iframe');
+			frame.hidden = true;
+			frame.title = 'Level checker';
+			frame.setAttribute('aria-hidden', 'true');
+			var files = ['live/worker.js'].concat([
+				'storagewrapper.js', 'globalVariables.js', 'debug.js', 'font.js', 'rng.js', 'riffwave.js', 'sfxr.js',
+				'codemirror/stringstream.js', 'colors.js', 'engine.js', 'parser.js', 'compiler.js', 'soundbar.js',
+				'live/fast_engine.js', 'live/solver.js', 'live/insight.js', 'live/explain.js']);
+			frame.srcdoc = '<!doctype html><body><script>self.LIVE_PRELOADED=true<\/script>' +
+				files.map(function (f) { return '<script src="' + BASE.replace(/"/g, '%22') + f + '"><\/script>'; }).join('') +
+				'<script>LiveWorker.start()<\/script></body>';
+			var port = { onmessage: null, onerror: null };
+			var listen = function (e) {
+				if (e.source === frame.contentWindow && e.data && e.data.live && port.onmessage) port.onmessage(e.data.live);
+			};
+			window.addEventListener('message', listen);
+			port.post = function (m) { if (frame.contentWindow) frame.contentWindow.postMessage({ live: m }, '*'); };
+			port.kill = function () { window.removeEventListener('message', listen); frame.remove(); };
+			document.body.appendChild(frame);
+			return port;
+		},
+	};
+	function fromText(text) {
+		var url = URL.createObjectURL(new Blob([text], { type: 'text/javascript' }));
+		var port = fromWorker(new Worker(url));
+		var kill = port.kill;
+		port.kill = function () { kill(); URL.revokeObjectURL(url); };
+		return port;
+	}
+	function fromWorker(worker) {
+		var port = { onmessage: null, onerror: null };
+		worker.onmessage = function (e) { if (port.onmessage) port.onmessage(e.data); };
+		worker.onerror = function (e) { if (e.preventDefault) e.preventDefault(); if (port.onerror) port.onerror(e); };
+		port.post = function (m) { worker.postMessage(m); };
+		port.kill = function () { worker.onmessage = worker.onerror = null; worker.terminate(); };
+		return port;
+	}
+
+	// Starts one worker of the given kind; calls back with it, or with null.
+	function open(which, done) {
+		var port, over = false, timer;
+		var end = function (value) {
+			if (over) return;
+			over = true;
+			clearTimeout(timer);
+			if (!value && port) port.kill();
+			done(value);
+		};
+		try { port = KINDS[which](); } catch (e) { end(null); return; }
+		timer = setTimeout(function () { end(null); }, 15000);
+		port.onerror = function () { end(null); };
+		port.onmessage = function (m) { if (m.type === 'ready') end(m.engine ? { port: port, ready: m } : null); };
+	}
+
+	function startWorkers() {
+		if (starting || pool.length || blocked) return;
+		starting = true;
+		var run = ++startRun;
+		var kinds = window.LIVE_SOURCES ? ['packed', 'frame'] : location.protocol === 'file:' ? ['blob', 'frame'] : ['url', 'blob', 'frame'];
+		if (typeof Worker === 'undefined') kinds = ['frame'];
+		(function next() {
+			var which = kinds.shift();
+			if (!which) {
+				starting = false;
+				blocked = 'This browser is blocking the level checker, so it can\'t say which levels can be won. Everything else works as usual.';
+				render();
+				return;
+			}
+			open(which, function (made) {
+				if (run !== startRun) { if (made) made.port.kill(); return; }
+				if (!made) { next(); return; }
+				kind = which;
+				starting = false;
+				if (!made.ready.canBuild) {
+					made.port.kill();
+					blocked = 'This page isn\'t allowed to build code as it runs, and the level checker needs that. Everything else works as usual.';
+					render();
+					return;
+				}
+				addWorker(made.port);
+				var cores = navigator.hardwareConcurrency || 2;
+				var more = which === 'frame' ? 0 : cores >= 6 ? 2 : cores >= 3 ? 1 : 0;
+				while (more-- > 0) growPool();
+				schedule();
+			});
+		})();
+	}
+	function growPool() {
+		var run = startRun;
+		open(kind, function (made) {
+			if (!made) return;
+			if (run !== startRun || !on) { made.port.kill(); return; }
+			addWorker(made.port);
+			schedule();
+		});
+	}
+	function addWorker(port) {
+		var w = { port: port, games: [], job: null, heard: Date.now() };
+		port.onmessage = function (m) { w.heard = Date.now(); hear(w, m); };
+		port.onerror = function () { replace(w); };
+		pool.push(w);
+	}
+	function stopWorkers() {
+		startRun++;
+		starting = false;
+		pool.forEach(function (w) { w.port.kill(); });
+		pool = [];
+	}
+	// A worker that died or stopped answering: put its job down as not known, so
+	// it isn't tried for ever, and start a new one.
+	function replace(w) {
+		var i = pool.indexOf(w);
+		if (i < 0) return;
+		pool.splice(i, 1);
+		w.port.kill();
+		var j = w.job;
+		if (j && j.type === 'solve') {
+			var a = answerFor(j.key);
+			a.result = { status: 'unknown', reason: 'stuck' };
+			a.final = true;
+		} else if (j && j.type === 'insight') {
+			answerFor(j.key)[j.what] = [];
+		} else if (j && j.type === 'game' && game && game.id === j.id) {
+			game.status = 'stuck';
+		}
+		growPool();
+		render();
+	}
+
+	// ---- handing out work --------------------------------------------------------
+
+	function answerFor(key) {
+		var a = answers.get(key);
+		if (!a) {
+			a = { result: null, spent: 0, final: false, more: 0, hints: null, shortcuts: null, why: null, shownHints: 0 };
+			if (answers.size > 3000) answers.delete(answers.keys().next().value);
+			answers.set(key, a);
+		}
+		return a;
+	}
+	function playable(g) { return g && g.levels ? g.levels.filter(function (l) { return !l.message; }) : []; }
+	function currentGameOf(id) {
+		return game && game.id === id ? game : paintGame && paintGame.id === id ? paintGame : null;
+	}
+
+	// How long to search for next, or 0 when there is nothing more to do.
+	function timeFor(a, isCurrent, everyLevelTried) {
+		if (a.final || a.result && a.result.status === 'impossible') return 0;
+		// Won, but maybe not in the fewest moves: spend a little longer on that.
+		if (a.result && a.result.status === 'won') return isCurrent && !a.result.shortest && a.spent < 5000 ? 1000 : 0;
+		if (a.spent < FIRST_LOOK) return FIRST_LOOK - a.spent;
+		if (!everyLevelTried && !isCurrent) return 0;
+		var most = (isCurrent ? CURRENT_LOOK : SECOND_LOOK) + a.more;
+		return a.spent < most ? Math.min(most - a.spent, 5000) : 0;
+	}
+
+	// All the work there is, most wanted first.
+	function wanted() {
+		var list = [];
+		var add = function (g, key, isCurrent, tried, extra) {
+			var ms = timeFor(answerFor(key), isCurrent, tried);
+			var a = answers.get(key);
+			if (a.result && a.result.status === 'impossible' && (a.result.reason === 'all-positions-tried' || a.result.reason === 'too-few-targets') && a.why === null)
+				list.push(Object.assign({ type: 'insight', what: 'why', game: g, id: g.id, key: key, result: a.result, current: isCurrent }, extra));
+			if (ms) list.push(Object.assign({ type: 'solve', game: g, id: g.id, key: key, ms: ms, current: isCurrent }, extra));
+		};
+		if (painted) {
+			var pg = painted.game;
+			if (pg.status === 'ok' || pg.status === 'new') add(pg, painted.key, true, true, { level: painted.level });
+		}
+		if (game && game.status === 'ok' && !game.problem) {
+			var levels = playable(game);
+			var order = levels.slice(selected).concat(levels.slice(0, selected));
+			var tried = order.every(function (l) { var a = answers.get(l.key); return a && (a.spent >= FIRST_LOOK || a.final || a.result && a.result.status !== 'unknown'); });
+			order.forEach(function (l, i) { add(game, l.key, i === 0 && !painted, tried, { levelIndex: l.index }); });
+			if (!list.length) order.forEach(function (l) {
+				var a = answers.get(l.key);
+				if (a && a.result && a.result.status === 'won' && a.shortcuts === null)
+					list.push({ type: 'insight', what: 'shortcuts', game: game, id: game.id, key: l.key, levelIndex: l.index, result: a.result });
+			});
+		}
+		return list;
+	}
+
+	function schedule() {
+		if (!on) return;
+		if (!pool.length) { startWorkers(); return; }
+		// The text that was just typed comes before anything else.
+		if (game && game.status === 'new') {
+			var reader = pool.find(function (w) { return !w.job; });
+			if (reader) { game.status = 'reading'; giveGame(reader, game, true); }
+		}
+		var list = wanted(), taken = pool.map(function (w) { return w.job && w.job.key; });
+		list = list.filter(function (j) { return taken.indexOf(j.key) < 0; });
+		pool.forEach(function (w) {
+			if (w.job || !list.length) return;
+			// A paused search carries on where it stopped, in the worker that has it.
+			var i = list.findIndex(function (j) { var h = answers.get(j.key).holder; return !h || h === w || pool.indexOf(h) < 0 || h.job; });
+			if (i < 0) i = 0;
+			give(w, list.splice(i, 1)[0]);
+		});
+		// Everyone is busy, and the level being worked on is still waiting: make room.
+		if (list.length && list[0].current && pool.every(function (w) { return w.job && w.job.type !== 'game' && !w.job.current; })) {
+			var w = pool.find(function (x) { return x.job.type === 'solve'; });
+			if (w) w.port.post({ type: 'stop' });
+		}
+		if (!tickTimer) tickTimer = setInterval(tick, 500);
+	}
+	function giveGame(w, g, explain) {
+		w.job = { type: 'game', id: g.id };
+		w.heard = Date.now();
+		w.port.post({ type: 'game', id: g.id, source: g.source, rules: g.rules, explain: explain });
+	}
+	function give(w, j) {
+		if (w.games.indexOf(j.id) < 0) { giveGame(w, j.game, false); return; }
+		w.job = j;
+		w.heard = Date.now();
+		if (j.type === 'solve') {
+			answerFor(j.key).holder = w;
+			w.port.post({ type: 'solve', id: j.id, key: j.key, ms: j.ms, levelIndex: j.levelIndex, level: j.level });
+		} else {
+			w.port.post({ type: 'insight', id: j.id, key: j.key, what: j.what, levelIndex: j.levelIndex, level: j.level, result: j.result });
+		}
+	}
+	function tick() {
+		var now = Date.now();
+		pool.slice().forEach(function (w) {
+			if (w.job && now - w.heard > SILENCE[w.job.type]) replace(w);
+		});
+		if (pool.every(function (w) { return !w.job; })) { clearInterval(tickTimer); tickTimer = null; }
+		if (panel) render();
+	}
+	function stopSolving() {
+		pool.forEach(function (w) { if (w.job && w.job.type === 'solve') w.port.post({ type: 'stop' }); });
+	}
+
+	function hear(w, m) {
+		var a;
+		if (m.type === 'progress') {
+			a = answerFor(m.key);
+			a.positions = m.positions;
+			return;
+		}
+		if (m.type === 'compiled') {
+			w.job = null;
+			w.games = w.games.concat(m.id).slice(-3);
+			var g = currentGameOf(m.id);
+			if (g && g.status !== 'ok' && g.status !== 'broken') readGame(g, m);
+		} else if (m.type === 'result') {
+			w.job = null;
+			a = answerFor(m.key);
+			a.spent += m.spent || 0;
+			if (a.result === null || a.result.status === 'unknown') a.result = m.result;
+			else if (a.result.status === 'won' && m.result.status === 'won' && a.result.moves !== m.result.moves) {
+				a.result = m.result;     // a shorter answer: what was said about the old one no longer holds
+				a.hints = a.shortcuts = null;
+				a.shownHints = 0;
+			} else if (a.result.status === 'won' && m.result.status === 'won') a.result = m.result;
+			if (m.finished || !m.stopped && m.result.reason && m.result.reason !== 'time') a.final = true;
+			if (m.finished || a.final) a.holder = null;
+		} else if (m.type === 'insight') {
+			w.job = null;
+			answerFor(m.key)[m.what] = m.list || [];
+		} else if (m.type === 'ready') return;
+		schedule();
+		render();
+	}
+
+	// ---- the text ------------------------------------------------------------------
+
+	function typed() {
+		lastKey = Date.now();
+		note = '';
+		clearHintCells();
+		clearTimeout(typeTimer);
+		clearTimeout(calmTimer);
+		if (!on) return;
+		stopSolving();
+		typeTimer = setTimeout(read, TYPING_PAUSE);
+	}
+	function read() {
+		if (!on || !ed) return;
+		var text = source();
+		if (game && game.source === text) { schedule(); settle(); render(); return; }
+		if (!looksLikeAGame(text)) {
+			game = { id: nextId++, source: text, status: 'empty', levels: [] };
+			clearChips();
+			render();
+			return;
+		}
+		game = { id: nextId++, source: text, rules: rulesKey(text), status: 'new', levels: game && game.levels || [], stale: true };
+		schedule();
+	}
+	// What the worker made of the text.
+	function readGame(g, m) {
+		g.status = m.ok ? 'ok' : 'broken';
+		g.stale = false;
+		g.problem = m.problem;
+		g.unsupported = m.unsupported;
+		g.usesRandom = m.usesRandom;
+		g.usesMouse = m.usesMouse;
+		g.isRealtime = m.isRealtime;
+		if (m.ok) g.levels = m.levels;
+		if (g !== game) return;
+		g.explanations = (m.explanations || []).slice();
+		if (!m.ok && !g.explanations.length) {
+			g.explanations = m.errors.slice(0, 5).map(function (e) {
+				return { line: e.line, title: e.line ? 'Something is wrong on line ' + e.line : 'Something is wrong in the game', text: e.text };
+			});
+		}
+		if (m.ok) {
+			good = g;
+			followCursor();
+			placeChips();
+		}
+		settle();
+	}
+	// Decides when to say that something is wrong: once the typing has stopped
+	// for a while, and later still if the cursor hasn't left that line.
+	function settle() {
+		clearTimeout(calmTimer);
+		if (game && game.status === 'ok' && game.explanations) game.explanations = game.explanations.filter(function (e) { return !hidden[e.title]; });
+		if (!game || !(game.explanations || []).length) { problemShown = null; return; }
+		if (game.status !== 'ok' && game.status !== 'broken') return;
+		var first = game.explanations[0];
+		if (problemShown && problemShown.kind === first.kind && problemShown.title === first.title) { showProblem(); return; }
+		var here = first.line && ed.hasFocus() && ed.getCursor().line === first.line - 1;
+		var wait = lastKey + (here ? CALM_PAUSE_HERE : CALM_PAUSE) - Date.now();
+		if (wait <= 0) showProblem();
+		else calmTimer = setTimeout(function () { showProblem(); render(); }, wait);
+	}
+	function showProblem() {
+		var first = game.explanations[0];
+		if (!problemShown || problemShown.title !== first.title) problemStep = 0;
+		problemShown = first;
+		problemStep = Math.min(problemStep, game.explanations.length - 1);
+	}
+
+	function textIsRead() { return game && !game.stale && game.source === source(); }
+
+	// The playable level the cursor is in: the last one that starts at or before it.
+	function followCursor() {
+		var levels = playable(game);
+		if (!levels.length) { selected = 0; return; }
+		var line = ed.getCursor().line, found = -1;
+		levels.forEach(function (l, i) { if (firstLine(i, l) - 1 <= line) found = i; });
+		if (found >= 0) selected = found;
+		selected = Math.min(selected, levels.length - 1);
+	}
+	// 0-based line of a level's first row, moving with the text as it is edited.
+	function firstLine(i, level) {
+		var chip = chips.get(i), at = chip && chip.mark.find();
+		return at ? at.line + 1 : level.lineNumber - 1;
+	}
+	function cursorMoved() {
+		if (!on || !game || game.status !== 'ok' && !good) return;
+		var before = selected;
+		if (!painted) followCursor();
+		if (before !== selected) { clearHintCells(); schedule(); render(); }
+	}
+
+	// ---- the note above each level -----------------------------------------------------
+
+	function clearChips() {
+		chips.forEach(function (c) { c.mark.clear(); });
+		chips.clear();
+	}
+	function placeChips() {
+		if (!textIsRead()) return;
+		var levels = playable(game);
+		ed.operation(function () {
+			chips.forEach(function (c, i) {
+				var at = c.mark.find(), want = levels[i] && levels[i].lineNumber - 2;
+				if (!at || at.line !== want) { c.mark.clear(); chips.delete(i); }
+			});
+			levels.forEach(function (l, i) {
+				if (chips.has(i) || l.lineNumber < 2) return;
+				var line = l.lineNumber - 2, el = make('span', 'live-chip');
+				el.addEventListener('mousedown', function (e) { e.preventDefault(); e.stopPropagation(); select(i, false); });
+				var mark = ed.setBookmark({ line: line, ch: ed.getLine(line).length }, { widget: el, insertLeft: true, handleMouseEvents: false });
+				chips.set(i, { mark: mark, el: el });
+			});
+		});
+	}
+
+	var SIGNS = { won: '\u2713', impossible: '\u2715', looking: '\u2026', unknown: '?', off: '\u2013' };
+
+	function moveCount(r) {
+		var n = r.moves ? r.moves.length : r.movesDetail ? r.movesDetail.length : 0;
+		return n;
+	}
+	// One level's state, in words: { sign, text, more }.
+	function wordsFor(g, key) {
+		var a = answers.get(key), r = a && a.result;
+		if (g.problem || r && r.reason === 'unsupported') return cantCheck(g);
+		if (r && r.status === 'won') {
+			var n = moveCount(r);
+			if (!n) return { sign: 'won', text: 'Already won at the start', more: 'Nothing has to be moved to win this level.' };
+			return {
+				sign: 'won',
+				text: 'Winnable in ' + count(n, 'move') + (r.shortest === false ? ' or fewer' : '') + (r.luck ? ', with luck' : ''),
+				more: r.luck ? 'The rules use random, so the same moves may not work every time.' : '',
+			};
+		}
+		if (r && r.status === 'impossible') {
+			var why = {
+				'no-win-condition': 'The game has no win condition yet, so no level can be won.',
+				'no-player': 'There is no player in this level.',
+				'no-moves': 'Nothing the player presses does anything in this game.',
+				'needed-object-missing': 'Winning needs something that isn\'t in this level, and no rule can make it.',
+				'too-few-targets': 'There are not enough places to put everything that has to be put somewhere.',
+				'all-positions-tried': 'Every position that can be reached was tried, and none of them wins.',
+			}[r.reason] || '';
+			if (a.why && a.why.length) why = a.why.map(function (w) { return w.text; }).join(' ');
+			return { sign: 'impossible', text: 'Can\'t be won', more: why, cells: a.why && a.why.some(function (w) { return w.cells.length; }) };
+		}
+		if (!a || !a.final && busyOn(key)) {
+			return {
+				sign: 'looking', text: 'Still looking\u2026',
+				more: a && a.positions && a.spent > 1000 ? a.positions.toLocaleString() + ' positions tried so far.' : '',
+			};
+		}
+		var because = {
+			random: 'The rules use random, so there is no telling for certain.',
+			'leaves-level': 'Some moves here jump to another level, so there is no telling for certain.',
+			inexact: 'No answer was found, but some of these rules are too unusual to be certain.',
+			memory: 'This level has too many positions to try them all.',
+			mouse: 'This level needs the mouse, which the checker can\'t use.',
+			realtime: 'This game runs on a clock, which the checker can\'t follow.',
+			stuck: 'This level took too long, so the checker gave up on it.',
+			failed: 'The checker could not work with this level.',
+		}[r && r.reason];
+		return {
+			sign: 'unknown', text: 'Not found yet', canKeep: !a.final,
+			more: because || 'No answer so far. That doesn\'t mean there isn\'t one.',
+		};
+	}
+	function cantCheck(g) {
+		var why = g.isRealtime ? 'This game runs on a clock, which the checker can\'t follow.'
+			: g.usesMouse ? 'This game is played with the mouse, which the checker can\'t use.'
+			: g.unsupported ? g.unsupported
+			: g.problem === 'missing' ? 'Part of the level checker is missing from this copy of the editor.'
+			: 'The checker could not work with this game.';
+		return { sign: 'off', text: 'Can\'t be checked', more: why };
+	}
+	function busyOn(key) {
+		var a = answerFor(key);
+		if (pool.some(function (w) { return w.job && w.job.key === key; })) return true;
+		if (!pool.length) return starting;
+		return (waiting || waitingKeys())[key] || a.spent === 0 && !a.final;
+	}
+	// Levels with searching still to come. Worked out once for each redraw.
+	var waiting = null;
+	function waitingKeys() {
+		var keys = {};
+		wanted().forEach(function (j) { if (j.type === 'solve') keys[j.key] = true; });
+		return keys;
+	}
+
+	function renderChips() {
+		var broken = game && (game.status === 'broken' || game.status === 'stuck');
+		var levels = playable(good && game && game.status !== 'ok' ? game : game);
+		chips.forEach(function (c, i) {
+			var l = levels[i];
+			if (!l) return;
+			var words;
+			if (blocked) words = { sign: 'off', text: '' };
+			else if (broken) words = problemShown ? { sign: 'off', text: 'Waiting for the problem to be fixed' } : null;
+			else if (painted && painted.differs && painted.index === l.index && painted.game.status === 'ok') {
+				words = wordsFor(painted.game, painted.key);
+				words = { sign: words.sign, text: 'As you\'ve painted it: ' + words.text.charAt(0).toLowerCase() + words.text.slice(1) };
+			}
+			else if (game.status === 'ok') words = wordsFor(game, l.key);
+			if (!words) return;
+			// Don't flash "still looking" at someone when the answer is about to arrive.
+			if (words.sign === 'looking' && c.text && Date.now() - lastKey < 700) { c.el.classList.add('live-old'); return; }
+			var text = words.text ? SIGNS[words.sign] + ' ' + words.text : '';
+			if (l && words.sign === 'won' && shortcutsOf(l.key).length) text += ' \u00b7 there may be a shortcut';
+			c.el.classList.remove('live-old');
+			if (c.text === text && c.on === (i === selected)) return;
+			c.text = text;
+			c.on = i === selected;
+			c.el.textContent = text;
+			c.el.className = 'live-chip live-' + words.sign + (c.on ? ' live-here' : '');
+			c.mark.changed();
+		});
+	}
+	function shortcutsOf(key) { var a = answers.get(key); return a && a.shortcuts || []; }
+
+	// ---- the panel -----------------------------------------------------------------------
+
+	function build() {
+		panel = make('div', 'live-panel');
+		panel.id = 'livePanel';
+		panel.setAttribute('role', 'region');
+		panel.setAttribute('aria-label', 'Level check');
+		var head = make('div', 'live-head');
+		head.appendChild(make('span', 'live-name', 'Level check'));
+		sumEl = make('span', 'live-sum');
+		sumEl.setAttribute('role', 'status');
+		head.appendChild(sumEl);
+		switchEl = make('button', 'live-switch');
+		switchEl.type = 'button';
+		switchEl.setAttribute('role', 'switch');
+		switchEl.setAttribute('aria-label', 'Check levels as I work');
+		switchEl.title = 'Check levels as I work';
+		switchEl.addEventListener('click', function () { setOn(!on); });
+		head.appendChild(switchEl);
+		stripEl = make('div', 'live-strip');
+		stripEl.setAttribute('role', 'group');
+		stripEl.setAttribute('aria-label', 'Levels');
+		bodyEl = make('div', 'live-body');
+		panel.appendChild(head);
+		panel.appendChild(stripEl);
+		panel.appendChild(bodyEl);
+		// The game listens for keys on the whole page. Keys pressed here are for here.
+		['keydown', 'keyup'].forEach(function (type) {
+			panel.addEventListener(type, function (e) {
+				e.stopPropagation();
+				if (type === 'keydown' && e.key === 'Escape') { if (show) stopShow(); ed.focus(); }
+			});
+		});
+		var lower = document.getElementById('lowerarea');
+		lower.parentNode.insertBefore(panel, lower);
+		var fit = function () { lower.style.top = (30 + panel.offsetHeight) + 'px'; };
+		if (typeof ResizeObserver !== 'undefined') new ResizeObserver(fit).observe(panel);
+		else setInterval(fit, 1000);
+		fit();
+	}
+
+	var lastBody = '', lastStrip = '';
+	function render() {
+		if (!panel) return;
+		var levels = playable(game);
+		switchEl.setAttribute('aria-checked', String(on));
+		switchEl.textContent = on ? 'On' : 'Off';
+		panel.classList.toggle('live-off', !on);
+		if (!on) {
+			setText(sumEl, 'Off');
+			stripEl.hidden = true;
+			drawBody('off', function () {});
+			return;
+		}
+		waiting = waitingKeys();
+		if (ed) ed.operation(renderChips);
+		setText(sumEl, summary(levels));
+		renderStrip(levels);
+		renderBody(levels);
+		waiting = null;
+	}
+	function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
+
+	function summary(levels) {
+		if (blocked || !game || game.status === 'empty') return '';
+		if (problemShown && game.status === 'broken') return count(game.explanations.length, 'thing') + ' to fix';
+		if (!levels.length || game.status !== 'ok' || game.problem) return '';
+		var n = { won: 0, impossible: 0, looking: 0, unknown: 0, off: 0 };
+		levels.forEach(function (l) { n[wordsFor(game, l.key).sign]++; });
+		var parts = [];
+		if (n.won) parts.push(n.won === levels.length ? (n.won === 1 ? '' : 'All ' + n.won + ' levels can be won') : n.won + ' can be won');
+		if (n.impossible) parts.push(n.impossible + ' can\'t');
+		if (n.unknown) parts.push(n.unknown + ' not found yet');
+		if (n.looking) parts.push(n.looking + ' still looking');
+		return parts.filter(Boolean).join(', ');
+	}
+
+	function renderStrip(levels) {
+		var hide = levels.length < 2 || blocked || game.status !== 'ok' || !!game.problem;
+		stripEl.hidden = hide;
+		if (hide) { lastStrip = ''; return; }
+		var parts = levels.map(function (l, i) {
+			var w = wordsFor(game, l.key);
+			return { n: i + 1, sign: w.sign, text: w.text, on: i === selected };
+		});
+		var now = JSON.stringify(parts);
+		if (now === lastStrip) return;
+		lastStrip = now;
+		var focused = Array.prototype.indexOf.call(stripEl.children, document.activeElement);
+		while (stripEl.children.length > parts.length) stripEl.lastChild.remove();
+		parts.forEach(function (p, i) {
+			var b = stripEl.children[i];
+			if (!b) {
+				b = make('button', '');
+				b.type = 'button';
+				b.addEventListener('click', function () { select(i, true); });
+				stripEl.appendChild(b);
+			}
+			b.className = 'live-' + p.sign + (p.on ? ' live-on' : '');
+			b.textContent = p.n + ' ' + SIGNS[p.sign];
+			b.title = 'Level ' + p.n + ': ' + p.text;
+			b.setAttribute('aria-label', b.title);
+			b.setAttribute('aria-pressed', String(p.on));
+		});
+		if (focused >= 0 && stripEl.children[focused]) stripEl.children[focused].focus();
+	}
+
+	// Redraws the body only when what it says has changed, and keeps the focus.
+	function drawBody(signature, fill) {
+		if (signature === lastBody) return;
+		lastBody = signature;
+		var act = bodyEl.contains(document.activeElement) && document.activeElement.dataset.act;
+		bodyEl.textContent = '';
+		fill();
+		if (act) {
+			var again = bodyEl.querySelector('[data-act="' + act + '"]') || bodyEl.querySelector('button');
+			if (again) again.focus();
+		}
+	}
+	function say(className, text, parent) { return (parent || bodyEl).appendChild(make('p', className, text)); }
+	function button(row, act, text, run, main) {
+		var b = make('button', 'live-btn' + (main ? ' live-main' : ''), text);
+		b.type = 'button';
+		b.dataset.act = act;
+		b.addEventListener('click', run);
+		row.appendChild(b);
+		return b;
+	}
+
+	function renderBody(levels) {
+		if (show) {
+			drawBody('show' + show.text, function () {
+				say('live-line', show.text);
+				var row = bodyEl.appendChild(make('div', 'live-row'));
+				button(row, 'stop', 'Stop', stopShow, true);
+			});
+			return;
+		}
+		if (blocked) { drawBody('blocked', function () { say('live-quiet', blocked); }); return; }
+		if (!game || game.status === 'empty') {
+			drawBody('empty', function () { say('live-quiet', 'Open or write a game, and each level will say here whether it can be won.'); });
+			return;
+		}
+		if (game.status === 'stuck') {
+			drawBody('stuck', function () { say('live-quiet', 'Reading this game took too long, so its levels weren\'t checked. Change anything to try again.'); });
+			return;
+		}
+		if (problemShown && !painted && game.status !== 'ok') {
+			drawBody('problem' + problemSignature(), function () { fillProblem(false); });
+			return;
+		}
+		else if (game.status !== 'ok' && !painted) {
+			// Reading, or broken a moment ago: leave what was there.
+			if (!bodyEl.childNodes.length) say('live-quiet', 'Reading the game\u2026');
+			return;
+		}
+		var target = painted ? { game: painted.game, key: painted.key } : levels[selected] && { game: game, key: levels[selected].key };
+		if (!target) { drawBody('none', function () { say('live-quiet', 'There are no levels to check yet.'); }); return; }
+		renderLevel(target, levels);
+	}
+
+	function problemSignature() {
+		var list = game.explanations, e = list[problemStep] || list[0];
+		return JSON.stringify([e.line, e.title, e.text, e.fix, problemStep, list.length, note, unfolded]);
+	}
+	// What is wrong, or, when the game works all the same, what may be worth a look.
+	function fillProblem(gentle) {
+		var list = game.explanations, e = list[problemStep] || list[0];
+		var box = bodyEl.appendChild(make('div', gentle ? 'live-aside' : ''));
+		var line = box.appendChild(make('p', 'live-line'));
+		if (gentle) line.appendChild(make('span', 'live-quiet', 'Worth a look  '));
+		line.appendChild(make('span', 'live-say', e.title || 'Something is wrong'));
+		if (gentle && unfolded !== e.title) {    // one quiet line until someone asks
+			line.appendChild(document.createTextNode('  '));
+			button(line, 'more', 'More', function () { unfolded = e.title; render(); }).setAttribute('aria-expanded', 'false');
+			return;
+		}
+		if (e.text) say('live-text', e.text, box);
+		if (e.fix && e.fix.after !== undefined) {
+			var fix = box.appendChild(make('div', 'live-fix'));
+			fix.appendChild(make('span', 'live-quiet', 'Line ' + e.fix.line + ' would become '));
+			fix.appendChild(make('code', '', e.fix.after === '' ? '(nothing)' : e.fix.after));
+		}
+		var row = box.appendChild(make('div', 'live-row'));
+		if (e.fix && e.fix.after !== undefined) button(row, 'fix', 'Put this right', function () { putRight(e.fix); }, true);
+		if (e.line) button(row, 'goto', 'Go to line ' + e.line, function () { goTo(e.line); });
+		if (gentle) button(row, 'hide', 'That\'s on purpose', function () { hidden[e.title] = true; problemStep = 0; problemShown = null; settle(); render(); });
+		if (list.length > 1) {
+			button(row, 'next', problemStep + 1 < list.length ? 'Next' : 'Back to the first', function () {
+				problemStep = (problemStep + 1) % list.length;
+				render();
+			});
+			row.appendChild(make('span', 'live-quiet', (problemStep + 1) + ' of ' + list.length));
+		}
+		if (note && !gentle) say('live-quiet', note, box);
+	}
+
+	function renderLevel(target, levels) {
+		var w = wordsFor(target.game, target.key), a = answerFor(target.key), r = a.result;
+		var won = r && r.status === 'won' && moveCount(r) > 0;
+		var name = 'Level ' + (selected + 1) + (painted && painted.differs ? ', as painted' : '');
+		var shown = a.hints ? a.hints.slice(0, a.shownHints) : [];
+		var canUse = painted && painted.differs && placeForPainting();
+		var warn = painted ? [] : shortcutsOf(target.key);
+		var aside = problemShown && !painted && game.status === 'ok';
+		var sig = JSON.stringify([name, w, shown.length, a.hints && a.hints.length, a.waitingHint, canUse ? 1 : 0, warn, note, levels.length, aside ? problemSignature() : 0]);
+		drawBody(sig, function () {
+			var line = bodyEl.appendChild(make('p', 'live-line live-' + w.sign));
+			line.appendChild(make('span', 'live-quiet', name + '  '));
+			line.appendChild(make('span', 'live-say', SIGNS[w.sign] + ' ' + w.text));
+			if (w.more) say('live-text', w.more);
+			warn.slice(0, 2).forEach(function (s) { say('live-warn', s.text); });
+			if (shown.length) {
+				var ol = bodyEl.appendChild(make('ol', 'live-hints'));
+				shown.forEach(function (h) { ol.appendChild(make('li', '', h.text)); });
+			}
+			var row = make('div', 'live-row');
+			if (won) {
+				var left = a.hints === null || a.shownHints < a.hints.length;
+				var b = button(row, 'hint', a.waitingHint ? 'Thinking\u2026' : !left ? 'No more hints' : a.shownHints ? 'Next hint' : 'Hint', function () { hint(target); });
+				if (!left || a.waitingHint) b.setAttribute('aria-disabled', 'true');
+				button(row, 'show', 'Show me', function () { startShow(target); });
+				var s = warn.find(function (x) { return x.moves; });
+				if (s) button(row, 'shortcut', 'Show the shortcut', function () { startShow(target, s.moves); });
+			}
+			if (w.cells && !painted) button(row, 'where', 'Show where', function () {
+				markCells(target, [].concat.apply([], a.why.map(function (x) { return x.cells; })), true);
+			});
+			if (w.canKeep) button(row, 'keep', 'Keep looking', function () { a.more += LONG_LOOK; schedule(); render(); });
+			if (w.sign === 'looking' && a.more) button(row, 'enough', 'Stop looking', function () { a.more = 0; stopSolving(); render(); });
+			if (canUse) button(row, 'use', 'Put it in my code', usePainting, true);
+			if (row.childNodes.length) bodyEl.appendChild(row);
+			if (note) say('live-quiet', note);
+			if (aside) fillProblem(true);
+		});
+	}
+
+	// ---- what the buttons do ----------------------------------------------------------------
+
+	function goTo(line) {
+		var at = Math.min(line - 1, ed.lastLine());
+		ed.setCursor({ line: at, ch: 0 });
+		ed.scrollIntoView({ line: at, ch: 0 }, 80);
+		ed.focus();
+	}
+	function select(i, scroll) {
+		var l = playable(game)[i];
+		if (!l) return;
+		note = '';
+		clearHintCells();
+		if (scroll) {
+			var line = firstLine(i, l);
+			ed.setCursor({ line: Math.min(line, ed.lastLine()), ch: 0 }, null, { scroll: false });
+			ed.scrollIntoView({ from: { line: Math.max(0, line - 1), ch: 0 }, to: { line: Math.min(ed.lastLine(), line + l.height), ch: 0 } }, 20);
+		}
+		selected = i;
+		schedule();
+		render();
+	}
+	function putRight(fix) {
+		var line = fix.line - 1, now = ed.getLine(line);
+		if (now === undefined || fix.before !== undefined && now.trim() !== String(fix.before).trim()) {
+			note = 'That line has changed since. Give it a moment.';
+			render();
+			return;
+		}
+		ed.replaceRange(fix.after, { line: line, ch: 0 }, { line: line, ch: now.length }, '+livefix');
+		goTo(fix.line);
+		note = 'Line ' + fix.line + ' is changed. Undo (Ctrl+Z) puts it back.';
+		problemShown = null;
+		clearTimeout(typeTimer);
+		read();
+		drawBody('fixed' + fix.line, function () { say('live-text', note); });
+	}
+
+	function hint(target) {
+		var a = answerFor(target.key);
+		if (a.waitingHint) return;
+		if (a.hints) {
+			if (a.shownHints < a.hints.length) a.shownHints++;
+			markHint(target, a);
+			render();
+			return;
+		}
+		a.waitingHint = true;
+		render();
+		var w = pool.find(function (x) { return !x.job && x.games.indexOf(target.game.id) >= 0; }) || pool[0];
+		var ask = function () {
+			var job = { type: 'insight', what: 'hints', id: target.game.id, game: target.game, key: target.key, result: a.result };
+			if (painted && painted.key === target.key) job.level = painted.level;
+			else job.levelIndex = playable(game)[selected].index;
+			return job;
+		};
+		var tries = 0;
+		(function wait() {
+			if (!on || pool.indexOf(w) < 0) w = pool[0];
+			if (!w || ++tries > 200) { a.waitingHint = false; a.hints = []; render(); return; }
+			if (a.hints) {
+				a.waitingHint = false;
+				a.shownHints = Math.min(1, a.hints.length);
+				if (!a.hints.length) note = 'No hint for this one. Show me plays the answer.';
+				markHint(target, a);
+				render();
+				return;
+			}
+			if (!w.job) give(w, ask());
+			else if (w.job.type === 'solve') w.port.post({ type: 'stop' });
+			setTimeout(wait, 40);
+		})();
+	}
+	// Outlines the squares a hint is about, on the level in the code.
+	function markHint(target, a) {
+		var h = a.hints && a.hints[a.shownHints - 1];
+		markCells(target, h && h.cells || []);
+	}
+	function markCells(target, cells, scroll) {
+		clearHintCells();
+		if (!cells.length || painted || !textIsRead()) return;
+		var l = playable(game)[selected];
+		if (!l || l.key !== target.key) return;
+		var top = firstLine(selected, l);
+		if (scroll) ed.scrollIntoView({ from: { line: Math.max(0, top - 1), ch: 0 }, to: { line: Math.min(ed.lastLine(), top + l.height), ch: 0 } }, 20);
+		cells.forEach(function (c) {
+			var x = c.x, y = c.y;
+			if (typeof c === 'number') { x = Math.floor(c / l.height); y = c % l.height; }
+			else if (Array.isArray(c)) { x = c[0]; y = c[1]; }
+			hintCells.push(ed.markText({ line: top + y, ch: x }, { line: top + y, ch: x + 1 }, { className: 'live-cell' }));
+		});
+	}
+	function clearHintCells() {
+		hintCells.forEach(function (m) { m.clear(); });
+		hintCells = [];
+	}
+
+	// ---- Show me: plays an answer in the game view with the real engine ------------------------
+
+	function startShow(target, moves) {
+		if (show) stopShow();
+		var a = answerFor(target.key), r = a.result, steps;
+		if (moves === undefined && r.movesDetail) steps = r.movesDetail.slice();
+		else steps = (typeof moves === 'string' ? moves : r.moves).split('').map(function (c) { return { dir: 'uldrx'.indexOf(c) }; });
+		var from = null;
+		if (painted && painted.key === target.key) {
+			from = { board: backupLevel(), restart: restartTarget };
+			levelEditorOpened = false;
+			restoreLevel(from.board);
+			backups = [];
+		} else {
+			var l = playable(game)[selected];
+			compile(['loadLevel', l.index]);
+			if (textMode) return;
+		}
+		winning = false;
+		show = { steps: steps, at: 0, from: from, level: curLevelNo, text: '', next: performance.now() + 600, luck: !!r.luck, target: lastDownTarget, won: false, clock: autotickinterval };
+		autotickinterval = 0;
+		lastDownTarget = canvas;
+		canvasResize();
+		document.addEventListener('keydown', showKey, true);
+		document.getElementById('gameCanvas').addEventListener('mousedown', stopShow, true);
+		var me = show;
+		(function frame() {
+			if (show !== me) return;
+			stepShow(performance.now());
+			if (show === me) requestAnimationFrame(frame);
+		})();
+		render();
+	}
+	// Gives random rules the same luck the search had (makeRandom in solver.js),
+	// so that a lucky answer plays out as it was found.
+	function sameLuck(seed) {
+		var x = (Math.imul(seed, 0x9e3779b1) ^ 0x5bd1e995) | 1;
+		RandomGen = { uniform: function () {
+			x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+			return (x >>> 0) / 4294967296;
+		} };
+	}
+	function showText(s) {
+		var t = s.won ? 'Won in ' + count(s.steps.length, 'move') + '.'
+			: s.at >= s.steps.length && s.ended ? (s.luck ? 'Not won this time: luck is involved.' : 'That didn\'t win this time.')
+			: 'Move ' + s.at + ' of ' + s.steps.length;
+		if (t !== s.text) { s.text = t; render(); }
+	}
+	function stepShow(now) {
+		var s = show;
+		// Reaching the end would load the next level after half a second. Hold it here.
+		if (winning) { winning = false; s.won = true; }
+		if (textMode) {                     // a message from the rules: let it be read, then go on
+			if (!s.message) { s.message = now + 1500; return; }
+			if (now < s.message) return;
+			messagetext = '';
+			textMode = false;
+			titleScreen = false;
+			quittingMessageScreen = false;
+			s.message = 0;
+			canvasResize();
+			return;
+		}
+		if (againing || isAnimating && now < s.next + 1500 || now < s.next) return;
+		if (s.won || s.at >= s.steps.length) {
+			if (!s.ended) { s.ended = true; s.next = now + 1800; showText(s); return; }
+			stopShow();
+			return;
+		}
+		var m = s.steps[s.at++];
+		if (m.seed !== undefined) sameLuck(m.seed);
+		if (m.button) {
+			var at = m.y + m.x * curLevel.height, right = m.button === 'right';
+			if (m.dir === 5) {
+				mouseInput(right ? state.rmbID : state.lmbID, at);
+				var up = right ? state.rmbupID : state.lmbupID;
+				if (!winning && up !== undefined && up >= 0) mouseInput(up, at);
+			} else mouseInput(right ? -2 : -1, at);
+		} else processInput(m.dir);
+		redraw();
+		s.next = now + Math.max(120, Math.min(280, 9000 / s.steps.length));
+		showText(s);
+	}
+	function showKey(e) {
+		if (panel.contains(e.target)) return;
+		stopShow();
+		if (!ed.hasFocus()) { e.preventDefault(); e.stopPropagation(); }
+	}
+	function stopShow() {
+		var s = show;
+		if (!s) return;
+		show = null;
+		document.removeEventListener('keydown', showKey, true);
+		document.getElementById('gameCanvas').removeEventListener('mousedown', stopShow, true);
+		winning = false;
+		againing = false;
+		messagetext = '';
+		autotickinterval = s.clock;
+		RandomGen = new RNG(String(Math.random()));
+		lastDownTarget = s.target;
+		if (s.from) {
+			textMode = false;
+			restoreLevel(s.from.board);
+			restartTarget = s.from.restart;
+			levelEditorOpened = true;
+		} else if (state.levels[s.level]) {
+			textMode = false;
+			loadLevelFromState(state, s.level);
+		}
+		backups = [];
+		canvasResize();
+		render();
+	}
+
+	// ---- the level editor ---------------------------------------------------------------------------
+
+	// The level editor paints straight onto the running game's board and has no
+	// event to listen for, so look at the board a few times a second while it's open.
+	var paintLast = '', paintSince = 0, paintTold = '';
+	function watchPainting() {
+		if (!on || show) return;
+		var open = levelEditorOpened && !textMode && curLevel && curLevel.objects && curLevel.objects.length && typeof compiledText === 'string';
+		if (!open) {
+			if (painted) { painted = null; paintLast = ''; note = ''; schedule(); render(); }
+			return;
+		}
+		var g = game && game.source === compiledText && game.status !== 'empty' ? game : paintGame && paintGame.source === compiledText ? paintGame : null;
+		if (!g) g = paintGame = { id: nextId++, source: compiledText, rules: rulesKey(compiledText), status: 'new', levels: [] };
+		var key = levelKey(g.rules, curLevel);
+		if (key !== paintLast) { paintLast = key; paintSince = Date.now(); if (painted) stopSolving(); return; }
+		if (painted && painted.key === key && painted.game === g || Date.now() - paintSince < 200) return;
+		var from = state.levels[curLevelNo];
+		painted = {
+			key: key, game: g, index: curLevelNo,
+			level: { width: curLevel.width, height: curLevel.height, objects: new Int32Array(curLevel.objects) },
+			differs: !from || !from.objects || levelKey(g.rules, from) !== key,
+		};
+		var l = playable(game).findIndex(function (x) { return x.index === curLevelNo; });
+		if (l >= 0) selected = l;
+		if (paintTold !== key) { paintTold = key; note = ''; }
+		schedule();
+		render();
+	}
+
+	// Where the painted level is in the code, if the code can still be trusted
+	// to have it: { top, height }.
+	function placeForPainting() {
+		if (!textIsRead() || game.status !== 'ok' || !state.levels[curLevelNo]) return null;
+		var i = playable(game).findIndex(function (l) { return l.index === curLevelNo; });
+		var l = playable(game)[i], from = state.levels[curLevelNo];
+		if (!l || l.width !== from.width || l.height !== from.height) return null;
+		return { top: firstLine(i, l), height: l.height };
+	}
+	// Writes the painted board over the level in the code, as one undoable edit.
+	// Squares that still match keep the character they had.
+	function usePainting() {
+		var place = placeForPainting();
+		if (!place) return;
+		var bg = state.layerMasks[state.backgroundlayer], masks = [];
+		var bitsOf = function (name) {
+			var glyph = state.glyphDict[name], mask = new BitVec(STRIDE_OBJ);
+			if (!glyph) return null;
+			glyph.forEach(function (id) { if (id >= 0) mask.ibitset(id); });
+			return mask;
+		};
+		Object.keys(state.glyphDict).forEach(function (name) {
+			if (name.length !== 1) return;
+			var all = bitsOf(name), some = all.clone();
+			some.iclear(bg);
+			masks.push([name, some, all]);
+		});
+		var rows = [], kept = place.height === curLevel.height;
+		for (var y = 0; y < curLevel.height; y++) {
+			var row = '', old = kept ? ed.getLine(place.top + y) || '' : '';
+			for (var x = 0; x < curLevel.width; x++) {
+				var cell = curLevel.getCell(y + x * curLevel.height), ch = old.charAt(x).toLowerCase(), had = ch && bitsOf(ch), same = false;
+				if (had && old.length === curLevel.width) {
+					var now = cell.clone();
+					if (!bg.anyBitsInCommon(had)) now.iclear(bg);
+					same = now.equals(had);
+				}
+				row += same ? old.charAt(x) : matchGlyph(cell, masks);
+			}
+			rows.push(row);
+		}
+		var last = place.top + place.height - 1;
+		ed.replaceRange(rows.join('\n'), { line: place.top, ch: 0 }, { line: last, ch: ed.getLine(last).length }, '+livepaint');
+		state.levels[curLevelNo] = Object.assign(state.levels[curLevelNo].clone(), {
+			width: curLevel.width, height: curLevel.height, n_tiles: curLevel.n_tiles, objects: new Int32Array(curLevel.objects),
+		});
+		painted.differs = false;
+		clearTimeout(typeTimer);
+		read();
+		note = 'Your code now has this level.';
+		render();
+	}
+
+	// ---- on and off -----------------------------------------------------------------------------------
+
+	function setOn(want) {
+		if (on === want) return;
+		on = want;
+		remember(OFF_KEY, on ? null : '1');
+		if (on) {
+			blocked = null;
+			game = null;
+			paintTimer = setInterval(watchPainting, 150);
+			read();
+		} else {
+			if (show) stopShow();
+			clearInterval(paintTimer);
+			clearInterval(tickTimer);
+			clearTimeout(typeTimer);
+			clearTimeout(calmTimer);
+			tickTimer = null;
+			stopWorkers();
+			clearChips();
+			clearHintCells();
+			painted = paintGame = problemShown = null;
+			answers.forEach(function (a) { a.holder = null; a.waitingHint = false; });
+		}
+		render();
+	}
+
+	function start() {
+		ed = window.editor;
+		if (!ed || !ed.setBookmark || !document.getElementById('lowerarea')) return;
+		build();
+		ed.on('change', typed);
+		ed.on('cursorActivity', cursorMoved);
+		// Keys pressed in the code are for the code and not the game, however the
+		// focus got there (the game goes by the last mouse click, or the last RUN).
+		ed.getWrapperElement().addEventListener('keydown', function () {
+			if (!show && lastDownTarget === canvas) lastDownTarget = ed.getWrapperElement();
+		}, true);
+		document.addEventListener('keydown', function (e) {   // Alt+L goes from the code to the panel
+			if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyL') {
+				var b = bodyEl.querySelector('button') || switchEl;
+				b.focus();
+				e.preventDefault();
+				e.stopPropagation();
+			}
+		}, true);
+		if (recall(OFF_KEY) === '1') render();
+		else setOn(true);
+	}
+	start();
+
+	return {
+		setOn: setOn,
+		// For tests and the curious.
+		look: function () {
+			var levels = playable(game);
+			return {
+				on: on, kind: kind, workers: pool.length, blocked: blocked, status: game && game.status, selected: selected,
+				read: !!textIsRead(), showing: show ? show.at : null,
+				problem: problemShown && Object.assign({}, problemShown),
+				painted: painted && { words: wordsFor(painted.game, painted.key), differs: painted.differs },
+				levels: levels.map(function (l) { return Object.assign({ key: l.key, line: l.lineNumber, result: answers.get(l.key) && answers.get(l.key).result }, wordsFor(game, l.key)); }),
+			};
+		},
+	};
+})();

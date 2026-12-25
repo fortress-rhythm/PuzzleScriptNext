@@ -1,0 +1,213 @@
+#!/usr/bin/env node
+// Checks the level panel in a real browser, using the editor as people do.
+//
+//   node tools/live/ui-test.js [--shots folder]
+//
+// Needs Playwright with Chromium. Takes about a minute.
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const { spawn, execFileSync } = require('child_process');
+let playwright;
+try { playwright = require('playwright'); }
+catch (e) { playwright = require(path.join(execFileSync('npm', ['root', '-g']).toString().trim(), 'playwright')); }
+
+const ROOT = path.join(__dirname, '..', '..');
+const PORT = 8063;
+const PAGE = `http://localhost:${PORT}/src/editor.html`;
+const shots = process.argv.includes('--shots') ? process.argv[process.argv.indexOf('--shots') + 1] : null;
+const crates = fs.readFileSync(path.join(ROOT, 'workshop/games/crate-yard.txt'), 'utf8');
+
+let failed = 0;
+function check(name, ok, detail) {
+	if (!ok) failed++;
+	console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail === undefined ? '' : ': ' + detail}`);
+}
+
+let browser;
+async function open(url = PAGE, { before, csp, viewport = { width: 1280, height: 800 } } = {}) {
+	const context = await browser.newContext({ viewport });
+	if (before) await context.addInitScript(before);
+	if (csp) await context.route('**/live/worker.js', async r => { const got = await r.fetch(); await r.fulfill({ response: got, headers: { ...got.headers(), 'content-security-policy': csp } }); });
+	const page = await context.newPage();
+	page.errors = [];
+	page.on('pageerror', e => page.errors.push(e.message));
+	page.on('dialog', d => d.accept());
+	await page.goto(url);
+	await page.waitForFunction(() => window.LiveUI && window.editor);
+	await page.waitForTimeout(300);
+	await page.evaluate(t => loadGame(t), crates);
+	return page;
+}
+const look = page => page.evaluate(() => LiveUI.look());
+async function until(page, test, ms = 10000) {
+	const t = Date.now();
+	for (;;) {
+		const s = await look(page);
+		if (test(s)) return { s, ms: Date.now() - t };
+		if (Date.now() - t > ms) return { s, ms: null };
+		await page.waitForTimeout(20);
+	}
+}
+const settled = s => s.read && s.status === 'ok' && s.levels.length > 0 && s.levels.every(l => l.sign !== 'looking');
+const shot = async (page, name) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await page.screenshot({ path: path.join(shots, name + '.png') }); } };
+// Puts the cursor in the code as a person would leave it: focused, at a place.
+const cursor = (page, line, ch) => page.evaluate(([l, c]) => { editor.focus(); editor.setCursor(l, c); editor.scrollIntoView({ line: Math.min(l + 8, editor.lastLine()), ch: 0 }); }, [line, ch]);
+const lineOf = (page, text) => page.evaluate(t => editor.getValue().split('\n').findIndex(l => l.startsWith(t)), text);
+
+async function main() {
+	let page = await open();
+	let r = await until(page, settled);
+	check('every level gets an answer', r.ms !== null, r.s.levels.map(l => l.text).join(', '));
+	const before = r.s;
+	await cursor(page, before.levels[1].line, 1);
+	await page.waitForTimeout(100);
+	const chips = await page.$$eval('.live-chip', els => els.map(e => e.textContent));
+	check('and says so above the level in the code', chips.length > 0 && chips.every(t => /moves?/.test(t)), chips[0]);
+
+	// ---- typing
+	const row = before.levels[1].line;          // 0-based: the second row of level 2
+	const wasRunning = await page.evaluate(() => { const t = textMode + '|' + curLevelNo + '|' + document.title; return t; });
+	const times = [];
+	let walls = null;
+	for (const [at, key] of [[4, '#'], [4, '.'], [5, '#'], [5, '.'], [2, '#'], [2, '.']]) {
+		await cursor(page, row, at);
+		await page.keyboard.press('Shift+ArrowRight');
+		await page.keyboard.type(key);
+		const t = Date.now();
+		await page.waitForFunction(([l, c, k]) => editor.getLine(l)[c] === k, [row, at, key]);
+		const got = await until(page, s => s.read && s.status === 'ok' && s.levels[1].sign !== 'looking');
+		times.push(got.ms === null ? Infinity : Date.now() - t);
+		if (key === '#') walls = got.s;
+	}
+	check('typing in a level brings an answer within 2 s', Math.max(...times) < 2000, times.join(', ') + ' ms after the last key');
+	check('levels that did not change keep their answer', walls.levels[0].key === before.levels[0].key && walls.levels[1].key !== before.levels[1].key);
+	check('the game being played is left alone', wasRunning === await page.evaluate(() => textMode + '|' + curLevelNo + '|' + document.title));
+	const lag = await page.evaluate(async () => {
+		let worst = 0;
+		for (let i = 0; i < 30; i++) {
+			editor.replaceSelection('.', 'end', '+input');
+			const t = performance.now();
+			await new Promise(done => requestAnimationFrame(() => setTimeout(done)));
+			worst = Math.max(worst, performance.now() - t);
+			await new Promise(done => setTimeout(done, 40));
+		}
+		for (let i = 0; i < 30; i++) editor.execCommand('delCharBefore');
+		return Math.round(worst);
+	});
+	check('typing does not lag', lag < 120, 'slowest key ' + lag + ' ms');
+
+	// ---- hint, show me
+	await cursor(page, row, 1);
+	r = await until(page, s => settled(s) && s.selected === 1);
+	check('the panel follows the cursor', r.s.selected === 1);
+	await shot(page, 'levels');
+	await page.click('[data-act=hint]', { timeout: 5000 });
+	await page.waitForTimeout(700);
+	const hints = await page.$$eval('.live-hints li', els => els.map(e => e.textContent));
+	const missing = !fs.existsSync(path.join(ROOT, 'src/js/live/insight.js'));
+	check('one hint at a time', missing ? hints.length === 0 : hints.length === 1, missing ? 'insight.js is not there yet' : hints[0]);
+	await shot(page, 'hint');
+	await page.click('[data-act=show]');
+	await page.waitForTimeout(2200);
+	check('Show me plays the answer', (await look(page)).showing > 2, 'move ' + (await look(page)).showing);
+	await shot(page, 'show');
+	await page.click('[data-act=stop]');
+	check('and can be stopped, back at the start', await page.evaluate(() => LiveUI.look().showing === null && !textMode && curLevel.objects.every((v, i) => v === state.levels[curLevelNo].objects[i])));
+	await page.click('[data-act=show]');
+	await page.waitForFunction(() => /^Won/.test(document.querySelector('.live-body').textContent), null, { timeout: 15000 }).then(() => check('and it wins', true), () => check('and it wins', false));
+	const level = await page.evaluate(() => curLevelNo);
+	await until(page, s => s.showing === null);
+	await page.waitForTimeout(700);
+	check('without going on to the next level', level === await page.evaluate(() => curLevelNo));
+
+	// ---- a broken rule
+	const rule = await lineOf(page, '[ > Pushers | Pushable');
+	await cursor(page, rule, 9);
+	await page.keyboard.type('zz', { delay: 100 });
+	await page.waitForTimeout(600);
+	check('nothing is said straight away in the middle of a word', !(await look(page)).problem);
+	r = await until(page, s => s.problem, 5000);
+	check('a broken rule is explained', r.s.problem && r.s.problem.line === rule + 1, r.s.problem && r.s.problem.title);
+	await page.waitForTimeout(100);
+	await shot(page, 'broken');
+	await cursor(page, 0, 0);
+	await page.click('[data-act=goto]');
+	check('Go to line goes there', await page.evaluate(() => editor.getCursor().line) === rule);
+	if (await page.$('[data-act=fix]')) {
+		await page.click('[data-act=fix]');
+		r = await until(page, settled);
+		check('Put this right mends it', r.ms !== null, await page.evaluate(l => editor.getLine(l), rule));
+		await page.keyboard.press('Control+z');
+		check('and undo takes it back', /zz/.test(await page.evaluate(l => editor.getLine(l), rule)));
+		await page.keyboard.press('Control+y');
+	} else {
+		check('Put this right is offered', false);
+		await page.evaluate(() => { editor.undo(); });
+	}
+	r = await until(page, settled);
+	check('the message goes when the game works again', r.ms !== null && !(r.s.problem && r.s.problem.line === rule + 1));
+
+	// ---- the level editor
+	await cursor(page, row, 1);
+	await page.evaluate(line => { compile(['levelline', line]); }, row);
+	await page.click('#levelEditorClickLink');
+	await until(page, s => s.painted);
+	const box = await page.evaluate(() => {
+		glyphSelectedIndex = glyphImagesCorrespondance.indexOf('#');
+		const c = canvas.getBoundingClientRect();
+		return { x: c.left + xoffset, y: c.top + yoffset, w: cellwidth, h: cellheight };
+	});
+	await page.mouse.click(box.x + box.w * 4.5, box.y + box.h * 1.5);
+	r = await until(page, s => s.painted && s.painted.differs && s.painted.words.sign !== 'looking', 4000);
+	check('painting brings an answer within 2 s', r.ms !== null && r.ms < 2000, r.ms + ' ms, ' + (r.s.painted && r.s.painted.words.text));
+	await page.waitForTimeout(200);
+	await shot(page, 'painted');
+	await page.click('[data-act=use]');
+	check('Put it in my code writes it down', await page.evaluate(l => editor.getLine(l), row) === '#..##..#', await page.evaluate(l => editor.getLine(l), row));
+
+	// ---- the switch, and narrow windows
+	await page.click('.live-switch');
+	check('off means off', await page.evaluate(() => LiveUI.look().workers === 0 && !document.querySelector('.live-chip') && document.querySelector('.live-switch').getAttribute('aria-checked') === 'false'));
+	await page.reload();
+	await page.waitForTimeout(500);
+	check('and it is remembered', !(await look(page)).on);
+	await page.focus('.live-switch');
+	await page.keyboard.press('Enter');
+	check('the keyboard turns it on again', (await look(page)).on);
+	check('no errors on the page', page.errors.length === 0, page.errors[0]);
+	await page.setViewportSize({ width: 1024, height: 700 });
+	await page.evaluate(() => resize_widths(700));
+	await page.waitForTimeout(500);
+	check('fits a narrow panel', await page.evaluate(() => { const p = document.getElementById('livePanel'); return p.scrollWidth <= p.clientWidth; }));
+	await shot(page, 'narrow');
+	await page.context().close();
+
+	// ---- places that refuse things
+	for (const [name, url, options, kind] of [
+		['opened from a disk', 'file://' + path.join(ROOT, 'src/editor.html'), {}, 'frame'],
+		['no workers', PAGE, { before: () => { window.Worker = function () { throw new Error('refused'); }; } }, 'frame'],
+	]) {
+		page = await open(url, options);
+		r = await until(page, settled, 15000);
+		check(name + ': still works', r.ms !== null && r.s.kind === kind, `${r.ms} ms, ${r.s.kind}`);
+		await page.context().close();
+	}
+	page = await open(PAGE, { csp: "script-src 'self'" });
+	r = await until(page, s => s.blocked, 15000);
+	check('building code is refused: says so', !!r.s.blocked, r.s.blocked);
+	await shot(page, 'blocked');
+	await page.context().close();
+}
+
+(async () => {
+	const server = spawn(process.execPath, [path.join(ROOT, 'puzzlescript-map-editor/src/serve.js'), '--root', ROOT, '--port', String(PORT)], { stdio: 'ignore' });
+	await new Promise(done => setTimeout(done, 700));
+	browser = await playwright.chromium.launch();
+	try { await main(); }
+	catch (e) { failed++; console.log('FAIL stopped: ' + e.message.split('\n')[0] + '\n' + (e.stack || '').split('\n').filter(l => /ui-test/.test(l))[0]); }
+	await browser.close();
+	server.kill();
+	console.log(failed ? failed + ' failed' : 'all good');
+	process.exit(failed ? 1 : 0);
+})();

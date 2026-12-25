@@ -1,0 +1,105 @@
+title Warehouse Worker
+author Pat
+
+=======
+OBJECTS
+=======
+
+Background
+lightgray gray
+00000
+00010
+00000
+01000
+00000
+
+Wall
+brown darkbrown
+00010
+11111
+01000
+11111
+00010
+
+Player
+black orange white blue
+.000.
+.111.
+22222
+.333.
+.3.3.
+
+Box
+orange yellow
+00000
+0...0
+0...0
+0...0
+00000
+
+Spot
+darkblue
+.....
+.000.
+.0.0.
+.000.
+.....
+
+======
+LEGEND
+======
+
+. = Background
+# = Wall
+P = Player
+B = Box
+S = Spot
+@ = Box and Spot
+
+======
+SOUNDS
+======
+
+Box move 36772507
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Spot
+Player, Wall, Box
+
+=====
+RULES
+=====
+
+[ > Player | Box ] -> [ > Player | > Box ]
+
+=============
+WINCONDITIONS
+=============
+
+All Box on Spot
+
+======
+LEVELS
+======
+
+message Put every box on a spot
+
+########
+#......#
+#.PB.S.#
+#......#
+########
+
+message Two boxes now
+
+#########
+#...#...#
+#.B...S.#
+#.P.#.S.#
+#..B..#.#
+#.......#
+#########
