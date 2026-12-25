@@ -62,7 +62,8 @@ function choose(L, sm, pairs, ground, fine) {
 	const opts = sm.map((s, i) => {
 		if (!s || !s.n || i == L.ground) return null;
 		// cannot be seen in colour either, so it is meant to pass for ground
-		if (s.tones.every(t => L.groundCols.some(c => apart(c, t.rgba) < 0.05))) return [{ m: s.tones.map(() => G), rim: false, d: new Uint8Array(s.at.length).fill(G), cost: 0 }];
+		let odd = 0; const f = sm[L.ground]; if (f) for (let q = 0; q < s.at.length; q++) if (s.at[q] >= 0) odd += f.at[q] < 0 ? 1 : apart(s.tones[s.at[q]].rgba, f.tones[f.at[q]].rgba);
+		if (f && odd < 0.03 * s.n) return [{ m: s.tones.map(() => G), rim: false, d: new Uint8Array(s.at.length).fill(G), cost: 0 }];
 		const list = [], back = L.objs[i].layer == L.objs[L.ground]?.layer && L.objs[i].full;
 		for (const m of maps(s.tones)) for (const rim of back ? [0] : [0, RIM]) {
 			let fid = 0, busy = 0, lost = 0, see = 0, line = 0, gone = 0, off = 0;
@@ -114,7 +115,7 @@ function lookalikes(L, sm) {
 
 function auto(ctx, state, cellW, cellH) {
 	const L = look(ctx, state), sm = samples(L), main = L.objs[L.ground], mainCol = main && main.px && main.cols[main.px.find(c => c >= 0)];
-	cellH = cellH || Math.round(cellW * L.CH / L.S); L.groundRgb = mainCol ? mainCol.rgba : [0, 0, 0]; L.groundCols = main && main.px ? [...new Set(main.px)].filter(c => c >= 0).map(c => main.cols[c].rgba) : [];
+	cellH = cellH || Math.round(cellW * L.CH / L.S); L.groundRgb = mainCol ? mainCol.rgba : [0, 0, 0];
 	const pairs = lookalikes(L, sm), [b, w] = [0, 1].map(g => choose(L, sm, pairs, g, cellW < 2 * L.S ? 3 : 1)), ground = w.score < b.score ? 1 : 0, pick = ground ? w.cur : b.cur;
 	const px = cellW / L.S, py = cellH / L.CH, font = L.objs.some(g => g.kind == 'text') && ctx.run('font');
 	const step = new Map(); // see-through objects: at most half the dots, and no two strengths alike
@@ -155,8 +156,8 @@ function halos(L, sm, pick, sprites, ground) {
 		const a = pick[g.id], sa = sm[g.id]; if (!a || !sa || sa.part > 0.9 || !L.can[g.id]) continue;
 		const melts = L.objs.some(o => {
 			const b = pick[o.id], sb = sm[o.id]; if (!b || !sb || o.layer >= g.layer || sb.part < 0.15 || !L.share(g.id, o.id)) return false;
-			let d = 0, c = 0, n = 0; for (let q = 0; q < sa.at.length; q++) if (sa.at[q] >= 0 && sb.at[q] >= 0) { n++; d += dist[a.d[q]][b.d[q]]; c += apart(sa.tones[sa.at[q]].rgba, sb.tones[sb.at[q]].rgba); }
-			return n > sa.n * 0.3 && d / n < 0.45 && c / n > 0.08;
+			let d = 0, c = 0, n = 0, weak = 0; for (let q = 0; q < sa.at.length; q++) if (sa.at[q] >= 0 && sb.at[q] >= 0) { const v = dist[a.d[q]][b.d[q]]; n++; d += v; if (v < 0.3) weak++; c += apart(sa.tones[sa.at[q]].rgba, sb.tones[sb.at[q]].rgba); }
+			return n > sa.n * 0.3 && (d / n < 0.45 || weak > n * 0.3) && c / n > 0.08;
 		});
 		if (melts) ring(sprites[g.id], ground);
 	}
