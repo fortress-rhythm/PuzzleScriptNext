@@ -23,7 +23,7 @@ static void look(State *s) {
 static int sameSnap(const Snapshot *a, const Snapshot *b) { return !a == !b && (!a || (a->w == b->w && a->h == b->h && a->level == b->level && !memcmp(a->dat, b->dat, (size_t)(a->w * a->h) * G.so * 4))); }
 static void ahead(uint32_t at, uint32_t *out) { // the moves that follow; "close message" and "next level" only when there is one
 	for (uint32_t i = 0; i < AHEAD; i++) {
-		uint32_t op = at + 1 + i < nSteps ? trace[(at + 1 + i) * 3] & 0xffff : i % 5; if (G.winning) op = 9; else if (op == 9) op = 0; else if (op == 8 && !G.textMode) op = 1; else if (G.textMode && !G.titleScreen) op = 8;
+		uint32_t op = at + 1 + i < nSteps ? trace[(at + 1 + i) * 3] & 0xffff : i % 5; if (G.winning) op = 9; else if (G.textMode && !G.titleScreen) op = 8; else if (op == 9 || op == 8) op = 1;
 		if (G.titleScreen) op = 16; // out of the game: go back in at the first level
 		snd = 7; step(op); out[i * 2] = hash(); out[i * 2 + 1] = snd;
 	}

@@ -15,14 +15,14 @@ void *pl_alloc(size_t n) {
 void pl_free(void *p) { if (!p) return; size_t *q = (size_t *)p - 2; memNow -= *q + 8; free(q); }
 void pl_sound(int s) { snd = (snd ^ (uint32_t)(s + 1)) * 0x01000193u; }
 void pl_seed(char *o, int m) { snprintf(o, (size_t)m, "s%d", ++seeds); }
-static uint32_t h; static void mix(uint32_t v) { h = (h ^ v) * 0x01000193u; h ^= h >> 15; }
+static uint32_t h; static void add(uint32_t v) { h = (h ^ v) * 0x01000193u; h ^= h >> 15; }
 static uint32_t hash(void) {
-	h = 0x811c9dc5u; mix((uint32_t)G.curLevel); mix((G.textMode ? 1u : 0) | (G.titleScreen ? 2u : 0) | (G.winning ? 4u : 0) | (G.againing ? 8u : 0));
+	h = 0x811c9dc5u; add((uint32_t)G.curLevel); add((G.textMode ? 1u : 0) | (G.titleScreen ? 2u : 0) | (G.winning ? 4u : 0) | (G.againing ? 8u : 0));
 	const uint32_t *l = G.d + G.d[G.h->levels + (uint32_t)G.curLevel];
-	if (!G.titleScreen && l[0] != 1) { mix((uint32_t)(G.w << 16 | G.hgt)); for (int i = 0; i < G.n; i++) for (uint32_t w = 0; w < G.so; w++) mix(ps_obj(i, (int)w)); }
-	if (G.textMode && !G.titleScreen && l[0] != 1) mix(G.messageText);
-	if (!G.titleScreen) mix(G.statusText);
-	if (!G.titleScreen && !G.textMode && G.meta[M_SMOOTH] != NONE && G.camValid) { mix((uint32_t)G.camX); mix((uint32_t)G.camY); }
+	if (!G.titleScreen && l[0] != 1) { add((uint32_t)(G.w << 16 | G.hgt)); for (int i = 0; i < G.n; i++) for (uint32_t w = 0; w < G.so; w++) add(ps_obj(i, (int)w)); }
+	if (G.textMode && !G.titleScreen && l[0] != 1) add(G.messageText);
+	if (!G.titleScreen) add(G.statusText);
+	if (!G.titleScreen && !G.textMode && G.meta[M_SMOOTH] != NONE && G.camValid) { add((uint32_t)G.camX); add((uint32_t)G.camY); }
 	return h;
 }
 static void step(uint32_t op) {

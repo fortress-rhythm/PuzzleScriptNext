@@ -62,7 +62,7 @@ const TWIDDLE = { key_repeat_interval: ['repeat'], realtime_interval: ['realtime
 	smoothscreen: ['smooth', 'smoothBound', 'smoothSpeed', 'smoothFlick'], noundo: ['noundo'], norestart: ['norestart'], message_text_align: ['align'],
 	background_color: [], text_color: [], color_palette: [] };
 
-const mix = (h, x) => Math.imul(h ^ x, 16777619);
+const mix = (h, x) => { h = Math.imul(h ^ x, 16777619); return h ^ h >>> 15; }; // same as mix() in engine.c
 
 function emit(ctx, state, art, words) {
 	if (state.STRIDE_OBJ + state.STRIDE_MOV > 64) throw new Unsupported('too many objects or layers');
@@ -72,6 +72,7 @@ function emit(ctx, state, art, words) {
 	const SO = state.STRIDE_OBJ, SM = state.STRIDE_MOV, NL = state.collisionLayers.length;
 	const vec = (b, n) => { const a = []; for (let i = 0; i < n; i++) a.push((b && b.data[i]) >>> 0); return a; };
 	const defaults = metaValues(state.default_metadata);
+	const events = [...EVENTS, ...new Set([...state.rules, ...state.lateRules].flat().flatMap(r => r.commands.map(c => c[0])).filter(c => /^sfx\d+$/.test(c) && !EVENTS.includes(c)))];
 	const sounds = [], soundId = s => { const k = String(s); let i = sounds.indexOf(k); if (i < 0) i = sounds.push(k) - 1; return i; };
 	ctx.__ww = null; const wordwrap = ctx.run('wordwrap'), centerText = ctx.run('centerText');
 	const wrap = (s, n, nl) => (wordwrap(s, n, nl) || []).filter(x => x != null);
@@ -133,7 +134,7 @@ function emit(ctx, state, art, words) {
 		const out = [];
 		for (const [name, arg] of rule.commands) {
 			if (name == 'log') continue;
-			if (/^sfx\d+$/.test(name)) out.push(CMD.sfx, EVENTS.indexOf(name));
+			if (/^sfx\d+$/.test(name)) out.push(CMD.sfx, events.indexOf(name));
 			else if (/^afx/.test(name)) out.push(CMD.other, B.string(name));
 			else if (name == 'message') out.push(CMD.message, message(arg));
 			else if (name == 'status') out.push(CMD.status, word('status ', arg, t => t));
@@ -188,7 +189,7 @@ function emit(ctx, state, art, words) {
 	const rigidGroups = B.put(state.rigidGroupIndex_to_GroupIndex);
 
 	// --- sounds ---
-	const evs = B.put(EVENTS.map(e => state.sfx_Events[e] === undefined ? NONE : soundId(state.sfx_Events[e])));
+	const evs = B.put(events.map(e => state.sfx_Events[e] === undefined ? NONE : soundId(state.sfx_Events[e])));
 	const dirByte = o => { for (let b = 0; b < 8 * NL; b += 8) { const v = o.directionMask.getshiftor(255, b); if (v) return v; } return 0; };
 	const sfx = (list, dir) => B.put([list.length, ...list.flatMap(o => [o.objId, o.layer, dir ? dirByte(o) : 0, (soundId(o.seed) | (String(o.seed).startsWith('afx') ? 0x80000000 : 0)) >>> 0])]); // top bit: an animation, not a sound
 	const moveSfx = B.put(state.sfx_MovementMasks.map(l => sfx(l, true)));
@@ -248,7 +249,7 @@ function emit(ctx, state, art, words) {
 	const soundTab = B.reserve(sounds.length * 3); head[38] = soundTab;
 	head[2] = B.w.length; head[3] = B.strLen;
 	head.forEach((v, i) => h(i)(v));
-	return { B, sounds, soundTab, check: head.length - 1, gameId: gameId >>> 0, texts, events: EVENTS, warn };
+	return { B, sounds, soundTab, check: head.length - 1, gameId: gameId >>> 0, texts, events, warn };
 }
 
 // Join words, strings and sound samples into the final file.

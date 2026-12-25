@@ -732,13 +732,14 @@ out:
 int ps_input(int dir) { return procInput(dir, 0, 0); }
 
 // ---------------------------------------------------------------- opening and saving
+static uint32_t mix(uint32_t h, uint32_t x) { h = (h ^ x) * 16777619u; return h ^ h >> 15; }
 // Offsets inside the words are not looked at one by one: the check shows that
 // they are as the converter wrote them. What patchGame can change is looked at.
 static int usable(const PsdHeader *h, size_t len) {
 	if (len < sizeof *h || h->magic != PSD_MAGIC || h->version != PSD_VERSION) return 0;
 	const uint32_t *d = (const uint32_t *)h; size_t all = len / 4; uint32_t spr = h->sprites, sprEnd = spr + h->nObj * 5, x = 2166136261u;
 	if (h->words > all || h->words * 4 < sizeof *h || !h->strBytes || h->strBytes > len - (size_t)h->words * 4 || h->nObj > 2048 || spr > h->words || sprEnd > h->words) return 0;
-	for (uint32_t i = 0; i < h->words; i++) if (i != offsetof(PsdHeader, check) / 4 && (i < spr || i >= sprEnd)) x = (x ^ d[i]) * 16777619u;
+	for (uint32_t i = 0; i < h->words; i++) if (i != offsetof(PsdHeader, check) / 4 && (i < spr || i >= sprEnd)) x = mix(x, d[i]);
 	if (x != h->check || !h->nLevels || !h->so || !h->sm || h->so + h->sm > 64 || h->sm > 32 || ((const char *)(d + h->words))[h->strBytes - 1]) return 0;
 	for (const uint32_t *s = d + spr; s < d + sprEnd; s += 5) if (s[0] > 1024 || s[1] > 1024 || s[4] > all || (size_t)((s[0] + 31) >> 5) * s[1] * 2 > all - s[4]) return 0;
 	const uint32_t *t = d + h->sounds; for (uint32_t i = 0; i < h->nSounds; i++, t += 3) if (t[0] > len || t[1] > len - t[0]) return 0;
@@ -768,8 +769,8 @@ int ps_open(const void *data, size_t len) {
 #define SAVE_MAGIC 0x32565350u
 enum { SV_CHECKPOINT = 1, SV_BOARD = 2, SV_USED = 4, SV_RANDOM = 8, SV_WON = 16, SV_AGAIN = 32, SV_MESSAGE = 64 };
 #define SNAP_WORDS (10u + M_COUNT)
-static uint32_t gameHash(void) { return (H->gameId ^ M_COUNT) * 16777619u; } // M_COUNT: snapshots hold the settings
-static uint32_t hashWords(const uint32_t *p, size_t n) { uint32_t x = 2166136261u; while (n--) x = (x ^ *p++) * 16777619u; return x; }
+static uint32_t gameHash(void) { return mix(H->gameId, M_COUNT); } // M_COUNT: snapshots hold the settings
+static uint32_t hashWords(const uint32_t *p, size_t n) { uint32_t x = 2166136261u; while (n--) x = mix(x, *p++); return x; }
 static uint32_t *putSnap(uint32_t *o, const Snapshot *s) { // the board itself follows
 	*o++ = (uint32_t)s->w; *o++ = (uint32_t)s->h; *o++ = (uint32_t)s->level; memcpy(o, s->flick, 16); o += 4; *o++ = (uint32_t)s->camX; *o++ = (uint32_t)s->camY; *o++ = (uint32_t)s->camValid;
 	memcpy(o, s->meta, sizeof s->meta); return o + M_COUNT;

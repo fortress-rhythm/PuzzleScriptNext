@@ -6,13 +6,14 @@
 // crashed: it is repeated but not compared, and the next step is a jump.
 'use strict';
 const HOOKS = `
-	var __n=0,__snd=[],__steps=[],__crash=[],__dead=false;
+	var __n=0,__snd=[],__steps=[],__crash=[],__dead=false,__shown='';
 	{ const load=loadLevelFromLevelDat; loadLevelFromLevelDat=function(s,l,seed,c){ if(seed==null) seed='s'+(++__n); return load(s,l,seed,c); }; }
+	{ const show=showTempMessage; showTempMessage=function(m){ __shown=m; show(m); }; } // a cancelled turn clears messagetext, but its message stays on the screen
 	playSound=function(seed){ __snd.push(__soundIds.indexOf(String(seed))); };
 	function __hash(){ let h=0x811c9dc5|0; const mix=v=>{ h=Math.imul(h^v,0x01000193); h^=h>>>15; };
 		mix(curLevelNo); mix((textMode?1:0)|(titleScreen?2:0)|(winning?4:0)|(againing?8:0));
 		if(!titleScreen&&curLevel&&state.levels[curLevelNo].message===undefined){ mix(curLevel.width<<16|curLevel.height); for(const v of curLevel.objects) mix(v); }
-		if(textMode&&!titleScreen&&state.levels[curLevelNo].message===undefined) mix(__textAt.get(messagetext)|0);
+		if(textMode&&!titleScreen&&state.levels[curLevelNo].message===undefined) mix(__textAt.get(__shown)|0);
 		if(!titleScreen) mix(__textAt.get(statusText)|0);
 		if(!titleScreen&&!textMode&&state.metadata.smoothscreen&&cameraPositionTarget){ mix(cameraPositionTarget.x); mix(cameraPositionTarget.y); }
 		return h>>>0; }
@@ -25,6 +26,7 @@ const HOOKS = `
 			const l=state.levels[curLevelNo]; if(!(l&&l.message===''&&/clone is not a function/.test(e.message))) throw e;
 			__crash.push(curLevelNo); __snd=[]; __steps.push(op|0x10000,0,0); __dead=true; } }
 	function __go(op){
+		errorCount=0; errorStrings=[]; errorStringsOnly=[]; // it stops for good after 100 "looping lots" warnings: a limit for authors, not a rule of play
 		if(op<=4) processInput(op); else if(op==5) processInput(-1); else if(op==6) DoUndo(false,true); else if(op==7) DoRestart();
 		else if(op==8){ quittingMessageScreen=false; if(state.levels[curLevelNo].message) nextLevel(); else { messagetext="";textMode=false;titleScreen=false;titleMode=(curLevelNo>0||curlevelTarget!==null)?1:0;titleSelected=false;titleSelection=0;checkWin(); } }
 		else if(op==9){ winning=false; nextLevel(); }
