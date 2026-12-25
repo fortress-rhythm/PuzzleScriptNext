@@ -1,5 +1,5 @@
 // How many levels of the example games get an answer within a time budget.
-//   node tools/live/bench-solve.js [--dev | --lessons] [--ms 2000] [--sample N] [--jobs 2] [--game text] [--check] [--original] [--strategy a,b] [--list] [--cpu]
+//   node tools/live/bench-solve.js [--dev | --lessons] [--ms 2000] [--sample N] [--jobs 2] [--game text] [--check] [--original] [--strategy a,b] [--workers 3] [--list] [--cpu]
 // --check replays every answer in the original engine and searches small "impossible" levels with it.
 // Only totals are printed for games outside the tuning list.
 'use strict';
@@ -94,16 +94,22 @@ function runGame(name) {
 	}
 	const compileMs = compiled - t0;
 	const every = +value('every', 1), at = +value('at', 0);
+	const workers = +value('workers', 1);
 	const names = (value('strategy') || '').split(',').filter(Boolean);
 	return g.levels.filter((l, i) => i % every === at % every).map(level => {
-		const t = clock();
-		let r;
+		let r, took = 0;
 		try {
-			const s = LiveSolver.start(program, level, { state: g.state, engine: slow ? null : require(fastFile), strategy: names.length ? names : undefined });
-			while (clock() - t < ms) { if (s.step(Math.min(50, ms - (clock() - t))) || s.result().status === 'won') break; }
-			r = s.result();
+			// With --workers 3: what three workers would answer, each with its own processor.
+			for (let k = 0; k < workers; k++) {
+				const t = clock();
+				const s = LiveSolver.start(program, level, { state: g.state, engine: slow ? null : require(fastFile), strategy: names.length ? names : undefined, part: workers > 1 ? { index: k, of: workers } : undefined });
+				while (clock() - t < ms) { if (s.step(Math.min(50, ms - (clock() - t))) || s.result().status === 'won') break; }
+				const q = s.result(), used = clock() - t;
+				if (!r || (q.status !== 'unknown' && (r.status === 'unknown' || used < took))) { r = q; took = used; }
+				if (r.status === 'impossible') break;
+			}
 		} catch (e) { r = { status: 'unknown', reason: 'error: ' + e.message, moves: '' }; }
-		const out = { name, level: level.index, size: level.width + 'x' + level.height, status: r.status, reason: r.reason, moves: r.moves, positions: r.positions, luck: r.luck, shortest: r.shortest, ms: clock() - t, compileMs, slow };
+		const out = { name, level: level.index, size: level.width + 'x' + level.height, status: r.status, reason: r.reason, moves: r.moves, positions: r.positions, luck: r.luck, shortest: r.shortest, ms: took, compileMs, slow };
 		if (flag('check')) {
 			if (r.status === 'won') out.wrong = !replay(g, level, r);
 			if (r.status === 'impossible') { const e = exhaust(g, level, 3000); out.wrong = e === true; out.checked = e !== null; }

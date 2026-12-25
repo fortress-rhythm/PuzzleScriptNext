@@ -5,7 +5,7 @@ window.STATUS = {
 		{ goal: 'Same behaviour as the original engine', note: 'Target: every board the same after 20,000 random moves on all 155 example games.',
 			now: 'Met on every game that can be compared: 154 of 154, with no difference. The 155th, patt/level.txt, does not load in the original editor either.', pct: 99.4, target: 100 },
 		{ goal: 'Answers within 2 seconds', note: 'Target: at least 9 in 10 of the example levels. There are 1,534 of them by my count; the plan said about 1,480.',
-			now: '60% on a first sample of 180 levels', pct: 60, target: 90 },
+			now: 'About 73%, on a sample of 246 levels. All 30 workshop and exercise levels are answered, each in under a fifth of a second. Most of the misses are long expert puzzles.', pct: 73, target: 90 },
 		{ goal: 'Naming the real mistake', note: 'Target: at least 85 of 100 broken beginner games, written by a separate agent and kept hidden from the builders. A new hidden set will be written for the next exam.',
 			now: '53% on the first sealed exam: 53 of 100, counting only what both judges passed. It is good with typing and layout mistakes, weak on games that run but do the wrong thing (20 of 54).', pct: 53, target: 85 },
 		{ goal: 'Beginners finish the course exercises alone', note: 'First with AI beginners who know nothing about the game, then with your students.',
