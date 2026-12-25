@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <title>Playdate converter</title>
-<meta name="claude:search" content="Try PuzzleScript games converted for the Playdate handheld, in a drawn yellow console with a working crank that takes moves back. Below it are a pixel editor for drawing each game's black-and-white sprites, a form for writing its words, a list of what is needed from the maker, and test results. Also known as a PuzzleScript to Playdate port, emulator or sprite editor.">
+<meta name="claude:search" content="Try PuzzleScript games converted for the Playdate handheld, in a drawn yellow console with a working crank that takes moves back. Paste or drop your own PuzzleScript game and it is converted in the browser and plays there. Below are a pixel editor for black-and-white sprites, a form for the words, a list of what is needed from the maker, and test results. Also known as a PuzzleScript to Playdate port, emulator or sprite editor.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lexend:wght@400;600;800&display=swap">
 <style>
@@ -23,7 +23,7 @@ button,select,input,textarea{font:inherit;color:inherit}
 #hero .btn[aria-pressed=true]{background:#fff;color:var(--violet);border-color:#fff}
 #hero p{color:#e9e0fb}kbd{font:600 14px Lexend,sans-serif;border:1px solid #a78fdc;border-radius:5px;padding:1px 6px}
 #pd{position:relative;margin-right:46px;background:var(--yellow);border-radius:4.5%/5%;padding:5% 5% 4%;box-shadow:inset 0 -10px 0 #e0a800,0 14px 0 #361c6b;color:#1c1726;touch-action:none;user-select:none;-webkit-user-select:none}
-#pd .bez{background:#26252a;border-radius:10px;padding:3%}#lcd{display:block;width:100%;aspect-ratio:5/3;image-rendering:pixelated;background:#262528;outline:0}
+#pd .bez{background:#26252a;border-radius:10px;padding:3%}#lcd{display:block;width:100%;aspect-ratio:5/3;image-rendering:pixelated;background:#262528}
 .pads{display:flex;justify-content:space-between;align-items:center;margin-top:4%;padding-bottom:8px}
 .dp{display:grid;grid-template:repeat(3,44px)/repeat(3,44px)}.dp button,.ab button{border:0;background:#26252a;color:#ffc61a;cursor:pointer;touch-action:none;font-size:15px}
 .dp button{border-radius:5px}.ab{display:flex;gap:14px}.ab button{width:62px;height:62px;border-radius:50%;font-weight:800;font-size:20px;color:#fff}
@@ -43,10 +43,15 @@ button,select,input,textarea{font:inherit;color:inherit}
 .two{display:flex;gap:18px;margin:14px 0}.two span{display:block;font-size:14px;color:var(--quiet)}
 .words{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px 28px}.words label{display:block;font-size:14px;color:var(--quiet)}
 .words textarea,.words input{display:block;width:100%;margin-top:4px;font-size:16px;padding:10px;border:2px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}.words textarea{min-height:104px;resize:vertical}
+#src{display:block;width:100%;height:220px;resize:vertical;font:16px/1.45 ui-monospace,Menlo,Consolas,monospace;padding:10px;border:2px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);margin:0 0 12px}
+#own.over #src{border-color:var(--accent);background:var(--soft)}
+#found{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:20px 36px;margin-top:18px}#found ul{margin:0;padding:0;list-style:none}#found li{padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+#found li button{border:0;background:none;padding:0;min-height:28px;color:var(--accent);font-weight:600;text-decoration:underline;cursor:pointer}#found li code{display:block;font:14px/1.45 ui-monospace,Menlo,Consolas,monospace;color:var(--quiet)}
+#ostat,.stat{margin:12px 0 0}.stat{color:var(--quiet);font-size:14px}#gstat:empty,.stat:empty{display:none}.files{margin-top:22px}[hidden]{display:none!important}
 #say{color:var(--quiet);font-size:14px;margin:12px 0 0}
 #done{background:var(--soft)}.res{display:grid;gap:0}.res div{display:grid;grid-template-columns:minmax(0,190px) minmax(0,1fr);gap:4px 28px;padding:16px 0;border-top:1px solid var(--line)}.res b{font-size:28px;line-height:1.1;font-weight:800;color:var(--accent)}.res p{margin:0}
 @media(max-width:860px){#hero .in,.ed{grid-template-columns:minmax(0,1fr)}#hero .in>div:first-child{order:2}}
-@media(max-width:520px){.res div{grid-template-columns:minmax(0,1fr)}.dp{grid-template:repeat(3,44px)/repeat(3,44px)}}
+@media(max-width:520px){.ab{gap:8px}.ab button{width:48px;height:48px}.res div{grid-template-columns:minmax(0,1fr)}.dp{grid-template:repeat(3,44px)/repeat(3,44px)}}
 </style></head><body>
 <section class="band" id="hero"><div class="in">
  <div><h1>Your games on a Playdate</h1>
@@ -54,12 +59,24 @@ button,select,input,textarea{font:inherit;color:inherit}
   <div class="row" id="games" role="group" aria-label="Game"></div>
   <p style="margin-top:16px"><kbd>Arrows</kbd> move, <kbd>X</kbd> is A, <kbd>Z</kbd> is B and takes a move back. Turn the crank anticlockwise, or hold <kbd>Q</kbd>, to wind back many.</p>
   <div class="row"><button class="btn" id="prev">Previous level</button><button class="btn" id="next">Next level</button><button class="btn" id="again">Restart</button><button class="btn" id="mute" aria-pressed="false">Mute</button></div>
+  <p id="gstat" role="status" style="margin-top:14px"></p>
  </div>
  <div id="pd"><div class="bez"><canvas id="lcd" width="400" height="240" tabindex="0" role="application" aria-label="Playdate screen. Arrow keys move, X is the A button, Z takes a move back."></canvas></div>
   <div class="pads"><div class="dp"><i></i><button data-k="4" aria-label="Up">▲</button><i></i><button data-k="1" aria-label="Left">◀</button><i></i><button data-k="2" aria-label="Right">▶</button><i></i><button data-k="8" aria-label="Down">▼</button><i></i></div>
   <div class="ab"><button data-k="16" aria-label="B, take a move back">B</button><button data-k="32" aria-label="A">A</button></div></div>
   <button id="crank" aria-label="Crank. Press to wind back one move, or drag around."><svg viewBox="0 0 46 170"><rect x="0" y="62" width="12" height="46" rx="3" fill="#b9b5c4"/><g id="arm"><rect x="10" y="78" width="12" height="70" rx="6" fill="#dedbe6"/><rect x="16" y="126" width="28" height="22" rx="7" fill="#26252a"/></g></svg></button>
  </div>
+</div></section>
+
+<section class="band" id="own"><div class="in"><h2>Your own game</h2>
+<p>Paste the source of a PuzzleScript game, or drop its text file here. I convert it in your browser and it plays in the Playdate above. It is not sent anywhere; this browser remembers it for next time.</p>
+<textarea id="src" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Source of your PuzzleScript game" placeholder="title My game
+..."></textarea>
+<div class="row"><button class="btn" id="go">Convert and play</button><button class="btn" id="open">Choose a file</button><button class="btn" id="forget" hidden>Forget this game</button><input type="file" id="file" accept=".txt,.ps,.puzzlescript,text/plain" hidden aria-label="Game file"></div>
+<p id="ostat" role="status"></p>
+<div id="found"></div>
+<div id="files" class="files" hidden><h3>Files for <span class="gname"></span></h3><p>The data file holds the game with your sprites and words in it. The Playdate app that reads it is not ready yet. The art and words files hold only what you made here.</p>
+<div class="row"><button class="btn" id="getdata">Data file</button><button class="btn" id="getart">Art file</button><button class="btn" id="getwords">Words file</button></div><p class="stat" id="fstat" role="status"></p></div>
 </div></section>
 
 <section class="band" id="need"><div class="in"><h2>What I need from you</h2>
@@ -71,12 +88,14 @@ button,select,input,textarea{font:inherit;color:inherit}
 </ol></div></section>
 
 <section class="band" id="draw"><div class="in"><h2>Draw the sprites for <span class="gname"></span></h2>
-<p>Pick a sprite, then draw it. Each starts blank. Pink squares are see-through. What you draw is saved with this page.</p>
+<p>Pick a sprite, then draw it. Each starts blank. Pink squares are see-through. <span id="where">What you draw is saved with this page.</span></p>
 <div class="ed"><div id="objs"></div>
 <div><div class="row" id="tools" role="group" aria-label="Tool" style="margin-bottom:12px"></div><canvas id="big"></canvas>
 <div class="two"><div><canvas id="ref" width="5" height="5"></canvas><span>In colour</span></div><div><canvas id="tile"></canvas><span>Repeated, twice size</span></div></div>
 <div class="row"><button class="btn" id="undo">Undo</button><button class="btn" id="flip">Flip</button><button class="btn" id="turn">Turn</button><button class="btn" id="copy">Copy</button><button class="btn" id="paste">Paste</button><button class="btn" id="wipe">Use stand-in</button></div>
-<p id="say" role="status">Not drawn yet.</p></div></div></div></section>
+<p id="say" role="status">Not drawn yet.</p></div></div>
+<div id="sheets" class="files" hidden><h3>Or draw them all in your own editor</h3><p>The blank sheet is one PNG with a cell for each sprite, in the order above, beside its colour version. Draw in the pink frames with black, white and see-through, keep the size, and bring it back. Empty cells change nothing.</p>
+<div class="row"><button class="btn" id="getsheet">Get blank sheet</button><button class="btn" id="putsheet">Bring a finished sheet back</button><input type="file" id="png" accept="image/png,image/gif,image/webp" hidden aria-label="Finished sheet"></div><p class="stat" id="sstat" role="status"></p></div></div></section>
 
 <section class="band" id="write"><div class="in"><h2>Write the words for <span class="gname"></span></h2>
 <p>A line on the Playdate holds 34 letters and a message holds 12 lines. Empty the box to go back to the original line.</p>
@@ -90,53 +109,145 @@ button,select,input,textarea{font:inherit;color:inherit}
 <div><b>Store check</b><p>is not done yet. The Playdate file and the store's checklist come after the speed work.</p></div>
 <div><b>Saves</b><p>work here: close the page and your level and board come back. Not yet tested on a device.</p></div>
 </div></div></section>
-<script src="player.js"></script><script src="runtime.js"></script>
+<script src="player.js"></script><script src="sheet.js"></script><script src="runtime.js"></script>
 <script>{
 const $ = i => document.getElementById(i), un64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-const GAMES = [['charmroach', 'Charmroach'], ['sokobam', 'SokoBam!']], store = {}; // store[id] = {art:{name:rows}, words:{id:text}}
-let db = null, cur = null, data = null, game = null, obj = 0, tool = '1', past = [], clip = null, timer = {};
-const mem = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* no storage */ } } };
+const GAMES = [['charmroach', 'Charmroach'], ['sokobam', 'SokoBam!']], store = {}, ready = {}; // store[id] = {art:{name:rows}, words:{id:text}}; ready[id] = the converted game
+let db = null, disk = null, cur = null, data = null, game = null, obj = 0, tool = '1', past = [], clip = null, timer = {};
+const mem = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; /* no storage, or full */ } } };
 const load = id => store[id] ||= mem.get('mine-' + id) || { art: {}, words: {} };
-const say = t => $('say').textContent = t;
+const say = t => $('say').textContent = t, shared = id => GAMES.some(g => g[0] == id);
+let own = mem.get('own-game'); // the visitor's own game: {id, title, src}
+const nameOf = id => shared(id) ? GAMES.find(g => g[0] == id)[1] : own?.title;
+const make = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
 
-// ---- saving: at once in this browser, then in the page's own store
+// ---- saving: at once in this browser, then in the page's own store. A visitor's own game stays in the browser.
 const path = (kind, name) => kind + '/' + cur + '~' + name.replace(/[^\w]/g, c => '-' + c.charCodeAt(0).toString(16));
 function keep(kind, name, value) {
-	const s = load(cur); if (value == null) delete s[kind][name]; else s[kind][name] = value; mem.set('mine-' + cur, s);
+	const s = load(cur); if (value == null) delete s[kind][name]; else s[kind][name] = value;
+	if (!shared(cur) && kind == 'words') (s.from ||= {})[name] = data.texts.find(t => t.id == name)?.text; // see sameWords
+	const kept = mem.set('mine-' + cur, s), here = kept ? 'Saved in this browser.' : 'This browser would not save it. It lasts until you close the page.';
+	if (!shared(cur)) { say(here); return; }
 	const p = path(kind, name), doc = { game: cur, name, value: value == null ? null : Array.isArray(value) ? value.join('\n') : value };
-	clearTimeout(timer[p]); say(db ? 'Saving' : 'Saved in this browser.');
+	clearTimeout(timer[p]); say(db ? 'Saving' : here);
 	timer[p] = setTimeout(async () => { if (!db) return; try { await db.doc(p).set(doc); say('Saved.'); } catch (e) { say('Saved in this browser only: ' + (e.message || e)); } }, 700);
 }
 async function connect() {
 	if (!window.claude?.use) return; db = await claude.use('db'); if (!db) return;
-	for (const kind of ['art', 'words']) { const snap = await db.collection(kind).get(); for (const d of snap.docs) { const v = d.data(); if (!GAMES.some(g => g[0] == v.game)) continue; const s = load(v.game); if (v.value == null) delete s[kind][v.name]; else s[kind][v.name] = kind == 'art' ? String(v.value).split('\n') : String(v.value); mem.set('mine-' + v.game, s); } }
+	for (const kind of ['art', 'words']) { const snap = await db.collection(kind).get(); for (const d of snap.docs) { const v = d.data(); if (!shared(v.game)) continue; const s = load(v.game); if (v.value == null) delete s[kind][v.name]; else s[kind][v.name] = kind == 'art' ? String(v.value).split('\n') : String(v.value); mem.set('mine-' + v.game, s); } }
 	refresh(); drawWords();
 }
 
 // ---- the game
 function wrap(t, n = 34) { const out = []; for (const l of t.split('\n')) { let s = ''; for (const w of l.split(' ')) { if (s && (s + ' ' + w).length > n) { out.push(s); s = w; } else s = s ? s + ' ' + w : w; } out.push(s); } return out.slice(0, 12).join('\n'); }
-function build() {
-	const s = load(cur), art = new Map(); data.objects.forEach((o, i) => { const r = s.art[o.name]; if (r) art.set(i, { w: o.w, h: o.h, rows: r }); });
-	return patchGame(data.bytes, art, data.texts.filter(t => s.words[t.id]).map(t => ({ at: t.at, text: wrap(s.words[t.id]) })));
+const drawn = o => { const r = load(cur).art[o.name]; return r && r.length == o.h && r[0].length == o.w ? r : null; }; // a drawing of another size belongs to an older version of the game
+const mine = () => [new Map(data.objects.flatMap((o, i) => drawn(o) ? [[i, { w: o.w, h: o.h, rows: drawn(o) }]] : [])), data.texts.filter(t => load(cur).words[t.id]).map(t => ({ at: t.at, text: wrap(load(cur).words[t.id]) }))];
+let wait; const apply = () => { clearTimeout(wait); wait = setTimeout(() => { if (!game.dead) game.change(...mine()); }, 60); };
+function refresh() { objects(); paint(); apply(); }
+let want; async function pick(id, again) {
+	if (id == cur && !again && !game.dead) return true;
+	want = id; let d; try { d = await (ready[id] ||= getGame(id)); } catch (e) { delete ready[id]; if (want == id) $('gstat').textContent = 'I could not load this game: ' + e.message; return false; }
+	if (want != id) return false;
+	clearTimeout(wait); if (game && !game.dead) game.x.saveNow(); // leave the old one where it was
+	const was = [cur, data], next = new PlaydateGame($('lcd'), 'save-' + id); next.audio = game?.audio; next.mute = !!game?.mute; [cur, data] = [id, d];
+	let ok = false; try { ok = next.open(d.bytes, ...mine()); } catch (e) { /* said below */ }
+	if (!ok) { [cur, data] = was; delete ready[id]; return false; }
+	if (game) game.dead = true; game = next; game.onstop = e => $('gstat').textContent = 'The game stopped (' + e.message + '). Pick it again to go on from the last save.'; $('gstat').textContent = '';
+	mem.set('last-game', id); obj = Math.max(0, d.objects.findIndex(o => /^(player|witch|firework)/i.test(o.name))); past = []; $('sstat').textContent = $('fstat').textContent = '';
+	$('where').textContent = shared(id) ? 'What you draw is saved with this page.' : 'What you draw stays in this browser.';
+	names(); game.start(); say(''); objects(); paint(); drawWords(); return true;
 }
-let wait; function refresh() { objects(); paint(); clearTimeout(wait); wait = setTimeout(() => { const l = game.level, on = game.x.info(2); game.x.saveNow(); game.open(build()); if (!on) { game.press(32, 1); setTimeout(() => game.press(32, 0), 60); } }, 250); }
-async function pick(id) {
-	cur = id; mem.set('last-game', id); [...$('games').children].forEach(b => b.setAttribute('aria-pressed', b.dataset.id == id)); document.querySelectorAll('.gname').forEach(e => e.textContent = GAMES.find(g => g[0] == id)[1]);
-	const d = await (await fetch(id + '.json')).json(); if (cur != id) return; data = d; for (const t of d.texts) t.text = t.text.replace(/\\n/g, '\n');
-	d.texts.sort((a, b) => ['title', 'author', 'controls'].includes(b.id) - ['title', 'author', 'controls'].includes(a.id)); d.bytes = un64(d.psd); obj = Math.max(0, d.objects.findIndex(o => /^(player|witch|firework)/i.test(o.name))); past = [];
-	const audio = game?.audio, mute = game?.mute; if (game) game.dead = true; game = new PlaydateGame($('lcd'), 'save-' + id); game.audio = audio; game.mute = !!mute; game.open(build()); game.start(); objects(); paint(); drawWords();
+async function getGame(id) {
+	const r = await fetch(id + '.json'); if (!r.ok) throw new Error('the file ' + id + '.json is missing'); const d = await r.json(); d.bytes = un64(d.psd); return tidy(d);
 }
-$('games').innerHTML = GAMES.map(g => `<button class="btn" data-id="${g[0]}">${g[1]}</button>`).join(''); $('games').onclick = e => { const b = e.target.closest('button'); if (b) pick(b.dataset.id); };
-const jump = d => { const l = Math.max(0, Math.min(game.levels - 1, (game.x.info(2) && game.level < 0 ? -1 : game.level) + d)); game.x.jump(l); };
-$('prev').onclick = () => jump(-1); $('next').onclick = () => jump(1); $('again').onclick = () => game.x.restart(); $('mute').onclick = e => { game.mute = !game.mute; e.target.setAttribute('aria-pressed', game.mute); };
+function tidy(d) { const first = t => ['title', 'author', 'controls'].includes(t.id); for (const t of d.texts) t.text = t.text.replace(/\\n/g, '\n'); d.texts.sort((a, b) => first(b) - first(a)); return d; }
+function names() {
+	$('games').replaceChildren(...[...GAMES, own ? [own.id, own.title] : ['', 'Your own game']].map(([id, t]) => { const b = make('button', t, 'btn'); b.dataset.id = id; b.setAttribute('aria-pressed', !!id && id == cur); return b; }));
+	document.querySelectorAll('.gname').forEach(e => e.textContent = nameOf(cur)); $('forget').hidden = !own;
+}
+$('games').onclick = e => { const b = e.target.closest('button'); if (!b) return; const id = b.dataset.id; if (!id) { $('own').scrollIntoView(); $('src').focus({ preventScroll: true }); return; } if (own && id == own.id && !ready[id]) convert(own.src, true); else pick(id); $('games').querySelector(`[data-id="${id}"]`)?.focus({ preventScroll: true }); };
+const jump = d => { if (!game) return; const l = Math.max(0, Math.min(game.levels - 1, (game.x.info(2) && game.level < 0 ? -1 : game.level) + d)); game.x.jump(l); };
+$('prev').onclick = () => jump(-1); $('next').onclick = () => jump(1); $('again').onclick = () => game?.x.restart(); $('mute').onclick = e => { if (!game) return; game.mute = !game.mute; e.target.setAttribute('aria-pressed', game.mute); };
+
+// ---- the visitor's own game: worker.js runs the converter
+let busy = null; const ostat = t => $('ostat').textContent = t;
+function work(src, opt) {
+	if (busy) busy.stop();
+	return new Promise((done, no) => {
+		const w = new Worker('worker.js'), end = f => v => { clearTimeout(late); w.terminate(); if (busy == me) busy = null; f(v); }, me = busy = { stop: () => end(no)(new Error('stopped')) };
+		const late = setTimeout(() => end(no)(new Error('it took more than two minutes')), 120000);
+		w.onmessage = e => end(done)(e.data); w.onerror = e => end(no)(new Error(e.message || 'the converter did not load')); w.postMessage({ src, opt });
+	});
+}
+// Drawings and words are kept under the game's title, so that a new version of the source still finds them.
+function ownId(src) { const t = (src.match(/^[ \t]*title[ \t]+(.+)$/im) || [])[1] || 'untitled', s = t.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); let h = 5381; for (const c of t) h = h * 33 + c.codePointAt(0) >>> 0; return 'own-' + (s.length > 1 ? s.slice(0, 60) : h.toString(36)); }
+// "message 3" may be another message once the source has changed: follow the words the message had.
+function sameWords(id, texts) {
+	const s = load(id), words = {}, from = {}; for (const [k, v] of Object.entries(s.words)) { const was = s.from?.[k], t = /\d$/.test(k) && was != null ? texts.find(t => t.id.replace(/\d+$/, '') == k.replace(/\d+$/, '') && t.text == was) : texts.find(t => t.id == k); if (t) { words[t.id] = v; from[t.id] = t.text; } }
+	s.words = words; s.from = from; mem.set('mine-' + id, s);
+}
+async function convert(src, quiet) { // quiet: a game this browser already knows, so nothing should jump
+	src = src.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n'); $('found').replaceChildren(); const asked = want;
+	if (!src.trim()) { ostat('Paste a game first.'); return false; }
+	if (!/^[ \t]*(objects|rules|levels)[ \t]*$/im.test(src)) { ostat('This does not look like a PuzzleScript game. I looked for its OBJECTS, RULES and LEVELS headings and found none.'); return false; }
+	const id = ownId(src), size = Object.values(load(id).art)[0], opt = size ? { art: `cell ${size[0].length}x${size.length}\n` } : {}; // sprites already drawn keep their size
+	ostat('Converting.'); let r; try { r = await work(src, opt); } catch (e) { if (e.message != 'stopped') ostat('I could not convert this game: ' + e.message + '.'); return false; }
+	const bad = r.problems.filter(p => p.bad), odd = r.problems.filter(p => !p.bad), n = bad.length == 1 ? 'one problem' : bad.length + ' problems', lines = src.split('\n');
+	if (r.failed || !r.boards) {
+		const inside = /TypeError|RangeError|ReferenceError/.test(r.failed), listed = bad.filter(p => p.line || !/Error/.test(p.text)); found('What to fix', listed, lines); found('Also worth a look', odd, lines);
+		ostat(listed.length ? 'I could not make a game from this yet. Fix what is listed and try again.' : !r.failed ? 'This game has no levels to play.' : inside ? 'PuzzleScript itself stopped on this text and did not say where. Check that it is the whole game, from the title to the last level, and that it runs in the PuzzleScript Next editor.' : 'I cannot convert this game yet: ' + r.failed.replace(/^does not compile: /, '') + '.'); return false;
+	}
+	const title = r.title || 'Untitled game', d = tidy({ ...r, bytes: r.data }), before = own; sameWords(id, d.texts); own = { id, title, src }; ready[id] = Promise.resolve(d);
+	if (quiet && want != asked) { ostat(title + ' is ready.'); return false; } // you picked another game meanwhile
+	if (!await pick(id, true)) { if (want == id) { own = before; ostat('This game converts, but it is too large for the Playdate program I have now.'); } return false; }
+	const kept = mem.set('own-game', own); mem.set('own-draft', null); if ($('src').value != src) $('src').value = src;
+	ostat(`${title} is converted: ${r.boards} ${r.boards == 1 ? 'level' : 'levels'}, ${r.rules} rules.` + (bad.length ? ` PuzzleScript found ${n}, so parts of it may not work.` : '') + (kept ? '' : ' This browser would not remember it, so paste it again next time.'));
+	found('Problems PuzzleScript found', bad, lines); found('Worth a look', odd, lines); found('What will not carry over', ['Colours. The screen is black and white, so each sprite is a stand-in until you draw it.', ...r.leftOut].map(text => ({ text })), lines);
+	if (!quiet && !bad.length) { $('hero').scrollIntoView(); $('lcd').focus({ preventScroll: true }); }
+	return true;
+}
+function found(title, list, lines) {
+	if (!list.length) return; const box = make('div'), ul = make('ul'); box.append(make('h3', title), ul);
+	for (const p of list.slice(0, 30)) { const li = make('li'); if (p.line) { const b = make('button', 'Line ' + p.line); b.onclick = () => toLine(p.line); li.append(b, ' '); } li.append(p.text); const l = p.line && lines[p.line - 1]?.trim(); if (l) li.append(make('code', l.length > 120 ? l.slice(0, 120) + '…' : l)); ul.append(li); }
+	if (list.length > 30) ul.append(make('li', `And ${list.length - 30} more.`)); $('found').append(box);
+}
+function toLine(n) { const t = $('src'), l = t.value.split('\n'), at = l.slice(0, n - 1).join('\n').length + (n > 1 ? 1 : 0); t.focus(); t.setSelectionRange(at, at + (l[n - 1] || '').length); t.scrollLeft = 0; t.scrollTop = Math.max(0, (n - 4) * parseFloat(getComputedStyle(t).lineHeight)); t.scrollIntoView({ block: 'nearest' }); }
+async function take(f) { if (!f) return; if (f.size > 4e6) { ostat('This file is too big to be a PuzzleScript game.'); return; } const t = await f.text(); $('src').value = t; convert(t); }
+let draft; $('src').oninput = () => { clearTimeout(draft); draft = setTimeout(() => mem.set('own-draft', $('src').value), 400); };
+$('go').onclick = () => { clearTimeout(draft); convert($('src').value); }; $('open').onclick = () => $('file').click(); $('file').onchange = e => { take(e.target.files[0]); e.target.value = ''; };
+$('forget').onclick = async () => { const id = own.id; if (busy) busy.stop(); if (cur == id && !await pick('charmroach')) return; delete ready[id]; own = null; try { localStorage.removeItem('own-game'); localStorage.removeItem('own-draft'); } catch (e) { /* no storage */ } $('src').value = ''; $('found').replaceChildren(); names(); ostat('Forgotten. Drawings and words for it are still here if you bring it back.'); $('src').focus(); };
+const files = e => e.dataTransfer?.types.includes('Files'); // a file dropped anywhere on the page is meant for it
+addEventListener('dragover', e => { if (files(e)) { e.preventDefault(); $('own').classList.add('over'); } }); addEventListener('dragleave', e => { if (!e.relatedTarget) $('own').classList.remove('over'); });
+addEventListener('drop', e => { $('own').classList.remove('over'); if (files(e)) { e.preventDefault(); const f = e.dataTransfer.files[0]; if (/^image\//.test(f?.type)) bring(f); else { $('own').scrollIntoView(); take(f); } } });
+
+// ---- files to take away, where the viewer allows it
+const fileName = () => nameOf(cur).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'game';
+async function give(stat, filename, data) { try { await disk.save({ filename, data }); $(stat).textContent = 'Saved ' + filename + '.'; } catch (e) { $(stat).textContent = 'Not saved' + (e?.message ? ': ' + e.message : '.'); } }
+const artFile = () => { const o = data.objects.filter(drawn); return `# Sprites for ${nameOf(cur)}: . see-through, 0 black, 1 white\ncell ${data.objects[0].w}x${data.objects[0].h}\n` + o.map(o => `\nsprite ${o.name}\n${drawn(o).join('\n')}\n`).join(''); };
+const wordsFile = () => `# Words for ${nameOf(cur)}\n` + data.texts.filter(t => load(cur).words[t.id]).map(t => `${t.id}: ${load(cur).words[t.id].replace(/\n/g, '\\n')}\n`).join('');
+$('getdata').onclick = () => give('fstat', fileName() + '.psd', new Blob([patchGame(data.bytes, ...mine())]));
+$('getart').onclick = () => data.objects.some(drawn) ? give('fstat', fileName() + '.art', new Blob([artFile()], { type: 'text/plain' })) : $('fstat').textContent = 'You have not drawn a sprite for this game yet.';
+$('getwords').onclick = () => data.texts.some(t => load(cur).words[t.id]) ? give('fstat', fileName() + '.words', new Blob([wordsFile()], { type: 'text/plain' })) : $('fstat').textContent = 'You have not changed any words in this game yet.';
+$('getsheet').onclick = () => makeSheet(data.objects, drawn).toBlob(b => give('sstat', fileName() + '-sprites.png', b)); $('putsheet').onclick = () => $('png').click(); $('png').onchange = e => { bring(e.target.files[0]); e.target.value = ''; };
+async function bring(f) {
+	if (!f) return; let img; try { img = await createImageBitmap(f); } catch (e) { $('sstat').textContent = 'I could not read this picture.'; return; }
+	const r = readSheet(img, data.objects), names = Object.keys(r.art || {}), one = names.length == 1;
+	if (r.error || !names.length) { $('sstat').textContent = r.error || 'Every cell on this sheet is empty.'; return; }
+	remember(names); for (const n of names) keep('art', n, r.art[n]); refresh();
+	$('sstat').textContent = `${names.length} ${one ? 'sprite' : 'sprites'} brought in. Undo takes ${one ? 'it' : 'them all'} back.` + (r.grey ? ` ${r.grey} pixels were grey or coloured; I made each one black or white, whichever was nearer.` : '');
+}
+async function downloads() { if (!window.claude?.use) return; disk = await claude.use('downloads'); $('files').hidden = $('sheets').hidden = !disk; }
 
 // ---- buttons, keys, crank
 document.querySelectorAll('[data-k]').forEach(b => { const k = +b.dataset.k; b.onpointerdown = e => { e.preventDefault(); b.setPointerCapture(e.pointerId); game.wake(); game.press(k, 1); }; b.onpointerup = b.onpointercancel = b.onlostpointercapture = () => game.press(k, 0); b.onkeydown = e => { if (e.key == 'Enter' || e.key == ' ') { e.preventDefault(); game.wake(); game.press(k, 1); game.press(k, 0); } }; });
 const KEYS = { ArrowLeft: 1, ArrowRight: 2, ArrowUp: 4, ArrowDown: 8, z: 16, x: 32, Enter: 32, ' ': 32, a: 1, d: 2, w: 4, s: 8 };
 let q = 0, played = true; // keys go to the game until something else on the page is used
-addEventListener('pointerdown', e => { played = !!e.target.closest('#hero'); });
+const inHero = e => !!e?.closest?.('#hero');
+for (const k of ['pointerdown', 'focusin']) addEventListener(k, e => { played = inHero(e.target); if (!played && game) game.held = 0; });
+$('hero').addEventListener('pointerdown', () => { if (!inHero(document.activeElement)) $('lcd').focus({ preventScroll: true }); }); // or typing would still go to a text box below
+$('hero').addEventListener('click', e => { if (e.detail && inHero(document.activeElement) && !e.target.closest('a')) $('lcd').focus({ preventScroll: true }); }); // after a mouse click, Space is the A button and not that button again
 const typing = e => /TEXTAREA|INPUT|SELECT/.test(e.target.tagName) || (e.target.tagName == 'BUTTON' && /^(Enter| )$/.test(e.key));
-addEventListener('keydown', e => { if (!game || !played || typing(e) || e.ctrlKey || e.metaKey || e.altKey) return; const k = e.key.length == 1 ? e.key.toLowerCase() : e.key; if (k == 'q') { q = 1; return; } if (KEYS[k]) { e.preventDefault(); game.wake(); if (!e.repeat) game.press(KEYS[k], 1); } if (k == 'r') game.x.restart(); });
+addEventListener('keydown', e => { if (!game || !played || e.defaultPrevented || typing(e) || e.ctrlKey || e.metaKey || e.altKey) return; const k = e.key.length == 1 ? e.key.toLowerCase() : e.key; if (k == 'q') { q = 1; return; } if (KEYS[k]) { e.preventDefault(); game.wake(); if (!e.repeat) game.press(KEYS[k], 1); } if (k == 'r' && !e.repeat) game.x.restart(); });
 addEventListener('keyup', e => { const k = e.key.length == 1 ? e.key.toLowerCase() : e.key; if (k == 'q') q = 0; if (KEYS[k]) game?.press(KEYS[k], 0); }); addEventListener('blur', () => { q = 0; if (game) game.held = 0; });
 let ang = 0, from = null; const turn = d => { ang += d; if (game) game.crank += d; const c = Math.cos(ang * Math.PI / 180); $('arm').setAttribute('transform', `translate(0 85) scale(1 ${Math.abs(c) < .12 ? .12 : c}) translate(0 -85)`); };
 const at = e => { const r = $('pd').getBoundingClientRect(), c = $('crank').getBoundingClientRect(); return Math.atan2(e.clientY - (c.top + c.height / 2), e.clientX - (c.left - 30)) * 180 / Math.PI; };
@@ -145,15 +256,15 @@ $('crank').onpointermove = e => { if (from == null) return; const a = at(e); let
 $('crank').onkeydown = e => { if (/^(Enter| |ArrowLeft|ArrowUp)$/.test(e.key)) { e.preventDefault(); turn(-30); } };
 setInterval(() => { if (q) turn(-12); }, 33);
 $('lcd').onpointerdown = () => { $('lcd').focus(); game.wake(); };
-addEventListener('pagehide', () => { try { game.x.saveNow(); } catch (e) { /* not open */ } });
+for (const k of ['pagehide', 'visibilitychange']) addEventListener(k, () => { if (k != 'pagehide' && !document.hidden) return; try { game.x.saveNow(); } catch (e) { /* not open */ } });
 
 // ---- the sprite sheet
-const rows = o => load(cur).art[o.name] || Array(o.h).fill('.'.repeat(o.w));
+const rows = o => drawn(o) || Array(o.h).fill('.'.repeat(o.w));
 function show(c, r) { const w = r[0].length; if (c.width != w) c.width = w; if (c.height != r.length) c.height = r.length; const g = c.getContext('2d'); g.clearRect(0, 0, w, r.length); r.forEach((l, y) => { for (let x = 0; x < w; x++) if (l[x] != '.') { g.fillStyle = l[x] == '1' ? '#fff' : '#000'; g.fillRect(x, y, 1, 1); } }); }
 function colour(c, o) { const h = o.px.length || 5, w = o.px[0]?.length || 5; c.width = w; c.height = h; const g = c.getContext('2d'); o.px.forEach((l, y) => l.forEach((v, x) => { if (v >= 0) { g.fillStyle = o.colors[v] || '#888'; g.fillRect(x, y, 1, 1); } })); }
 function objects() {
-	const a = load(cur).art, box = $('objs');
-	if (box.dataset.g != cur) { box.dataset.g = cur; box.replaceChildren(...data.objects.map((o, i) => { const b = document.createElement('button'), c = document.createElement('canvas'), d = document.createElement('canvas'), t = document.createElement('div'); d.className = 'bw'; t.textContent = o.name.replace(/[:_]/g, ' '); colour(c, o); b.append(c, d, t); b.onclick = () => { obj = i; past = []; objects(); paint(); }; return b; })); }
+	const box = $('objs');
+	if (box.shows != data) { box.shows = data; box.replaceChildren(...data.objects.map((o, i) => { const b = document.createElement('button'), c = document.createElement('canvas'), d = document.createElement('canvas'), t = document.createElement('div'); d.className = 'bw'; t.textContent = o.name.replace(/[:_]/g, ' '); colour(c, o); b.append(c, d, t); b.onclick = () => { obj = i; say(''); objects(); paint(); }; return b; })); }
 	data.objects.forEach((o, i) => { const b = box.children[i]; b.setAttribute('aria-pressed', i == obj); show(b.children[1], rows(o)); });
 }
 function paint() {
@@ -161,9 +272,11 @@ function paint() {
 	r.forEach((l, y) => { for (let x = 0; x < o.w; x++) if (l[x] != '.') { g.fillStyle = l[x] == '1' ? '#fff' : '#000'; g.fillRect(x * n, y * n, n, n); } });
 	g.strokeStyle = 'rgba(128,110,160,.45)'; for (let i = 0; i <= o.w; i++) { g.beginPath(); g.moveTo(i * n, 0); g.lineTo(i * n, c.height); g.stroke(); } for (let i = 0; i <= o.h; i++) { g.beginPath(); g.moveTo(0, i * n); g.lineTo(c.width, i * n); g.stroke(); }
 	colour($('ref'), o); const one = document.createElement('canvas'); show(one, r); const t = $('tile'); t.width = o.w * 2; t.height = o.h * 2; const h = t.getContext('2d'); for (let i = 0; i < 4; i++) h.drawImage(one, i % 2 * o.w, (i >> 1) * o.h);
-	$('undo').disabled = !past.length; const done = data.objects.filter(p => load(cur).art[p.name]).length; if (!/^Sav/.test($('say').textContent) || !past.length) say(`${o.name}: ${load(cur).art[o.name] ? 'yours' : 'not drawn yet'}. ${done} of ${data.objects.length} drawn.`);
+	$('undo').disabled = !past.length; const done = data.objects.filter(drawn).length; if (!/^(Sav|This)/.test($('say').textContent)) say(`${o.name}: ${drawn(o) ? 'yours' : 'not drawn yet'}. ${done} of ${data.objects.length} drawn.`);
 }
-const set = r => { keep('art', data.objects[obj].name, r); refresh(); }, remember = () => { past.push(load(cur).art[data.objects[obj].name] || null); if (past.length > 200) past.shift(); };
+const set = r => { keep('art', data.objects[obj].name, r); refresh(); }, art = () => load(cur).art;
+// one step of undo is every sprite it changed, as it was: {obj, was: {name: rows or null}}
+const remember = (names = [data.objects[obj].name]) => { past.push({ obj, was: Object.fromEntries(names.map(n => [n, art()[n] || null])) }); if (past.length > 200) past.shift(); };
 const TOOLS = [['1', 'White'], ['0', 'Black'], ['.', 'Erase'], ['f1', 'Fill white'], ['f0', 'Fill black']];
 $('tools').innerHTML = TOOLS.map(t => `<button class="btn" data-t="${t[0]}" aria-pressed="${t[0] == tool}">${t[1]}</button>`).join(''); $('tools').onclick = e => { const b = e.target.closest('button'); if (!b) return; tool = b.dataset.t; [...$('tools').children].forEach(x => x.setAttribute('aria-pressed', x == b)); };
 let pen = null; const spot = e => { const o = data.objects[obj], r = $('big').getBoundingClientRect(); return [Math.floor((e.clientX - r.left) / r.width * o.w), Math.floor((e.clientY - r.top) / r.height * o.h)]; };
@@ -173,17 +286,27 @@ function dab(e) {
 	else { let [a, b] = pen || [x, y]; const n = Math.max(Math.abs(x - a), Math.abs(y - b), 1); for (let i = 0; i <= n; i++) { const p = Math.round(a + (x - a) * i / n), q2 = Math.round(b + (y - b) * i / n); if (g[q2]?.[p]) g[q2][p] = tool; } }
 	pen = [x, y]; set(g.map(l => l.join('')));
 }
-$('big').onpointerdown = e => { e.preventDefault(); $('big').setPointerCapture(e.pointerId); remember(); pen = null; dab(e); }; $('big').onpointermove = e => { if (pen && tool[0] != 'f') dab(e); }; $('big').onpointerup = $('big').onpointercancel = () => pen = null;
-$('undo').onclick = () => { if (past.length) set(past.pop()); }; $('wipe').onclick = () => { remember(); set(null); };
-$('flip').onclick = () => { remember(); set(rows(data.objects[obj]).map(l => [...l].reverse().join(''))); };
-$('turn').onclick = () => { const r = rows(data.objects[obj]); if (r.length != r[0].length) return; remember(); set(r.map((_, y) => r.map((_, x) => r[r.length - 1 - x][y]).join(''))); };
-$('copy').onclick = () => { clip = rows(data.objects[obj]); say('Copied. Pick another sprite and paste.'); }; $('paste').onclick = () => { if (clip && clip.length == data.objects[obj].h) { remember(); set(clip); } };
+$('big').onpointerdown = e => { if (!data) return; e.preventDefault(); $('big').setPointerCapture(e.pointerId); remember(); pen = null; dab(e); }; $('big').onpointermove = e => { if (pen && tool[0] != 'f') dab(e); }; $('big').onpointerup = $('big').onpointercancel = () => { pen = null; const p = past[past.length - 1], [n, r] = Object.entries(p?.was || {})[0] || []; if (r && r.join() == art()[n]?.join()) { past.pop(); paint(); } }; // a stroke that changed nothing is not a step
+$('undo').onclick = () => { const p = past.pop(); if (!p) return; obj = p.obj; for (const n in p.was) keep('art', n, p.was[n]); refresh(); }; $('wipe').onclick = () => { if (!art()[data.objects[obj].name]) return; remember(); set(null); };
+const blank = () => { if (drawn(data.objects[obj])) return false; say('Draw something first.'); return true; }; // or an empty drawing would hide the stand-in
+$('flip').onclick = () => { if (blank()) return; remember(); set(rows(data.objects[obj]).map(l => [...l].reverse().join(''))); };
+$('turn').onclick = () => { if (blank()) return; const r = rows(data.objects[obj]); if (r.length != r[0].length) { say('Only a square sprite can be turned.'); return; } remember(); set(r.map((_, y) => r.map((_, x) => r[r.length - 1 - x][y]).join(''))); };
+$('copy').onclick = () => { if (blank()) return; clip = rows(data.objects[obj]); say('Copied. Pick another sprite and paste.'); }; $('paste').onclick = () => { const o = data.objects[obj]; if (!clip) say('Copy a sprite first.'); else if (clip.length != o.h || clip[0].length != o.w) say('The copied sprite is ' + clip[0].length + ' by ' + clip.length + ', and this one is ' + o.w + ' by ' + o.h + '.'); else { remember(); set(clip); } };
 
 // ---- the words
 const LABEL = { title: 'Title', author: 'Maker line', controls: 'Controls, on the title screen', start: 'Menu: start', continue: 'Menu: continue', newgame: 'Menu: new game', levelselect: 'Level list heading', next: 'Under each message', paused: 'Pause heading', resume: 'Pause: go on', replay: 'Pause: start level again', toselect: 'Pause: to the level list', totitle: 'Pause: to the title', solved: 'Mark for a solved level', restart: 'System menu: restart' };
 function drawWords() {
 	if (!data) return; const w = load(cur).words;
-	$('words').replaceChildren(...data.texts.map(t => { const l = document.createElement('label'), long = /^message/.test(t.id), i = document.createElement(long ? 'textarea' : 'input'); l.textContent = LABEL[t.id] || t.id.replace(/^\w/, c => c.toUpperCase()); i.id = 'w-' + t.id.replace(' ', '-'); i.value = w[t.id] ?? t.text; if (!i.value) i.placeholder = 'Nothing yet'; i.oninput = () => { const v = i.value; keep('words', t.id, v && v != t.text ? v : null); clearTimeout(wait); wait = setTimeout(refresh, 500); }; l.append(i); return l; }));
+	const at = document.activeElement?.closest?.('#words') && document.activeElement.id; // do not pull a box away from someone typing
+	if (at && $('words').shows == data) { for (const t of data.texts) { const i = $('w-' + t.id.replace(' ', '-')); if (i.id != at) i.value = w[t.id] ?? t.text; } return; }
+	$('words').shows = data; $('words').replaceChildren(...data.texts.map(t => { const l = document.createElement('label'), long = /^message/.test(t.id), i = document.createElement(long ? 'textarea' : 'input'); l.textContent = LABEL[t.id] || t.id.replace(/^\w/, c => c.toUpperCase()); i.id = 'w-' + t.id.replace(' ', '-'); i.value = w[t.id] ?? t.text; if (!i.value) i.placeholder = 'Nothing yet'; i.oninput = () => { const v = i.value; keep('words', t.id, v && v != t.text ? v : null); apply(); }; l.append(i); return l; }));
 }
-PlaydateGame.load(un64(RUNTIME)).then(() => pick(GAMES.some(g => g[0] == mem.get('last-game')) ? mem.get('last-game') : 'charmroach')).then(connect).catch(e => say('Could not start: ' + e.message));
+async function start() {
+	const last = mem.get('last-game'), typed = mem.get('own-draft'); if (own) $('src').value = own.src; if (typed) $('src').value = typed; names();
+	await PlaydateGame.load(un64(RUNTIME));
+	if (own && last == own.id) { $('gstat').textContent = 'Converting ' + own.title + ' again.'; const text = $('src').value; if (await convert(own.src, true)) { if (typed) { $('src').value = typed; mem.set('own-draft', typed); } } else $('src').value = text; }
+	if (!game) await pick(shared(last) ? last : 'charmroach');
+	await connect().catch(e => say('I could not read what is saved with this page: ' + e.message));
+}
+downloads().catch(() => {}); start().catch(e => $('gstat').textContent = 'Could not start: ' + e.message);
 }</script></body></html>
