@@ -11,7 +11,7 @@ var LIVE_FILES = [
 	'storagewrapper.js', 'globalVariables.js', 'debug.js', 'font.js', 'rng.js', 'riffwave.js', 'sfxr.js',
 	'codemirror/stringstream.js', 'colors.js', 'engine.js', 'parser.js', 'compiler.js', 'soundbar.js',
 ];
-var LIVE_OPTIONAL = ['live/fast_engine.js', 'live/solver.js', 'live/insight.js', 'live/explain.js'];
+var LIVE_OPTIONAL = ['live/fast_engine.js', 'live/solver.js', 'live/insight.js', 'live/explain.js', 'live/exercises.js'];
 
 // What the engine files expect to find and the checker has no use for.
 var lastDownTarget = null, canvas = null, forceRegenImages = false;
@@ -145,8 +145,9 @@ var LiveWorker = (function () {
 		}
 		keep(games, m.id, game, 3);
 		var p = game.program || {};
+		var drill = typeof LiveExercises !== 'undefined' ? LiveExercises.find(m.source) : null;
 		send({
-			type: 'compiled', id: m.id, ok: ok, levels: game.levels,
+			type: 'compiled', id: m.id, ok: ok, exercise: drill && drill.id, levels: game.levels,
 			errors: compiled.errors.slice(0, 20), warnings: compiled.warnings.slice(0, 20),
 			problem: game.problem, unsupported: p.unsupported || null, detail: game.detail || null,
 			usesRandom: !!p.usesRandom, usesMouse: !!p.usesMouse, isRealtime: !!p.isRealtime,
@@ -317,7 +318,13 @@ var LiveWorker = (function () {
 
 	function insight(m) {
 		var game = games.get(m.id), out = { type: 'insight', id: m.id, key: m.key, what: m.what, list: [] };
-		if (m.what === 'explain') {
+		if (m.what === 'exercise') {
+			if (game && typeof LiveExercises !== 'undefined' && LiveExercises.find(game.source)) {
+				checking = { out: out, steps: tryExercise(game.source) };
+				again();
+				return;
+			}
+		} else if (m.what === 'explain') {
 			// On the page's own thread it may only take a moment.
 			if (game && typeof LiveExplain !== 'undefined') {
 				try { out.list = (LiveExplain.explain(game.source, game.compiled, { compile: compileSource, budget: inWorker ? 600 : 120 }) || []).slice(0, 10); }
@@ -340,7 +347,20 @@ var LiveWorker = (function () {
 		}
 		send(out);
 	}
-	// Looking for shortcuts takes a while, so it goes in steps and can be stopped.
+	// Tries a course drill's cases on the engine itself, as drills/check.js does.
+	var inEngine = null;
+	function tryExercise(source) {
+		if (!inEngine) {
+			inEngine = eval;                   // called by another name, it runs where the engine's own names are
+			inEngine(LiveExercises.HOOKS);
+		}
+		var steps = LiveExercises.steps(source, LiveExercises.find(source), inEngine);
+		return { next: function () {
+			var was = unitTesting;
+			try { return steps.next(); } finally { unitTesting = was; compiling = false; }
+		} };
+	}
+	// Looking for shortcuts and trying an exercise take a while, so they go in steps and can be stopped.
 	function look() {
 		var c = checking;
 		if (!c) return;

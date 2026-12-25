@@ -9,7 +9,7 @@ window.STATUS = {
 		{ goal: 'Naming the real mistake', note: 'Target: at least 85 of 100 broken beginner games, written by a separate agent and kept hidden from the builders. A new hidden set will be written for the next exam.',
 			now: '53% on the first sealed exam: 53 of 100, counting only what both judges passed. It is good with typing and layout mistakes, weak on games that run but do the wrong thing (20 of 54).', pct: 53, target: 85 },
 		{ goal: 'Beginners finish the course exercises alone', note: 'First with AI beginners who know nothing about the game, then with your students.',
-			now: '10 of 12 exercises done in a first trial with two AI beginners. In the other two (One-way tiles, Falling boulders) they thought they had finished, because the panel said the level could be won. AI beginners probably know some PuzzleScript already, so expect real students to find it harder.' },
+			now: '10 of 12 exercises done in a first trial with two AI beginners. In the other two (One-way tiles, Falling boulders) they thought they had finished, because the panel said the level could be won. The panel now checks the course exercises itself. AI beginners probably know some PuzzleScript already, so expect real students to find it harder.' },
 	],
 	needs: [
 		{ ask: 'Try it, and tell me what reads wrong.', why: 'Change a level, break a rule on purpose, press Hint and Show me. Any wording that would confuse a beginner is worth telling me, in the chat or as a comment on this page.' },

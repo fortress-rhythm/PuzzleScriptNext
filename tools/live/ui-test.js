@@ -7,7 +7,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { spawn, execFileSync } = require('child_process');
+const { spawn, spawnSync, execFileSync } = require('child_process');
 let playwright;
 try { playwright = require('playwright'); }
 catch (e) { playwright = require(path.join(execFileSync('npm', ['root', '-g']).toString().trim(), 'playwright')); }
@@ -238,6 +238,42 @@ async function main() {
 	check('no win condition: says so calmly, once', /No way to win yet/.test(said) && !/Can't be won/.test(said) && said.match(/no way to win/gi).length === 1 && !await page.$('.live-chip.live-impossible'), said.replace(/\n+/g, ' / '));
 	await shot(page, 'no-win-condition');
 
+	// ---- the course's drills
+	const tryDrill = async source => { await page.evaluate(x => loadGame(x), source); return (await until(page, s => s.read && s.exercise && s.exercise.tried, 15000)).s.exercise; };
+	const drills = fs.readdirSync(path.join(ROOT, 'drills')).filter(d => /^\d\d-/.test(d));
+	const differ = [];
+	for (const d of drills) for (const f of [d + '/starter.txt', 'answers/' + d + '.txt']) {
+		const got = await tryDrill(fs.readFileSync(path.join(ROOT, 'drills', f), 'utf8'));
+		const said = spawnSync(process.execPath, [path.join(ROOT, 'drills/check.js'), d.slice(0, 2), path.join(ROOT, 'drills', f)], { encoding: 'utf8' }).stdout;
+		const theirs = (/(\d+\/\d+) cases pass/.exec(said) || [])[1];
+		const ours = got && got.result && got.result.passed + '/' + got.result.total;
+		if (!ours || ours !== theirs || got.result.started !== /^answers/.test(f)) differ.push(`${f} ${ours}, not ${theirs}`);
+	}
+	check('exercise check agrees with drills/check.js on every starter and answer', differ.length === 0, differ.join('; ') || drills.length * 2 + ' games');
+	await page.waitForTimeout(300);
+	check('a finished drill says so', /This exercise is done/.test(await text()), (await text()).split('\n')[0]);
+	const push = fs.readFileSync(path.join(ROOT, 'drills/01-push/starter.txt'), 'utf8').replace(/\r\n/g, '\n');
+	await tryDrill(push);
+	await page.waitForTimeout(300);
+	check('an untouched drill is only "not started"', /Not started yet/.test(await text()) && !/ of \d+ things work, so/.test(await text()), (await text()).split('\n')[0]);
+	await tryDrill(push.replace(/^RULES\n=+\n/m, m => m + '\n[ > Player | Crate ] -> [ > Player | ]\n'));
+	await page.waitForTimeout(300);
+	check('a half-done drill counts, folded', /\d of 5 things work, so it isn't done yet/.test(await text()) && !await page.$('.live-maps'), (await text()).split('\n')[0]);
+	await page.click('[data-act=exercise]');
+	check('More shows the first thing that fails, as maps', await page.$$eval('.live-maps pre', e => e.length) === 3, (await page.$eval('.live-exercise', e => e.innerText)).replace(/\n+/g, ' / '));
+	await shot(page, 'exercise');
+	await tryDrill(push.replace('Drill 01: Push', 'Drill 01: Oil rig')).catch(() => {});
+	await until(page, settled);
+	check('another game with a drill-like title gets no exercise check', !(await look(page)).exercise);
+
+	// ---- a slow read takes nothing away
+	await show('A rule that does nothing');
+	await page.evaluate(() => { editor.replaceRange(' ', { line: 0, ch: 200 }); });
+	await until(page, s => s.read && s.explained);
+	await page.evaluate(() => editor.undo());
+	await page.waitForFunction(() => LiveUI.look().read);
+	check('a text read before keeps its explanation at once', (await look(page)).explained);
+
 	// ---- an answer first, whether it is the shortest later
 	await page.evaluate(t => {
 		window.seen = {};
@@ -321,6 +357,17 @@ async function main() {
 	check('Put this right changes all of them', five === 'title One|author Two|(a)||(c)', five);
 	await page.keyboard.press('Control+z');
 	check('and one undo takes them all back', old === await page.evaluate(() => editor.getValue()));
+	await page.context().close();
+
+	// ---- the explainer hangs, or reading does
+	const hangs = `(source) => { if (/zzslow/.test(source)) for (const t = Date.now(); Date.now() - t < 60000;); return [{ line: 5, kind: 'x', title: 'Said before', text: 'Text.', confidence: 0.6 }]; }`;
+	page = await open(PAGE, { explain: hangs });
+	await until(page, s => s.problem, 6000);
+	await page.evaluate(() => editor.replaceRange('\n(zzslow)\n', { line: editor.lastLine(), ch: 0 }));
+	await page.waitForTimeout(3000);
+	check('what was said stays while the text is looked at again', (await look(page)).problem && (await look(page)).problem.title === 'Said before');
+	r = await until(page, s => s.explained, 30000);
+	check('and when that takes too long', r.ms !== null && !!r.s.problem && r.s.problem.title === 'Said before', r.ms + ' ms');
 	await page.context().close();
 
 	page = await open(PAGE, { csp: "script-src 'self'" });

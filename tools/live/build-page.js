@@ -137,7 +137,7 @@ const live = list('LIVE_FILES').concat(list('LIVE_OPTIONAL').filter(f => {
 }));
 put('js/live-sources.js', asScript('LIVE_SOURCES', [worker].concat(live.map(f => {
 	const text = read('src/js/' + f);
-	const name = { 'live/fast_engine.js': 'FastEngine', 'live/solver.js': 'LiveSolver', 'live/insight.js': 'LiveInsight', 'live/explain.js': 'LiveExplain' }[f];
+	const name = { 'live/fast_engine.js': 'FastEngine', 'live/solver.js': 'LiveSolver', 'live/insight.js': 'LiveInsight', 'live/explain.js': 'LiveExplain', 'live/exercises.js': 'LiveExercises' }[f];
 	// One that fails to start must not take the rest with it.
 	return name ? `var ${name} = (function () { try {\n${text}\nreturn ${name}; } catch (e) { return undefined; } })();` : text;
 })).join('\n;\n')));

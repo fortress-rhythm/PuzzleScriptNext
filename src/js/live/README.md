@@ -11,6 +11,7 @@ merge. It is plain scripts: no build step, no install.
 | `solver.js` | Searches a level: winnable, can't be won, or not known yet | `LiveSolver` |
 | `insight.js` | Hints and unintended-shortcut warnings, from search results | `LiveInsight` |
 | `explain.js` | Plain-words explanations of broken games | `LiveExplain` |
+| `exercises.js` | The course drills' cases, tried on the player's rules. Made by `tools/live/build-exercises.js` | `LiveExercises` |
 | `worker.js` | Runs all of the above off the main thread, with its own copy of the engine files | |
 | `ui.js`, `../../css/live.css` | The panel in the editor | `LiveUI` |
 
@@ -119,7 +120,8 @@ To the worker:
     {type:'solve', id, key, ms, first, room, levelIndex | level}   // first: stop soon after an answer is found, without proving it the shortest.
                                                    // room: how many times the usual memory. Search for about ms. level: {width, height, objects}, for a board being
                                                    // painted. The same key again carries on where that search stopped
-    {type:'insight', id, key, what, levelIndex | level, result}   // what: 'hints', 'shortcuts', 'why' (why it can't be won), or 'explain' (what is wrong with the game; key: any)
+    {type:'insight', id, key, what, levelIndex | level, result}   // what: 'hints', 'shortcuts', 'why' (why it can't be won), 'explain' (what is wrong with
+                                                   // the game) or 'exercise' (how much of a course drill works); key: any for these two
     {type:'stop'}
 
 From it:
@@ -153,6 +155,15 @@ A worker that is silent for too long (6 s searching, 12 s reading a game) is
 replaced, and the level it was on is marked as given up.
 
 `node tools/live/ui-test.js` checks the panel in a real browser.
+
+## Course drills
+
+A game whose title is exactly a drill's ("Drill 04: One-way tiles") gets an exercise check: the cases of
+`drills/04-*/checks.json`, run on `engine.js` with the code of `drills/check.js`. After changing a drill
+or its checker:
+
+    node tools/live/build-exercises.js            // write exercises.js again
+    node tools/live/build-exercises.js --check    // is it up to date, and does it agree with drills/check.js on every starter and answer
 
 ## Text tools
 

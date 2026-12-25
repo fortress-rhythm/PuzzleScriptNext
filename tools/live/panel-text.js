@@ -6,7 +6,7 @@
 //
 //   --level N    put the cursor in level N (1 is the first; messages don't count)
 //   --hint K     press Hint K times
-//   --press B    press a button of the panel by its name: More, Next, Show where,
+//   --press B    press a button of the panel by its name: More (opens all that is folded), Next, Show where,
 //                What is this?  Can be given more than once
 //
 // It opens the real editor in Chromium, loads the game, waits 3 seconds and reads the
@@ -60,9 +60,10 @@ function panelText() {
 	const add = el => { const t = walk(el, []).join('').replace(/\s+/g, ' ').trim(); if (t) lines.push(t); };
 	const block = el => {
 		if (el.hidden) return;
-		if (el.tagName === 'OL') [...el.children].forEach((li, i) => lines.push((i + 1) + '. ' + li.textContent));
+		if (el.tagName === 'PRE') el.textContent.split('\n').forEach(r => lines.push('    ' + r));
+		else if (el.tagName === 'OL') [...el.children].forEach((li, i) => lines.push((i + 1) + '. ' + li.textContent));
 		else if (el.tagName === 'UL') [...el.children].forEach(li => lines.push('- ' + li.textContent));
-		else if ([...el.children].some(c => /^(P|DIV|OL|UL)$/.test(c.tagName))) [...el.children].forEach(block);
+		else if ([...el.children].some(c => /^(P|DIV|OL|UL|PRE)$/.test(c.tagName))) [...el.children].forEach(block);
 		else add(el);
 	};
 	const p = document.getElementById('livePanel');
@@ -85,7 +86,12 @@ function panelText() {
 		await page.evaluate(t => loadGame(t), game);
 		const look = () => page.evaluate(() => LiveUI.look());
 		await sleep(3000);
-		for (let i = 0; i < 40 && !((await look()).read && (await look()).status !== 'reading'); i++) await sleep(250);
+		// Everything has been said once it was read and explained, and a drill was tried.
+		for (let i = 0; i < 160; i++) {
+			const s = await look();
+			if (s.read && (s.status === 'empty' || s.status === 'stuck' || s.explained && (s.status !== 'ok' || !s.exercise || s.exercise.tried))) break;
+			await sleep(250);
+		}
 		if (options.level) {
 			const { levels, status } = await look();
 			if (status === 'ok') {
@@ -102,20 +108,27 @@ function panelText() {
 			return true;
 		};
 		const missed = [];
-		for (const p of options.press || []) if (!await press(p)) missed.push('There is no [' + p + '] button here.');
+		for (const p of options.press || []) {
+			if (!await press(p)) missed.push('There is no [' + p + '] button here.');
+			else if (p === 'More') while (await press(p));       // everything that is folded
+		}
 		for (let i = 0; i < (options.hint || 0); i++) {
 			if (await press(i ? 'Next hint' : 'Hint')) continue;
 			missed.push(i ? 'There are only ' + i + ' hint' + (i === 1 ? '' : 's') + '.' : 'There is no Hint button here.');
 			break;
 		}
 		const state = await look();
-		const marked = await page.evaluate(() => editor.getAllMarks().filter(m => m.className === 'live-cell').map(m => m.find()).filter(Boolean).map(m => 'line ' + (m.from.line + 1) + ', letter ' + (m.from.ch + 1)));
+		const marked = await page.evaluate(() => editor.getAllMarks().filter(m => m.className === 'live-cell').map(m => m.find()).filter(Boolean).map(m => {
+			let level = 0;
+			LiveUI.look().levels.forEach((l, i) => { if (l.line <= m.from.line + 1) level = i + 1; });
+			return 'row ' + (m.from.line - (LiveUI.look().levels[level - 1].line - 1) + 1) + ', column ' + (m.from.ch + 1) + ' of level ' + level;
+		}));
 		console.log('BESIDE THE LEVELS');
 		const notes = state.beside.filter(b => b.text).sort((a, b) => a.line - b.line);
 		console.log(notes.length ? notes.map(b => `  above line ${b.line}: ${b.text}`).join('\n') : '  (nothing)');
 		console.log('\nPANEL');
 		console.log((await page.evaluate(panelText)).map(l => '  ' + l).join('\n'));
-		if (marked.length) console.log('\nOUTLINED IN THE CODE\n  ' + marked.join('\n  '));
+		if (marked.length) console.log('\nOUTLINED IN THE MAP\n  ' + marked.join('\n  '));
 		if (missed.length) console.log('\n' + missed.join('\n'));
 	} catch (e) { failed = e.message.split('\n')[0]; }
 	if (browser) await browser.close();

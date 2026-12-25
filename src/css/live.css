@@ -95,3 +95,6 @@
 }
 @media (max-width: 700px) { .live-panel { padding-left: 10px; padding-right: 10px; } }
 @media (prefers-reduced-motion: reduce) { .live-switch::after { transition: none; } }
+.live-exercise { margin-bottom: 9px; padding-bottom: 8px; border-bottom: 1px solid #2b3f5e; }
+.live-maps { display: flex; flex-wrap: wrap; gap: 6px 26px; margin: 4px 0; }
+.live-maps pre { margin: 2px 0 0; font: 15px/1.15 Consolas, "Lucida Console", monospace; color: #fff; background: #0f192a; padding: 5px 8px; border-radius: 3px; width: max-content; }

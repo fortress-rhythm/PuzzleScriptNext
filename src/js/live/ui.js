@@ -119,7 +119,7 @@ var LiveUI = (function () {
 			var files = ['live/worker.js'].concat([
 				'storagewrapper.js', 'globalVariables.js', 'debug.js', 'font.js', 'rng.js', 'riffwave.js', 'sfxr.js',
 				'codemirror/stringstream.js', 'colors.js', 'engine.js', 'parser.js', 'compiler.js', 'soundbar.js',
-				'live/fast_engine.js', 'live/solver.js', 'live/insight.js', 'live/explain.js']);
+				'live/fast_engine.js', 'live/solver.js', 'live/insight.js', 'live/explain.js', 'live/exercises.js']);
 			frame.srcdoc = '<!doctype html><body><script>self.LIVE_PRELOADED=true<\/script>' +
 				files.map(function (f) { return '<script src="' + BASE.replace(/"/g, '%22') + f + '"><\/script>'; }).join('') +
 				'<script>LiveWorker.start()<\/script></body>';
@@ -233,11 +233,14 @@ var LiveUI = (function () {
 			a.result = { status: 'unknown', reason: 'stuck' };
 			a.final = true;
 		} else if (j && j.type === 'insight') {
-			if (j.what === 'explain') explained(j.id, []);
+			if (j.what === 'explain') explained(j.id, null);
+			else if (j.what === 'exercise') { if (game && game.id === j.id) { game.tried = true; game.result = { stuck: true }; } }
 			else if (j.what === 'shortcuts') shortcuts.set(j.as, { list: [], of: answerId(j.result) });
 			else answerFor(j.key)[j.what] = [];
-		} else if (j && j.type === 'game' && game && game.id === j.id) {
-			game.status = 'stuck';
+		} else if (j && j.type === 'game' && game && game.id === j.id && game.status !== 'ok' && game.status !== 'broken') {
+			// Once more before giving up: the computer may just have been busy.
+			game.status = game.again ? 'stuck' : 'new';
+			game.again = true;
 		}
 		growPool();
 		render();
@@ -299,6 +302,8 @@ var LiveUI = (function () {
 		// What is wrong, or worth a look. When the game works, the level being edited comes first.
 		if (game && !game.explained && (game.status === 'ok' || game.status === 'broken'))
 			list.push({ order: game.status === 'broken' ? -1 : 0.5, type: 'insight', what: 'explain', game: game, id: game.id, key: 'explain' + game.id, current: true });
+		if (game && game.status === 'ok' && game.exercise && !game.tried)
+			list.push({ order: 0.2, type: 'insight', what: 'exercise', game: game, id: game.id, key: 'exercise' + game.id, current: true });
 		if (game && game.status === 'ok' && !game.problem) {
 			var levels = playable(game);
 			var tried = levels.every(function (l) { var a = answers.get(l.key); return a && (a.spent >= FIRST_LOOK || a.final || a.result && a.result.status !== 'unknown'); });
@@ -334,7 +339,7 @@ var LiveUI = (function () {
 		pool.forEach(function (w) {
 			if (w.job || !list.length) return;
 			// A paused search carries on where it stopped, in the worker that has it.
-			var i = list.findIndex(function (j) { var h = j.what === 'explain' ? pool.find(function (x) { return x.games.indexOf(j.id) >= 0; }) : answers.get(j.key).holder; return !h || h === w || pool.indexOf(h) < 0 || h.job; });
+			var i = list.findIndex(function (j) { var h = /^ex/.test(j.what) ? pool.find(function (x) { return x.games.indexOf(j.id) >= 0; }) : answers.get(j.key).holder; return !h || h === w || pool.indexOf(h) < 0 || h.job; });
 			if (i < 0) i = 0;
 			give(w, list.splice(i, 1)[0]);
 		});
@@ -413,7 +418,13 @@ var LiveUI = (function () {
 		} else if (m.type === 'insight') {
 			var j = w.job;
 			w.job = null;
-			if (m.what === 'explain') { explained(m.id, m.list || []); schedule(); render(); return; }
+			if (m.what === 'explain') { explained(m.id, m.failed ? null : m.list || []); schedule(); render(); return; }
+			if (m.what === 'exercise') {
+				if (game && game.id === m.id && !m.stopped) { game.tried = true; game.result = m.failed || !m.list.id ? { stuck: true } : m.list; }
+				schedule();
+				render();
+				return;
+			}
 			a = answerFor(m.key);
 			if (m.what !== 'shortcuts') a[m.what] = m.list || [];
 			else if (!m.stopped && j) {
@@ -448,7 +459,9 @@ var LiveUI = (function () {
 			render();
 			return;
 		}
-		game = { id: nextId++, source: text, rules: rulesKey(text), status: 'new', levels: game && game.levels || [], explanations: game && game.explanations || [], wasBroken: !!game && (game.status === 'broken' || game.wasBroken && game.status !== 'ok'), stale: true };
+		game = { id: nextId++, source: text, rules: rulesKey(text), status: 'new', exercise: game && game.exercise, result: game && game.result, levels: game && game.levels || [], explanations: game && game.explanations || [], wasBroken: !!(game && (game.status === 'broken' || game.wasBroken && game.status !== 'ok')), stale: true };
+		var before = said.get(hash(text));
+		if (before) { game.explanations = before.slice(); game.known = true; }
 		schedule();
 	}
 	// What the worker made of the text.
@@ -456,6 +469,8 @@ var LiveUI = (function () {
 		g.status = m.ok ? 'ok' : 'broken';
 		g.stale = false;
 		g.problem = m.problem;
+		if (g.exercise !== m.exercise) g.result = null;
+		g.exercise = m.exercise;
 		g.unsupported = m.unsupported;
 		g.usesRandom = m.usesRandom;
 		g.usesMouse = m.usesMouse;
@@ -466,7 +481,8 @@ var LiveUI = (function () {
 		// The explanations take a little longer. Until they are here the last ones
 		// stay, unless they were about a game that ran and this one doesn't, or the
 		// other way round.
-		if (g.wasBroken !== !m.ok) { g.explanations = []; problemShown = null; }
+		if (g.known) g.explained = true;
+		else if (g.wasBroken !== !m.ok) { g.explanations = []; problemShown = null; }
 		if (m.ok) {
 			good = g;
 			followCursor();
@@ -474,10 +490,21 @@ var LiveUI = (function () {
 		}
 		settle();
 	}
+	// list: null when it took too long. Then what was said last stays, as far as
+	// the lines it is about are still the same.
+	var said = new Map();            // a text -> its explanations, for the last few
 	function explained(id, list) {
 		if (!game || game.id !== id) return;
 		game.explained = true;
-		game.explanations = list;
+		if (list) {
+			list.forEach(function (e) { e.about = e.line ? game.source.split('\n')[e.line - 1] : undefined; });
+			said.set(hash(game.source), list);
+			if (said.size > 20) said.delete(said.keys().next().value);
+		} else {
+			var lines = game.source.split('\n');
+			list = game.explanations.filter(function (e) { return !e.line || e.about !== undefined && lines[e.line - 1] === e.about; });
+		}
+		game.explanations = list.slice();
 		if (game.status === 'broken' && !list.length) {
 			game.explanations = game.errors.slice(0, 5).map(function (e) {
 				return { line: e.line, title: e.line ? 'Something is wrong on line ' + e.line : 'Something is wrong in the game', text: e.text };
@@ -685,7 +712,7 @@ var LiveUI = (function () {
 		var helpBox = make('ul', 'live-help');
 		helpBox.hidden = true;
 		[
-			SIGNS.won + ' can be won.  ' + SIGNS.impossible + ' can\'t be won, whatever you do.  ' + SIGNS.looking + ' still looking.  ? no answer found, so nobody knows yet.',
+			SIGNS.won + ' can be won.  ' + SIGNS.impossible + ' can\'t be won, whatever you do.  ' + SIGNS.looking + ' still looking.  ? no answer found, so nobody knows yet. This is about the level only: it doesn\'t say that your rules do what you meant.',
 			'It keeps up as you type or paint. You don\'t have to press RUN.',
 			'Hint gives away a little at a time. Show me plays the answer; any key stops it.',
 			'Put this right changes the line for you. Undo (Ctrl+Z) puts it back.',
@@ -765,12 +792,13 @@ var LiveUI = (function () {
 			var w = wordsFor(target.game, target.key), a = answers.get(target.key);
 			if (w.sign === 'looking') return;
 			// The number may drop while a shorter way is looked for: that isn't news.
-			var news = target.key + w.sign + (a && a.shownHints) + !!problemShown;
+			var news = target.key + w.sign + (a && a.shownHints) + !!problemShown + (game.exercise && game.result ? exerciseWords(false) : '');
 			if (news === toldNews) return;
 			toldNews = news;
 			text = 'Level ' + (selected + 1) + (painted && painted.differs ? ', as painted' : '') + ': ' + w.text;
 			var said = problemShown && !painted ? remarks(levels) : null;
 			if (said && said.lead) text = said.list[0].title + '. ' + text;
+			if (game.exercise && !painted && game.result) text = 'Exercise check: ' + exerciseWords(false) + ' ' + text;
 			if (a && a.hints && a.shownHints) text = 'Hint ' + a.shownHints + ': ' + a.hints[a.shownHints - 1].text;
 		} else return;
 		if (game.status === 'broken') toldNews = '';
@@ -861,12 +889,16 @@ var LiveUI = (function () {
 			return;
 		}
 		if (game.status === 'stuck') {
-			drawBody('stuck', function () { say('live-quiet', 'Reading this game took too long, so its levels weren\'t checked. Change anything to try again.'); });
+			var last = game.explanations || [];
+			drawBody('stuck' + (last.length ? problemSignature(last) : ''), function () {
+				say('live-quiet', 'Reading this game took too long, so its levels weren\'t checked. Change anything to try again.');
+				if (last.length) fillProblem(last, true, true);
+			});
 			return;
 		}
 		if (problemShown && !painted && game.status !== 'ok') {
 			var broken = game.explanations;
-			if (broken.length) drawBody('problem' + problemSignature(broken), function () { fillProblem(broken, false, false); });
+			if (broken.length) drawBody('problem' + (game.exercise || '') + problemSignature(broken), function () { if (game.exercise) fillExercise(true); fillProblem(broken, false, false); });
 			return;
 		}
 		else if (game.status !== 'ok' && !painted) {
@@ -875,8 +907,46 @@ var LiveUI = (function () {
 			return;
 		}
 		var target = painted ? { game: painted.game, key: painted.key } : levels[selected] && { game: game, key: levels[selected].key };
-		if (!target) { drawBody('none', function () { say('live-quiet', 'There are no levels to check yet.'); }); return; }
+		if (!target) { drawBody('none' + JSON.stringify([game.exercise, game.result, exerciseOpen]), function () { if (game.exercise) fillExercise(false); say('live-quiet', 'There are no levels to check yet.'); }); return; }
 		renderLevel(target, levels);
+	}
+
+	// ---- the course's exercises ----
+
+	var exerciseOpen = false;
+	var KEY_NAMES = { U: 'up', D: 'down', L: 'left', R: 'right', X: 'X', Z: 'undo', T: 'wait' };
+	function exerciseWords(waiting) {
+		var r = game.result;
+		if (waiting) return 'This waits until the problem below is put right.';
+		if (!r) return 'Trying it out\u2026';
+		if (r.stuck) return 'Trying it out took too long. A rule may be going round and round.';
+		if (!r.started) return 'Not started yet. Write or change the rules, and this will say how many of the ' + r.total + ' things work.';
+		if (!r.first) return SIGNS.won + ' This exercise is done: all ' + r.total + ' things work.';
+		return r.passed + ' of ' + r.total + ' things work, so it isn\'t done yet.';
+	}
+	// How far a course exercise is, and the first thing that doesn't work.
+	function fillExercise(waiting) {
+		var r = game.result, box = bodyEl.appendChild(make('div', 'live-exercise'));
+		var line = box.appendChild(make('p', 'live-line' + (r && r.started && !r.first && !waiting ? ' live-won' : '')));
+		line.appendChild(make('span', 'live-quiet', 'Exercise check  '));
+		line.appendChild(make('span', 'live-say', exerciseWords(waiting)));
+		if (waiting || !r || !r.started || !r.first) return;
+		line.appendChild(document.createTextNode('  '));
+		button(line, 'exercise', exerciseOpen ? 'Less' : 'More', function () { exerciseOpen = !exerciseOpen; render(); }).setAttribute('aria-expanded', String(exerciseOpen));
+		if (!exerciseOpen) return;
+		var c = r.first, map = typeof c.expect !== 'string';
+		say('live-text', 'This doesn\'t work yet: ' + c.name + '.', box);
+		if (!c.shown) { say('live-text', /compile/.test(c.why) ? 'The small level for this can\'t be read with your OBJECTS and LEGEND. Keep the ones the exercise came with; you can add to them.' : 'This one could not be tried out.', box); return; }
+		var keys = c.keys.toUpperCase().replace(/ /g, '').split('').map(function (k) { return KEY_NAMES[k] || k; });
+		say('live-text', 'Starting from this small level, press ' + keys.join(', ') + '. ' + (map ? '' : c.expect === 'win' ? 'That should win the level, but it doesn\'t.' : 'That should not win the level yet, but it does.'), box);
+		var row = box.appendChild(make('div', 'live-maps'));
+		[['Start', c.map], map && ['It should become', c.expect], [c.shown.join() === c.map.join() ? 'With your rules nothing changes' : 'With your rules it becomes', c.shown]].forEach(function (m) {
+			if (!m) return;
+			var one = row.appendChild(make('div', ''));
+			say('live-quiet', m[0], one);
+			one.appendChild(make('pre', '', m[1].join('\n')));
+		});
+		if (c.shown.join('').indexOf('?') >= 0) say('live-quiet', '? is a square with something, or a mix of things, that has no letter in your LEGEND.', box);
 	}
 
 	function problemSignature(list) {
@@ -960,8 +1030,10 @@ var LiveUI = (function () {
 			var own = game.explanations.find(function (e) { return /^level-/.test(e.kind || '') && levelAt(levels, e.line) === levels[selected]; });
 			if (own) w.more = own.title + '. ' + own.text;
 		}
-		var sig = JSON.stringify([name, w, shown.length, a.hints && a.hints.length, a.waitingHint, canUse ? 1 : 0, warn, note, levels.length, said.lead, said.list.length ? problemSignature(said.list) : 0]);
+		var exercise = !painted && game.status === 'ok' && game.exercise;
+		var sig = JSON.stringify([name, w, shown.length, a.hints && a.hints.length, a.waitingHint, canUse ? 1 : 0, warn, note, levels.length, said.lead, said.list.length ? problemSignature(said.list) : 0, exercise && [game.result, exerciseOpen]]);
 		drawBody(sig, function () {
+			if (exercise) fillExercise(false);
 			if (said.lead) fillProblem(said.list, false, true);
 			var line = bodyEl.appendChild(make('p', 'live-line live-' + w.sign));
 			line.appendChild(make('span', 'live-quiet', name + '  '));
@@ -1382,6 +1454,7 @@ var LiveUI = (function () {
 			return {
 				on: on, kind: kind, workers: pool.length, blocked: blocked, status: game && game.status, selected: selected,
 				read: !!textIsRead(), showing: show ? show.at : null,
+				explained: !!game && !!game.explained, exercise: game && game.exercise ? { id: game.exercise, tried: !!game.tried, result: game.result } : null,
 				problem: problemShown && Object.assign({}, problemShown),
 				painted: painted && { words: wordsFor(painted.game, painted.key), differs: painted.differs },
 				beside: Array.from(chips.values()).map(function (c) { var at = c.mark.find(); return { line: at ? at.line + 2 : 0, text: c.text || '' }; }),

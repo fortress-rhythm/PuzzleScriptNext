@@ -125,5 +125,7 @@ const list = [
 		source: game('Heavy crates', '[ > Player | Crate ] -> [ > Player | Crate ]', win, `${A}\n\n${B}`), find: '| Crate ] ->' },
 	{ name: 'An easy way out', say: 'In level 2 the key should open the door. There is a way to win without the key: see if you can spot it, then close it with a #.',
 		source: game('Locked room', push + '\nlate [ Player Key ] [ Door ] -> [ Player ] [ ]', win, `${A}\n\n${C}`, door), find: '#......O#' },
+	{ name: 'A course exercise', say: 'This is drill 02 from the course. Write the pull rule under RULES, and the panel says how much of the exercise works.',
+		source: fs.readFileSync(path.join(__dirname, '../../../drills/02-pull/starter.txt'), 'utf8').replace(/\r\n?/g, '\n'), find: 'RULES' },
 ].map(({ find, ...e }) => at(e, find));
 fs.writeFileSync(path.join(process.argv[2] || __dirname, 'examples.js'), 'window.EXAMPLES = ' + JSON.stringify(list, null, 1) + ';\n');
