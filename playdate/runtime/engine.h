@@ -6,6 +6,9 @@
 #include "format.h"
 
 typedef struct Snapshot Snapshot;
+typedef struct { int cell; uint32_t obj, seed; uint8_t kind, dir; } Fx; // an object animation: seed is its entry in the sound table
+enum { FX_MOVE, FX_CANT, FX_CREATE, FX_DESTROY };
+#define MAX_FX 128
 
 typedef struct {
 	const PsdHeader *h; const uint32_t *d; const char *str;
@@ -21,7 +24,9 @@ typedef struct {
 	Snapshot *checkpoint;               // where the title screen's "continue" resumes
 	Snapshot *restartTarget;
 	uint32_t *solved; int nSolved;
-	uint8_t *moved; int anyMoved;       // direction each (cell,layer) slid in this turn, for tweening
+	uint8_t *moved; int anyMoved;       // direction each (cell,layer) slid in the last finished turn, for tweening
+	Fx *fx; int nFx;                    // animations of the last finished turn
+	int turns, loads, camJumps;         // count finished turns, level loads, and times the camera must not glide
 	int undoCount, runaway, oom;        // oom: a board did not fit in memory, so the engine went to the title
 	size_t len; uint32_t strMax;        // file size, and the bytes from str a replaced string may lie in
 	uint32_t rulesTried, rulesMatched;  // counters for profiling
@@ -36,11 +41,15 @@ void ps_nextLevel(void);                          // after a win or a message
 void ps_continue(void);                           // resume the saved level or checkpoint
 void ps_newGame(void);
 int  ps_input(int dir);                           // 0 up 1 left 2 down 3 right 4 action, -1 tick
+void ps_click(int cell, uint32_t obj);            // mouse: drop obj there and run a turn; CLICK_LEFT/RIGHT push what is there instead
 void ps_undo(void);
 void ps_restart(void);
 void ps_closeMessage(void);
 void ps_toTitle(void);
 void ps_clearLinks(void);                         // forget where "link" jumps came from
+void ps_toSelect(void);
+void ps_recentre(void);                           // the original re-centres its smooth camera whenever it lays the screen out
+int  ps_linked(void);                             // inside a level reached by a link: not a place to save
 void ps_cancelAgain(void);                        // drop a half-finished "again" chain (pause menu)
 int  ps_player(void);                             // first player cell, or -1
 int  ps_isSolved(int section);

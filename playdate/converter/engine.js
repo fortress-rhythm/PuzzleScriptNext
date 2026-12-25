@@ -39,6 +39,9 @@ function makeEngine(root = defaultRoot()) {
 	vm.createContext(ctx);
 	for (const f of FILES) vm.runInContext(fs.readFileSync(path.join(root, f), 'utf8'), ctx, { filename: f });
 	ctx.run = code => vm.runInContext(code, ctx);
+	// the compiler checks tween_easing against a table that lives with the drawing code
+	const g = fs.readFileSync(path.join(root, 'src/js/graphics.js'), 'utf8'), at = g.indexOf('function easingFunction('); if (at >= 0) ctx.run(g.slice(at));
+	ctx.run('function clamp(number,min,max){return Math.min(Math.max(number,min),max);}'); // from inputoutput.js: smoothscreen with a speed
 	ctx.run('canvasResize=function(){};redraw=function(){};regenSpriteImages=function(){};');
 	return ctx;
 }
