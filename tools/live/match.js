@@ -153,7 +153,7 @@ class Match {
 		const source = sourceOf(name);
 		this.source = source;
 		this.original = loadOriginal(source);
-		if (!this.original) { this.broken = 'the original engine cannot load this game without errors'; return; }
+		if (!this.original) { this.broken = 'the original engine cannot load this game'; return; }
 		if (!this.original.levels.length) this.broken = 'it has no levels to play';
 		this.makeFast = () => {
 			const own = loadOriginal(source);	// a separate compile, so nothing is shared
@@ -191,7 +191,9 @@ class Match {
 		const O = this.original, fast = this.fast, options = this.options, playing = tape && tape.playing;
 		const chunk = Math.floor(number / 1e6), nth = number % 1e6;
 		const r = new Stream(hash(`${this.name}|${options.seed}|${number}`));
-		const list = O.levels, at = (nth + (chunk % REARRANGED) * 7919) % list.length;
+		const list = O.levels, wide = nth * 8;
+		// Part c of a game plays every eighth level from the c-th on, so that eight parts reach them all.
+		const at = (wide + chunk % REARRANGED + Math.floor(wide / list.length)) % list.length;
 		let level = list[this.order[at]];
 		const cells = level.width * level.height, stride = O.stride;
 		if (script) level = list.find(l => l.index >= script.level) || list[0];

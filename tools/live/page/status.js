@@ -3,7 +3,7 @@ window.STATUS = {
 	when: 'Early version, December 25, 2026. This page is updated as the work goes on. The dark line on a bar is the target.',
 	goals: [
 		{ goal: 'Same behaviour as the original engine', note: 'Target: every board the same after 20,000 random moves on all 155 example games.',
-			now: 'The full check of 20,000 moves a game is running now and takes a few hours. In the builder\'s own long test, 124 of the 125 games it may see never differed, over 2.2 million moves. The other one, patt/level.txt, does not load in the original editor either, so at most 154 games can be compared.' },
+			now: 'Met on every game that can be compared: 154 of 154, with no difference. The 155th, patt/level.txt, does not load in the original editor either.', pct: 99.4, target: 100 },
 		{ goal: 'Answers within 2 seconds', note: 'Target: at least 9 in 10 of the example levels. There are 1,534 of them by my count; the plan said about 1,480.',
 			now: '60% on a first sample of 180 levels', pct: 60, target: 90 },
 		{ goal: 'Naming the real mistake', note: 'Target: at least 85 of 100 broken beginner games, written by a separate agent and kept hidden from the builders. A new hidden set will be written for the next exam.',

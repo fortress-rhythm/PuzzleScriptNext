@@ -3,7 +3,9 @@
 // from outside so that what a turn did (cancel, checkpoint, ...) can be seen, and
 // so that leaving the level is noted instead of done.
 'use strict';
-const { makeEngine } = require('../lib/engine.js');
+const fs = require('fs');
+const path = require('path');
+const { makeEngine, ROOT } = require('../lib/engine.js');
 
 // Same bits as FastEngine.F, plus NOSAVE (the turn asked not to be stored for undo).
 // Only the names have to agree.
@@ -13,11 +15,14 @@ const F = {
 	CRASH: 1 << 21, NOSAVE: 1 << 22,
 };
 
+// The compiler checks tween_easing against two tables that only graphics.js has, and
+// tools/lib/engine.js does not load that file. Without them it aborts on such games.
+const graphics = fs.readFileSync(path.join(ROOT, 'src', 'js', 'graphics.js'), 'utf8');
+const table = name => graphics.match(new RegExp(`^[ \\t]*(?:var|let|const)?[ \\t]*${name}[ \\t]*=[ \\t]*\\{[^}]*\\}`, 'm'))[0].trim().replace(/^(var|let|const)\s+/, '');
+const EASING = `var ${table('EasingFunctions')}, ${table('easingAliases')};`;
+
 const EXTRA = `
-	// Only graphics.js defines this, and tools/lib/engine.js does not load that file.
-	// The compiler needs it for games that set tween_easing to a number.
-	var easingAliases = { 1: 'linear', 2: 'easeInQuad', 3: 'easeOutQuad', 4: 'easeInOutQuad', 5: 'easeInCubic', 6: 'easeOutCubic',
-		7: 'easeInOutCubic', 8: 'easeInQuart', 9: 'easeOutQuart', 10: 'easeInOutQuart', 11: 'easeInQuint', 12: 'easeOutQuint', 13: 'easeInOutQuint' };
+	${EASING}
 
 	const __F = ${JSON.stringify(F)};
 	let __flags = 0, __depth = 0, __gen = null, __trace = null, __restartIsCallers = false, __ruleHits = new Set();
@@ -179,8 +184,8 @@ function loadOriginal(source) {
 	const run = makeEngine(EXTRA);
 	let ok = false;
 	try { ok = run('__compile')(source); } catch (e) { ok = false; }
-	if (!ok || run('errorCount') > 0) return null;
-	const state = run('state');
+	if (!ok) return null;	// with errors but still loaded, the original lets people play it, so it is judged
+	const state = run('state'), compileErrors = run('errorCount');
 	run('__hook')();
 	const levels = [];
 	state.levels.forEach((l, index) => {
@@ -189,7 +194,7 @@ function loadOriginal(source) {
 	const ruleLines = new Set();
 	for (const g of state.rules.concat(state.lateRules)) for (const r of g) ruleLines.add(r.lineNumber);
 	return {
-		run, state, levels, ruleLines,
+		run, state, levels, ruleLines, compileErrors,
 		ruleHits: run('__ruleHits'),
 		stride: run('STRIDE_OBJ'),
 		runsRulesOnStart: 'run_rules_on_level_start' in state.metadata,
