@@ -34,6 +34,8 @@ const EXTRA = `
 		if (e) T_flags |= 64; else if (d === false && !T_trial) T_flags |= 8;		// only the cancel command undoes with these arguments
 		return T_undo(a, b, c, d, e);
 	};
+	var T_nosave = false, T_apply = applyRules;
+	applyRules = function (a, b, c, d, e) { T_apply(a, b, c, d, e); if (!T_trial) T_nosave = curLevel.commandQueue.includes('nosave'); };
 	var T_trial = false, T_process = processInput;
 	processInput = function (dir, a, trial, bak, coord) {
 		if (!trial) return T_process(dir, a, trial, bak, coord);
@@ -84,7 +86,7 @@ function playGame(name, source) {
 	if (args.includes('--wide')) program.wide = true;		// search every board as a big one
 	const levels = state.levels.map((l, i) => i).filter(i => state.levels[i].objects && state.levels[i].objects.length);
 	const pick = rng(SEED * 7919 + name.length);
-	const T_turn = run('T_turn'), T_load = run('T_load'), objects = run('() => curLevel.objects');
+	const T_nosave = run('() => T_nosave'), T_turn = run('T_turn'), T_load = run('T_load'), objects = run('() => curLevel.objects');
 	const inputs = program.inputs.slice();
 	const mouse = ['lmbID', 'rmbID', 'dragID', 'rdragID', 'lmbupID', 'rmbupID'].map(k => state[k]).filter(x => x >= 0);
 	const seen = {}, r = { name, moves: 0, turns: 0, seen, tOld: 0, tNew: 0 };
@@ -119,6 +121,7 @@ function playGame(name, source) {
 			const m = process.hrtime.bigint();
 			b.setRandom(r2);
 			f2 = b.turn(dir, coord, obj);
+			const nosave = !!(f2 & F.NOSAVE); f2 &= ~F.NOSAVE;		// means something only when the board changed and stays
 			const z = process.hrtime.bigint();
 			r.tOld += Number(m - a); r.tNew += Number(z - m);
 			for (const k in F) if (f1 & F[k]) seen[k] = (seen[k] || 0) + 1;
@@ -127,6 +130,8 @@ function playGame(name, source) {
 			// A trial tick that undoes its own turn: the original's own undo is already done, so nothing is left to do.
 			if ((f1 & F.UNDO) && (f1 & F.AGAIN) && dir !== -1 && !(f2 & F.UNDO)) f1 &= ~F.UNDO;
 			if (f1 !== f2) return show('different flags');
+			if ((f1 & F.CHANGED) && nosave !== T_nosave()) return show('different NOSAVE');
+			if (nosave) seen.NOSAVE = (seen.NOSAVE || 0) + 1;
 			if (f1 & F.CRASH) { left = 0; break; }
 			const o1 = objects();
 			for (let i = 0; i < o1.length; i++) if (o1[i] !== b.objects[i]) return show(`different board in cell ${i / b.code.S | 0}`);
