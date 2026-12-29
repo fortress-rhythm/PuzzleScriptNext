@@ -75,6 +75,21 @@ static uint32_t rngBelow(uint32_t n) { // floor(uniform() * n), in doubles as th
 	uint64_t p = (uint64_t)hi * n; uint32_t f = (uint32_t)p; if (n < 65536 && f && f < 0xffffffffu - n) return (uint32_t)(p >> 32);
 	return rngExact(hi, lo, n);
 }
+// The same k times over, for n up to 200. The first two of the seven bytes nearly always settle it; the others only have to be passed.
+static __attribute__((noinline)) void rngMany(uint32_t n, uint16_t *out, uint32_t k) {
+	uint32_t i = rc4.i, j = rc4.j, a, b; uint8_t *s = rc4.s;
+	#define PASS(q) (a = *(q), j = (j + a) & 255, b = s[j], *(q) = (uint8_t)b, s[j] = (uint8_t)a)
+	for (; k; k--) {
+		uint32_t v, was = j;
+		if (i < 249) {
+			uint8_t *p = s + i + 1; PASS(p); v = s[(a + b) & 255] << 8; PASS(p + 1); v = (v | s[(a + b) & 255]) * n;
+			if ((v & 65535) - 1 >= 65535 - n) { b = s[j]; s[j] = p[1]; p[1] = (uint8_t)b; j = (j - b) & 255; b = s[j]; s[j] = p[0]; p[0] = (uint8_t)b; j = was; }
+			else { PASS(p + 2); PASS(p + 3); PASS(p + 4); PASS(p + 5); PASS(p + 6); i += 7; *out++ = (uint16_t)(v >> 16); continue; }
+		}
+		rc4.i = (uint8_t)i; rc4.j = (uint8_t)j; *out++ = (uint16_t)rngBelow(n); i = rc4.i; j = rc4.j;
+	}
+	rc4.i = (uint8_t)i; rc4.j = (uint8_t)j;
+}
 
 // ---------------------------------------------------------------- cells
 static inline void setWord(uint32_t i, uint32_t w, uint32_t v) {
@@ -182,12 +197,13 @@ static void stopAll(void) { if (gather(cand, G.so, G.sm, 0)) for (uint32_t z = 0
 int ps_player(void) { if (gather(cand, 0, G.so, D + H->playerMask)) for (uint32_t z = 0; z < bw; z++) if (cand[z]) return (int)(z * 32 + (uint32_t)__builtin_ctz(cand[z])); return -1; }
 
 // ---------------------------------------------------------------- matching
-static inline int cellMatches(uint32_t p, uint32_t i) { // CellPattern.matches
-	const uint32_t *q = D + p, *c = G.cell + i * G.s; uint32_t n = q[0] & 255, a = q[0] >> 8; q += 2;
+static inline int wordsMatch(uint32_t p, const uint32_t *c) { // CellPattern.matches
+	const uint32_t *q = D + p; uint32_t n = q[0] & 255, a = q[0] >> 8; q += 2;
 	for (; n; n--, q += 3) if ((c[q[0]] & q[1]) != q[2]) return 0;
 	for (; a; a--) { uint32_t k = *q++, hit = 0; for (; k; k--, q += 2) hit |= c[q[0]] & q[1]; if (!hit) return 0; }
 	return 1;
 }
+static inline int cellMatches(uint32_t p, uint32_t i) { return wordsMatch(p, G.cell + i * G.s); }
 static APART int growArena(void) {
 	uint32_t cap = arenaCap ? arenaCap * 2 : 4096; Match *m = pl_alloc(cap * sizeof(Match)); if (!m) { cutShort = 1; return 0; }
 	if (arena) { memcpy(m, arena, arenaTop * sizeof(Match)); pl_free(arena); }
@@ -567,6 +583,36 @@ static __attribute__((noinline)) int applyRandomGroup(const uint32_t *rules, uin
 	Match t[MAX_ROWS]; for (uint32_t k = 0; k < m.n; k++) { t[k] = arena[m.start[k] + pick % m.count[k]]; pick /= m.count[k]; }
 	int res = applyAt(D + rules[i], t, 0); arenaTop = mark; queueCommands(D + rules[i]); return res ? CHANGED : NOISY;
 }
+// [ Water ] -> [ random Water ] goes on until every cell happens to draw what it has, or to the limit. When a
+// match stays one whatever is drawn, only the draws matter: this goes through all the loops at once and
+// puts the last result on the board. Returns how many loops it took, 0 if this is no such rule.
+static __attribute__((noinline)) int spin(const uint32_t *r, int left) {
+	uint32_t pat = D[r[3] + 2], ne, l, made = 0, killed = 0, start = arenaTop; const uint32_t *p = D + D[pat + 1], *ents; uint8_t same[32]; Known k = { 0 }; Matches m;
+	ne = p[1]; if (r[1] || !ne || ne > 32 || p[2] || fxOnMake || G.meta[M_LOCAL_RADIUS] != NONE) return 0;
+	ents = p + 4 + p[0] * 3; l = D[H->objLayer + ents[0]]; const uint32_t *lm = D + H->layerMasks + l * G.so;
+	for (uint32_t e = 0; e < ne; e++) { if (D[H->objLayer + ents[e]] != l) return 0; same[e] = (uint8_t)e; for (uint32_t f = 0; f < e; f++) if (ents[f] == ents[e]) { same[e] = (uint8_t)f; break; } }
+	for (uint32_t t = 0; t < p[0]; t++) if (p[4 + t * 3] < G.so && p[6 + t * 3] & lm[p[4 + t * 3]]) return 0;
+	if (!findMatches(r, &m, &k)) { arenaTop = start; return 0; }
+	uint32_t n = m.count[0]; const Match *at = arena + m.start[0]; uint16_t *has = near;
+	for (uint32_t q = 0; q < n; q++) { // each cell is as this rule left it, but for the draw
+		const uint32_t *c = G.cell + at[q].i * G.s; uint32_t w[64], e = 0; memcpy(w, c, G.s * 4);
+		while (e < ne && !(c[ents[e] >> 5] >> (ents[e] & 31) & 1)) e++;
+		if (e == ne || w[G.so + (l >> 2)] >> ((l & 3) * 8) & 255) { arenaTop = start; return 0; }
+		has[q] = (uint16_t)e; for (const uint32_t *t = p + 4, *end = t + p[0] * 3; t < end; t += 3) if (((c[t[0]] & ~t[1]) | t[2]) != c[t[0]] && (t[0] >= G.so || (((c[t[0]] & ~t[1]) | t[2]) ^ c[t[0]]) & ~lm[t[0]])) { arenaTop = start; return 0; }
+		for (e = 0; e < ne; e++) { for (uint32_t v = 0; v < G.so; v++) w[v] &= ~lm[v]; w[ents[e] >> 5] |= 1u << (ents[e] & 31); if (!wordsMatch(pat, w)) { arenaTop = start; return 0; } }
+	}
+	int loops = 0, any; uint16_t drawn[64];
+	do {
+		any = 0; loops++;
+		for (uint32_t q = 0; q < n; q += 64) {
+			uint32_t z = n - q < 64 ? n - q : 64; rngMany(ne, drawn, z);
+			for (uint32_t j = 0; j < z; j++) { uint32_t e = same[drawn[j]], o = has[q + j]; if (e != o) { made |= 1u << e; killed |= 1u << o; has[q + j] = (uint16_t)e; any = 1; } }
+		}
+	} while (any && loops < left);
+	for (uint32_t q = 0; q < n; q++) { uint32_t i = at[q].i, o = ents[has[q]]; const uint32_t *c = G.cell + i * G.s; for (uint32_t w = 0; w < G.so; w++) setWord(i, w, (c[w] & ~lm[w]) | (o >> 5 == w ? 1u << (o & 31) : 0)); }
+	for (uint32_t e = 0; e < ne; e++) { if (made >> e & 1) sfxMade[ents[e] >> 5] |= 1u << (ents[e] & 31); if (killed >> e & 1) sfxKilled[ents[e] >> 5] |= 1u << (ents[e] & 31); }
+	arenaTop = start; return any ? left + 1 : loops;
+}
 static int applyGroup(const uint32_t *g, Known *kg, Known *kr) { // applyRuleGroup
 	if ((kg->lack && groupLacks(kg)) || wordsUnchanged(kg)) return 0;
 	uint32_t n = g[1]; const uint32_t *rules = D + g[2];
@@ -574,6 +620,9 @@ static int applyGroup(const uint32_t *g, Known *kg, Known *kr) { // applyRuleGro
 	int any = 0, going = 1, loops = 0; int32_t quiet = -1; uint32_t still = 0; kr += kg->first;
 	while (going) {
 		if (++loops > LOOP_LIMIT) { G.runaway = 1; break; }
+		if (loops == 3 && n == 1 && kr->first & SINGLE) { // it keeps changing things
+			int k = spin(D + rules[0], LOOP_LIMIT + 1 - loops); if (k) { if (k > LOOP_LIMIT + 1 - loops) G.runaway = 1; quiet = 0; break; }
+		}
 		going = 0;
 		for (uint32_t i = 0; i < n; i++) {
 			int did = tryApply(rules + i, kr + i);
