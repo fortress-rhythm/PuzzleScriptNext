@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Estimates how long each move takes on a Playdate, by running recorded traces
 // through the ARM build of the engine in an emulator.
-//   node tests/speed.js [--moves 2000] [--ms 20000] [--seed 1] [--again] [--kb 4] [--why] [--json out] [--was old.json] files... (or --open)
+//   node tests/speed.js [--moves 2000] [--ms 20000] [--seed 1] [--again] [--kb 4] [--why [--at step]] [--json out] [--was old.json] files... (or --open)
 // Traces are the ones tests/check.js leaves in the build folder (PSBUILD);
-// missing ones are made first, --again makes them all anew. --why also shows which functions the time goes to.
+// missing ones are made first, --again makes them all anew. --why also shows which functions the time goes to, in the whole trace or in one step.
 //
 // "whole" is the worst move with both its frames together, "load" the slowest level load or restart.
 //
@@ -37,7 +37,7 @@ for (let m = o.moves; m >= 25 && missing().length; m >>= 1) run(process.execPath
 const was = o.was ? Object.fromEntries(JSON.parse(fs.readFileSync(o.was)).map(r => [r.game, r])) : {}, res = [];
 for (const f of o.files) {
 	if (!fs.existsSync(base(f) + '.trace')) { console.log('no trace:', name(f)); continue; }
-	const p = run('qemu-system-arm', ['-M', 'mps2-an500', '-display', 'none', '-monitor', 'none', '-serial', 'none', '-semihosting-config', `enable=on,target=native,arg=speed,arg=${base(f)}.psd,arg=${base(f)}.trace`, '-kernel', elf, '-plugin', `file=${plugin},out=${counts},kb=${o.kb}${o.why ? ',why=1' : ''}`], { timeout: 1800000 });
+	const p = run('qemu-system-arm', ['-M', 'mps2-an500', '-display', 'none', '-monitor', 'none', '-serial', 'none', '-semihosting-config', `enable=on,target=native,arg=speed,arg=${base(f)}.psd,arg=${base(f)}.trace`, '-kernel', elf, '-plugin', `file=${plugin},out=${counts},kb=${o.kb}${o.why ? ',why=1' : ''}${o.at === undefined ? '' : ',at=' + o.at * 2}`], { timeout: 1800000 });
 	const t = fs.readFileSync(base(f) + '.trace'), text = fs.readFileSync(counts, 'utf8').trim(), rows = text ? text.split('\n').map(l => l.split(' ').map(Number)) : [];
 	// Each step is two stretches: the move, and the trial run after an "again" that ui.c leaves for the next frame. What counts is the longer.
 	const each = rows.map(([n, i, d, w]) => (n * CPI + (i + d) * FILL + w * WRITE) / KHZ), long = i => i * 2 + (each[i * 2 + 1] > each[i * 2] ? 1 : 0), ms = each.filter((v, i) => i % 2 == 0).map((v, i) => each[long(i)]), both = ms.map((v, i) => each[i * 2] + each[i * 2 + 1]), op = i => t.readUInt32LE(4 + i * 12) & 0xffff;
