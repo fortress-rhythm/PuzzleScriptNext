@@ -488,6 +488,18 @@ static APART int applyGaps(const uint32_t *row, const Match *m, int d, uint32_t 
 	}
 	return check ? 1 : res;
 }
+static int applyRow(const uint32_t *r, const Match *m, uint32_t n) { // applyAt for all matches of a rule of one plain row, without randomness or rigid
+	const uint32_t *row = D + r[3]; uint32_t dir = r[0] & 255, len = row[0] & 255, then = now, s = G.s; int d = dir == 1 ? -1 : dir == 2 ? 1 : dir == 4 ? -G.hgt : G.hgt, changed = 0;
+	for (; n; n--, m++) {
+		int i = m->i; if (now != then) { uint32_t j = 0; for (; j < len; j++, i += d) if (!cellMatches(row[2 + j], (uint32_t)i)) break; if (j < len) continue; i = m->i; }
+		for (uint32_t j = 0; j < len; j++, i += d) {
+			uint32_t q = D[row[2 + j] + 1], *c = G.cell + (uint32_t)i * s; if (!q) continue;
+			const uint32_t *p = D + q, *t = p + 4;
+			for (uint32_t k = p[0]; k; k--, t += 3) { uint32_t w = t[0], O = c[w], V = (O & ~t[1]) | t[2]; if (V == O) continue; changed = 1; if (w < G.so) { sfxMade[w] |= V & ~O; sfxKilled[w] |= O & ~V; if (fxOnMake) noteMade(i, w, V & ~O, O & ~V); } setWord((uint32_t)i, w, V); }
+		}
+	}
+	return changed;
+}
 static int applyAt(const uint32_t *r, const Match *t, int check) { // Rule.applyAt
 	uint32_t rows = r[0] >> 24, dir = r[0] & 255, rigid = r[0] >> 16 & 255; int d = dir == 1 ? -1 : dir == 2 ? 1 : dir == 4 ? -G.hgt : G.hgt, res = 0;
 	if (check) for (uint32_t k = 0; k < rows; k++) {
@@ -529,7 +541,7 @@ static void queueCommands(const uint32_t *r) { // Rule.queueCommands
 }
 
 // ---------------------------------------------------------------- rule groups
-enum { CHANGED = 1, NOISY = 2, MAY_IDLE = 4, LOCAL = 8, SINGLE = 16 }; // NOISY: did something a second try could do again, such as queue a command. MAY_IDLE: see idle(). LOCAL: see matchNear(). SINGLE: see replaceCells()
+enum { CHANGED = 1, NOISY = 2, MAY_IDLE = 4, LOCAL = 8, SINGLE = 16, PLAIN = 32 }; // NOISY: did something a second try could do again, such as queue a command. MAY_IDLE: see idle(). LOCAL: see matchNear(). SINGLE: see replaceCells(). PLAIN: see applyRow()
 static int wouldChange(uint32_t q, uint32_t i) { // without randomness
 	const uint32_t *p = D + q, *c = G.cell + i * G.s; if (!q) return 0;
 	for (uint32_t n = p[0]; n; n--, p += 3) if (((c[p[4]] & ~p[5]) | p[6]) != c[p[4]]) return 1;
@@ -538,16 +550,19 @@ static int wouldChange(uint32_t q, uint32_t i) { // without randomness
 // For a rule of one plain row whose matches were all applied before: those that touch nothing changed since
 // would do nothing again. So look only around the changes, and then around the matches found there, as
 // applying one can give an overlapping one something to do. Returns the number of matches, or NONE to look everywhere.
-static __attribute__((noinline)) uint32_t matchNear(const uint32_t *r, const Known *k) {
+static __attribute__((noinline)) uint32_t matchNear(const uint32_t *r, const Known *k, const uint32_t *b) { // b: a filter entry
 	const uint32_t *row = D + r[3], *reads = readPool + k->reads; uint32_t dir = r[0] & 255, len = row[0] & 255, n = 0, limit = (bw * 3 + 20) / (4 * len) + 1, nr = *reads++, start = arenaTop, found = 0;
 	int x0 = 0, x1 = G.w, y0 = 0, y1 = G.hgt; // where the row's cells may start and end
 	if (k->bound) { if (firstPlayer < 0) return 0; int q = (int)G.meta[M_LOCAL_RADIUS], px = firstPlayer / G.hgt, py = firstPlayer % G.hgt; x0 = px - q > 0 ? px - q : 0; x1 = px + q + 1 < G.w ? px + q + 1 : G.w; y0 = py - q > 0 ? py - q : 0; y1 = py + q + 1 < G.hgt ? py + q + 1 : G.hgt; }
 	int dx = dir == 4 ? -1 : dir == 8, dy = dir == 1 ? -1 : dir == 2, d = dx * G.hgt + dy, active = 0, full = 0;
 	if (limit > (uint32_t)G.n) limit = (uint32_t)G.n;
+	uint32_t bitW = 0, bits = 0; int at = 0; // a quick test that refuses most places: the objects of the entry, if in one word
+	if (b) { bitW = b[2] >> 5; at = (int)b[0]; for (uint32_t j = 0; j < b[1]; j++) { if (b[2 + j] >> 5 != bitW) { bits = 0; break; } bits |= 1u << (b[2 + j] & 31); } }
 	#define NEAR(i) do { uint32_t I = (i), B = 1u << (I & 31); if (!(seen[I >> 5] & B)) { if (n == limit) full = 1; else { seen[I >> 5] |= B; near[n++] = (uint16_t)I; } } } while (0)
 	for (uint32_t t = k->tried + 1; t <= now && !full; t++) for (uint32_t c = 0, w = changes[t % LOG].word; c < nr; c++) if (reads[c * 2] == w) { if (reads[c * 2 + 1] & changes[t % LOG].bits) NEAR(changes[t % LOG].cell); break; }
 	for (uint32_t from = 0, grown = 0; from < n && !full;) {
 		for (; from < n; from++) for (int j = 0; j < (int)len; j++) { // every place where the row would cover this cell
+			if (bits) { uint32_t q = (uint32_t)(near[from] + (at - j) * d); if (q >= (uint32_t)G.n || !(G.cell[q * G.s + bitW] & bits)) continue; }
 			int x = xOf[near[from]] - j * dx, y = yOf[near[from]] - j * dy, ex = x + (int)(len - 1) * dx, ey = y + (int)(len - 1) * dy; uint32_t i = (uint32_t)(near[from] - j * d), c = 0;
 			if (x < x0 || y < y0 || ex < x0 || ey < y0 || x >= x1 || ex >= x1 || y >= y1 || ey >= y1 || (picked[i >> 5] >> (i & 31) & 1)) continue;
 			while (c < len && cellMatches(row[2 + c], (uint32_t)((int)i + (int)c * d))) c++;
@@ -574,7 +589,7 @@ static int tryApply(const uint32_t *rule, Known *k, Stuck *s) { // Rule.tryApply
 		const uint32_t *b = 0, *f = filterFails(D + D[r[3] + 1], &b); uint32_t some = 0;
 		if (f) { k->lack = (uint32_t)(f - D); noteLack(s, f); k->count = 0; k->tried = k->still = now; return 0; }
 		if (b) for (uint32_t j = 0; j < b[1]; j++) some += cnt[b[2 + j]].n;
-		if (!b || some > 3) { m.n = 1; m.start[0] = mark; m.count[0] = matchNear(r, k); } // with so few places to look, looking there is cheaper
+		if (!b || some > 3) { m.n = 1; m.start[0] = mark; m.count[0] = matchNear(r, k, b); } // with so few places to look, looking there is cheaper
 		if (!m.count[0]) { k->tried = k->still = now; return 0; }
 	}
 	if (m.count[0] == NONE) {
@@ -584,6 +599,7 @@ static int tryApply(const uint32_t *rule, Known *k, Stuck *s) { // Rule.tryApply
 	}
 	k->count = m.count[0]; for (uint32_t i = 1; i < m.n; i++) k->count *= m.count[i];
 	if (k->first & SINGLE) res = replaceCells(D[D[r[3] + 2] + 1], arena + m.start[0], m.count[0]);
+	else if (k->first & PLAIN) res = applyRow(r, arena + m.start[0], m.count[0]);
 	else if (r[0] >> 8 & RULE_REPLACES) {
 		uint32_t at[MAX_ROWS] = { 0 }; Match t[MAX_ROWS];
 		for (;;) { // the first row varies fastest, as generateTuples orders them
@@ -1179,12 +1195,12 @@ static int makeKnown(void) { // which parts of a cell each rule and group depend
 			for (uint32_t j = 0; j < g[1]; j++, ri++) {
 				const uint32_t *r = D + D[g[2] + j]; uint32_t mask[64] = { 0 };
 				if (r[1]) for (uint32_t c = 0; c < D[r[1]]; c++) { uint32_t t = D[r[1] + 1 + c * 2]; if (t != C_RESTART && t != C_WIN && t != C_AGAIN && t != C_CHECKPOINT && t != C_NOSAVE && t != C_MESSAGE && t != C_GOSUB && t != C_SFX) quietTrial = 0; }
-				 int single = r[0] >> 24 == 1 && (D[r[3]] & 0xffff) == 1 && (r[0] >> 8 & RULE_REPLACES) && !(r[0] >> 16 & 255); int noisy = r[1] || (r[0] >> 16 & 255), sure = !(r[0] >> 8 & RULE_REPLACES), plain = r[0] >> 24 == 1 && !(D[r[3]] >> 8 & 255) ;
-				uint32_t bound = 0; for (uint32_t q = 0; q < r[0] >> 24; q++) if (D[H->meta + M_LOCAL_RADIUS] != NONE && !(r[0] >> 8 & RULE_GLOBAL) && !(D[r[3 + q]] >> 8 & 255)) bound = 1;
+				int single = r[0] >> 24 == 1 && (D[r[3]] & 0xffff) == 1 && (r[0] >> 8 & RULE_REPLACES) && !(r[0] >> 16 & 255); int noisy = r[1] || (r[0] >> 16 & 255), sure = !(r[0] >> 8 & RULE_REPLACES), plain = r[0] >> 24 == 1 && !(D[r[3]] >> 8 & 255);
+				int easy = plain && r[0] >> 8 & RULE_REPLACES && !(r[0] >> 16 & 255); uint32_t bound = 0; for (uint32_t q = 0; q < r[0] >> 24; q++) if (D[H->meta + M_LOCAL_RADIUS] != NONE && !(r[0] >> 8 & RULE_GLOBAL) && !(D[r[3 + q]] >> 8 & 255)) bound = 1;
 				if (bound) { known[k].rule[ri].bound = known[k].group[i].bound = 1; }
 				for (uint32_t q = 0; q < r[0] >> 24; q++) for (uint32_t row = r[3 + q], c = 0; c < (D[row] & 255); c++) {
 					if (D[row] >> 8 & 255 || (D[row] & 255) > 8) sure = 1;
-					const uint32_t *p = D + D[row + 2 + c], *e = D + p[1]; uint32_t n = p[0] & 255, any = p[0] >> 8; if (p[1] && (e[1] || e[2])) noisy = 1;
+					const uint32_t *p = D + D[row + 2 + c], *e = D + p[1]; uint32_t n = p[0] & 255, any = p[0] >> 8; if (p[1] && (e[1] || e[2])) noisy = 1, easy = 0;
 					if (!p[1]) single = 0;
 					if (p[1]) for (uint32_t t = 0; t < e[0]; t++) mask[e[4 + t * 3]] |= e[5 + t * 3] | e[6 + t * 3]; // writing the same again must stay without effect
 					for (p += 2; n; n--, p += 3) {
@@ -1194,7 +1210,7 @@ static int makeKnown(void) { // which parts of a cell each rule and group depend
 					for (; any; any--) for (n = *p++; n; n--, p += 2) mask[p[0]] |= p[1];
 				}
 				for (uint32_t w = 0; w < G.s; w++) all[w] |= mask[w];
-				known[k].rule[ri].first = (noisy ? NOISY : (sure ? 0 : MAY_IDLE) | (plain ? LOCAL : 0)) | (single ? SINGLE : 0); known[k].rule[ri].reads = at; at = putReads(mask, at, write);
+				known[k].rule[ri].first = (noisy ? NOISY : (sure ? 0 : MAY_IDLE) | (plain ? LOCAL : 0)) | (single ? SINGLE : 0) | (easy ? PLAIN : 0); known[k].rule[ri].reads = at; at = putReads(mask, at, write);
 			}
 			known[k].group[i].reads = at; at = putReads(all, at, write); for (uint32_t w = 0; w < G.s; w++) { at += all[w] != 0; blk[w] |= all[w]; }
 			Known *b = known[k].block + i / BLOCK; if (i % BLOCK == 0) b->first = 1;
