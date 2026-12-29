@@ -5,7 +5,7 @@ window.STATUS = {
 		{ goal: 'Same behaviour as the original engine', note: 'Target: every board the same after 20,000 random moves on all 155 example games.',
 			now: 'Met on every game that can be compared: 154 of 154, with no difference. The 155th, patt/level.txt, does not load in the original editor either.', pct: 99.4, target: 100 },
 		{ goal: 'Answers within 2 seconds', note: 'Target: at least 9 in 10 of the example levels. There are 1,534 of them by my count; the plan said about 1,480.',
-			now: '69%: 885 of 1,290 levels, with no wrong answers. An earlier, smaller sample gave 73%. The computer was busy with other work during this run, so a fairer one is under way. All 30 workshop and exercise levels are answered, each in under a fifth of a second. Most of the misses are long expert puzzles.', pct: 69, target: 90 },
+			now: '73%: 941 of 1,290 levels, with no wrong answers, counting only the time the search really gets. On our busy test computer, going by the clock, it was 69%, and a slow laptop will also do worse. This counts 56 levels in games that have no way to win at all. All 30 workshop and exercise levels are answered, each in under a fifth of a second. Most of the misses are long expert puzzles.', pct: 73, target: 90 },
 		{ goal: 'Naming the real mistake', note: 'Target: at least 85 of 100 broken beginner games, written by a separate agent and kept hidden from the builders. A second hidden set is ready and unused.',
 			now: '53% on the first sealed exam. Since then an outside judge has marked newer versions on games the builder had not seen: 28 of 50, then 15 of 25. A version still being worked on, not yet on this page, got 32 of 50 by an automatic check that is less strict than the judge. The next sealed exam waits until that is clearly higher.', pct: 60, target: 85 },
 		{ goal: 'Beginners finish the course exercises alone', note: 'First with AI beginners who know nothing about the game, then with your students.',
@@ -19,7 +19,7 @@ window.STATUS = {
 		{ ask: 'May I update two of your other repositories?', why: 'charmroach and private-puzzle-archive have level checkers with the same slowness I fixed here. The fixes are ready and give the same output; charmroach level searches ran 7 to 13 times faster in tests. They touch one file in each. I will push them only if you say yes.' },
 	],
 	rough: [
-		'Warnings about unintended shortcuts are new. They were quiet on all 30 workshop and drill levels and caught the 6 leaks we planted, but have had no independent test.',
+		'Warnings about unintended shortcuts miss most of them. In the first independent test they caught 4 of 14, gave a wrong reason for 1, and raised a false alarm on 1 of 10 games that were fine. They are being reworked. Until then, no warning does not mean no shortcut.',
 		'It sometimes remarks on a game that is fine. In the latest check it did so on 1 or 2 of 50 correct games.',
 		'When a game runs but behaves wrongly, it names the real mistake only a little more than half the time. Otherwise it says nothing or points to the wrong thing, so treat its advice as a suggestion.',
 		'Long or crowded levels often say "Not found yet". That means it has not found out, not that the level is impossible.',
