@@ -305,6 +305,8 @@ var LiveSolver = (function () {
 		const canCommand = info.commands.has('win');
 		if (!g.wins.length && !canCommand) return info.commands.has('goto') || info.commands.has('link') ? null : 'no-win-condition';
 		if (canCommand) return null;
+		// A click adds an object, and can clear others from its layer, without any rule: prove nothing here.
+		if (Object.values(g.mouse).some(v => typeof v === 'number')) return null;
 		const count = (mask, all) => { let n = 0; for (let i = 0; i < cells; i++) { let any = false, every = true; for (let w = 0; w < S; w++) { const v = objects[i * S + w] & mask[w]; if (v) any = true; if (v !== mask[w]) every = false; } if (all ? every : any) n++; } return n; };
 		for (const w of g.wins) {
 			const okA = w.allA ? within(w.a, info.possible) : meets(w.a, info.possible);
@@ -317,7 +319,10 @@ var LiveSolver = (function () {
 			const nA = count(w.a), stays = !meets(info.gone, w.a) || !losesClass(info, w.a);
 			if (w.kind === 1 && nA > 0 && stays) {
 				if (!okB) return 'needed-object-missing';
-				if (!gainsClass(info, w.b) && nA > count(w.b)) return 'too-few-targets';
+				// Targets on two layers can share a cell and part later, so cells say nothing about how many there are.
+				const layersB = new Set();
+				for (let o = 0; o < g.count; o++) if (has(w.b, o)) layersB.add(g.layerOf[o]);
+				if (layersB.size === 1 && !gainsClass(info, w.b) && nA > count(w.b)) return 'too-few-targets';
 			}
 			// No A on B, where neither A nor B can ever change.
 			if (w.kind === -1 && nA > 0 && stays && !meets(info.movers, w.a) && !meets(info.movers, w.b) && !losesClass(info, w.b)) {
@@ -1686,6 +1691,7 @@ var LiveSolver = (function () {
 				if (s.done && s.end === 'shortest') { this.finish('won', null, this.exact()); break; }
 				if (s.done && s.end === 'all' && (s.kind === 'breadth' || !this.hasMouse)) {   // the others leave out keys and unlikely clicks
 					if (this.best) { if (s.kind === 'breadth') this.finish('won', null, this.exact()); }
+					else if (this.hasMouse) this.finish('unknown', 'inexact');   // clicks can do things the shortcuts here don't know of
 					else if (this.exact() && !this.wrong) this.finish('impossible', 'all-positions-tried');
 					else if (!this.info.exact && !this.avoid && !this.info.chancy && !this.options.plain) {
 						// Nothing found, but with `again` the shortcuts taken here prove nothing: look once more without them.
