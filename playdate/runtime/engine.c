@@ -122,7 +122,7 @@ static inline uint32_t movOf(uint32_t i, uint32_t layer) { return G.cell[i * G.s
 
 // What was learned about each rule and rule group: "still" is the last time it was
 // tried and nothing came of it, and until something it reads changes it can be skipped.
-typedef struct { uint32_t still, reads, first, lack, count, tried; uint32_t bound; } Known; // reads: offset in readPool of {n, {word, mask}...}; first: a group's first rule; for a rule, NOISY, MAY_IDLE, LOCAL and SINGLE.
+typedef struct { uint32_t still, reads : 31, bound : 1, first, lack, count, tried; } Known; // reads: offset in readPool of {n, {word, mask}...}; first: a group's first rule; for a rule, NOISY, MAY_IDLE, LOCAL and SINGLE.
 // lack: what a rule was missing altogether the last time (a filter entry); for a group, see groupLacks(). count: matches the last time.
 // tried: when a rule's matches were last looked for and then all applied (0 if never).
 // bound: with local_radius, a rule also depends on where the player is, and what was learned before "forgot" does not hold
@@ -1213,7 +1213,7 @@ static int makeKnown(void) { // which parts of a cell each rule and group depend
 		if (write && !(readPool = pl_alloc(at * 4 + 4))) return 0;
 		at = 0;
 		for (int k = 0; k < 2; k++) for (uint32_t i = 0, ri = 0, blk[64] = { 0 }; i < ng[k]; i++) {
-			const uint32_t *g = D + D[sets[k] + 1] + i * 3; uint32_t all[64] = { 0 }; known[k].group[i].first = ri;
+			const uint32_t *g = D + D[sets[k] + 1] + i * 3; uint32_t all[64] = { 0 }, last[64], kinds = 0; known[k].group[i].first = ri;
 			for (uint32_t j = 0; j < g[1]; j++, ri++) {
 				const uint32_t *r = D + D[g[2] + j]; uint32_t mask[64] = { 0 };
 				if (r[1]) for (uint32_t c = 0; c < D[r[1]]; c++) { uint32_t t = D[r[1] + 1 + c * 2]; if (t != C_RESTART && t != C_WIN && t != C_AGAIN && t != C_CHECKPOINT && t != C_NOSAVE && t != C_MESSAGE && t != C_GOSUB && t != C_SFX) quietTrial = 0; }
@@ -1232,9 +1232,10 @@ static int makeKnown(void) { // which parts of a cell each rule and group depend
 					for (; any; any--) for (n = *p++; n; n--, p += 2) mask[p[0]] |= p[1];
 				}
 				for (uint32_t w = 0; w < G.s; w++) all[w] |= mask[w];
-				known[k].rule[ri].first = (noisy ? NOISY : (sure ? 0 : MAY_IDLE) | (plain ? LOCAL : 0)) | (single ? SINGLE : 0) | (easy ? PLAIN : 0); known[k].rule[ri].reads = at; at = putReads(mask, at, write);
+				known[k].rule[ri].first = (noisy ? NOISY : (sure ? 0 : MAY_IDLE) | (plain ? LOCAL : 0)) | (single ? SINGLE : 0) | (easy ? PLAIN : 0); 
+				if (j && !memcmp(mask, last, G.s * 4)) known[k].rule[ri].reads = known[k].rule[ri - 1].reads; else { known[k].rule[ri].reads = at; at = putReads(mask, at, write); memcpy(last, mask, sizeof last); kinds++; } // those of the directions of a rule are the same
 			}
-			known[k].group[i].reads = at; at = putReads(all, at, write); for (uint32_t w = 0; w < G.s; w++) { at += all[w] != 0; blk[w] |= all[w]; }
+			if (kinds == 1) known[k].group[i].reads = known[k].rule[ri - 1].reads; else { known[k].group[i].reads = at; at = putReads(all, at, write); } for (uint32_t w = 0; w < G.s; w++) { at += all[w] != 0; blk[w] |= all[w]; }
 			Known *b = known[k].block + i / BLOCK; if (i % BLOCK == 0) b->first = 1;
 			if (D[D[sets[k] + 2] + i] != NONE) b->first = 0;
 			b->bound |= known[k].group[i].bound; if (i % BLOCK == BLOCK - 1) { b->reads = at; at = putReads(blk, at, write); memset(blk, 0, sizeof blk); }
