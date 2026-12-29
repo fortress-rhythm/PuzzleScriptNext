@@ -7,7 +7,6 @@ Game G;
 #define H G.h
 #define LOOP_LIMIT 200
 #define APART __attribute__((cold, noinline)) // rare code, kept away from the common path
-#define HOT __attribute__((hot)) // kept together, so that a loop over them fits a cache of 4 KBs: the device's code cache may be only 4 KB
 
 // ---------------------------------------------------------------- memory
 static void *zalloc(size_t n) { void *p = pl_alloc(n ? n : 4); if (p) memset(p, 0, n); return p; }
@@ -238,7 +237,7 @@ static void setLocal(void) { // with local_radius, what a rule can match also de
 static inline int missing(const uint32_t *f) { for (uint32_t k = f[1], j = 0; j < k; j++) if (cnt[f[2 + j]].n) return 0; return 1; } // f: a filter entry
 // Returns the entry of the filter that nothing on the board meets, or 0 and in "best" the one that fewest cells do.
 static uint32_t fewest; // how many cells have what the entry in "best" asks for, NONE without one
-static HOT const uint32_t *filterFails(const uint32_t *f, const uint32_t **best) {
+static const uint32_t *filterFails(const uint32_t *f, const uint32_t **best) {
 	uint32_t n = *f++, least = NONE; *best = 0;
 	for (; n; n--) {
 		uint32_t k = f[1], sum = 0; for (uint32_t j = 0; j < k; j++) sum += cnt[f[2 + j]].n;
@@ -446,7 +445,7 @@ static uint32_t matchOne(const uint32_t *row, uint32_t dir, int off, uint32_t fr
 #define IN_LIST 0x80000000u // in Matches.start: the matches are in that one of the lists, not on the arena
 static struct { uint32_t row, dir, at, n; uint16_t cell[LISTED]; } lists[LISTS]; static uint32_t nextList; // at: when it was right, 0 for never
 static void forgetLists(void) { for (uint32_t i = 0; i < LISTS; i++) lists[i].at = 0; }
-static __attribute__((hot, noinline)) uint32_t matchListed(uint32_t q, uint32_t dir, const uint32_t *best, uint32_t *from) { // matchRow for a row without gaps, if there is no local_radius
+static __attribute__((noinline)) uint32_t matchListed(uint32_t q, uint32_t dir, const uint32_t *best, uint32_t *from) { // matchRow for a row without gaps, if there is no local_radius
 	const uint32_t *row = D + q; uint32_t len = row[0] & 255, start = arenaTop, k = 0;
 	while (k < LISTS && (lists[k].row != q || lists[k].dir != dir || !lists[k].at)) k++;
 	if (k < LISTS && now - lists[k].at <= 16) {
@@ -472,7 +471,7 @@ static int stillListed(const uint32_t *r, const Matches *m) { // or has another 
 	for (uint32_t k = 0; k < m->n; k++) if (m->start[k] & IN_LIST) { uint32_t l = m->start[k] & ~IN_LIST; if (lists[l].at != now || lists[l].row != r[3 + k] || lists[l].dir != (r[0] & 255)) return 0; }
 	return 1;
 }
-static HOT int findMatches(const uint32_t *r, Matches *m, Known *k, Stuck *s, int list) { // Rule.findMatches. list: see matchListed()
+static int findMatches(const uint32_t *r, Matches *m, Known *k, Stuck *s, int list) { // Rule.findMatches. list: see matchListed()
 	const uint32_t *best[MAX_ROWS]; uint32_t few[MAX_ROWS], rows = r[0] >> 24, dir = r[0] & 255; int global = r[0] >> 8 & RULE_GLOBAL;
 	G.rulesTried++; s->id = 0;
 	for (uint32_t i = 0; i < rows; i++) { const uint32_t *f = filterFails(D + D[r[3 + i] + 1], best + i); if (f) { k->lack = (uint32_t)(f - D); noteLack(s, f); return 0; } few[i] = fewest; }
@@ -663,7 +662,7 @@ static int tryApply(const uint32_t *rule, Known *k, Stuck *s) { // Rule.tryApply
 	if (k->first & NOISY) return NOISY;
 	k->still = now; return 0;
 }
-static __attribute__((hot, noinline)) int applyRandomGroup(const uint32_t *rules, uint32_t n, Known *kg, Known *kr, Stuck *hs) { // applyRandomRuleGroup
+static __attribute__((noinline)) int applyRandomGroup(const uint32_t *rules, uint32_t n, Known *kg, Known *kr, Stuck *hs) { // applyRandomRuleGroup
 	uint32_t total = 0, mark = arenaTop, last = NONE, kept = NONE; Matches both[2], *m = both, *keep = both + 1; // on the arena: for each rule that matches, its number and count, then where the one before it is noted
 	for (uint32_t i = 0; i < n; i++) {
 		if (stuck(hs + i)) continue;
