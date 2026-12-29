@@ -13,8 +13,7 @@ try { playwright = require('playwright'); }
 catch (e) { playwright = require(path.join(execFileSync('npm', ['root', '-g']).toString().trim(), 'playwright')); }
 
 const ROOT = path.join(__dirname, '..', '..');
-const PORT = 8063;
-const PAGE = `http://localhost:${PORT}/src/editor.html`;
+let PAGE = '';                   // set when the server has found a free port
 const shots = process.argv.includes('--shots') ? process.argv[process.argv.indexOf('--shots') + 1] : null;
 const crates = fs.readFileSync(path.join(ROOT, 'workshop/games/crate-yard.txt'), 'utf8');
 
@@ -34,7 +33,7 @@ function check(name, ok, detail) {
 }
 
 let browser;
-async function open(url = PAGE, { before, csp, explain, viewport = { width: 1280, height: 800 } } = {}) {
+async function open(url, { before, csp, explain, viewport = { width: 1280, height: 800 } } = {}) {
 	const context = await browser.newContext({ viewport });
 	if (before) await context.addInitScript(before);
 	if (csp) await context.route('**/live/worker.js', async r => { const got = await r.fetch(); await r.fulfill({ response: got, headers: { ...got.headers(), 'content-security-policy': csp } }); });
@@ -43,7 +42,7 @@ async function open(url = PAGE, { before, csp, explain, viewport = { width: 1280
 	page.errors = [];
 	page.on('pageerror', e => page.errors.push(e.message));
 	page.on('dialog', d => d.accept());
-	await page.goto(url);
+	await page.goto(url || PAGE);
 	await page.waitForFunction(() => window.LiveUI && window.editor);
 	await page.waitForTimeout(300);
 	await page.evaluate(t => loadGame(t), crates);
@@ -210,7 +209,7 @@ async function main() {
 	check('all of it is in the panel once', said.split('without using').length === 2);
 	await shot(page, 'shortcut');
 	await page.click('[data-act=spots]');
-	check('Show where marks the piece nobody needs', await page.$$eval('.live-cell', e => e.map(x => x.textContent).join()).then(t => /K/.test(t) && !/[#.*P]/.test(t)));
+	check('Show where marks the piece nobody needs and the way round', await page.$$eval('.live-cell', e => e.map(x => x.textContent).join()).then(t => /K/.test(t) && !/[#*P]/.test(t)), await page.$$eval('.live-cell', e => e.map(x => x.textContent).join()));
 	const steps = [];
 	for (let i = 0; i < 6 && await page.$('[data-act=hint]:not([aria-disabled])'); i++) {
 		await page.click('[data-act=hint]');
@@ -239,6 +238,12 @@ async function main() {
 	said = await text();
 	check('won at the start: said once, and nothing about 1 move', (said.match(/already won/gi) || []).length === 1 && !/1 move/.test(said) && /^\S+ Already won at the start$/.test(await beside()), said.replace(/\n+/g, ' / '));
 	await shot(page, 'won-at-start');
+	// Rules looser than the maker thinks, one of them known only from a note in the game.
+	for (const [t, kind] of [['any crate counts', 'mixed-pair'], ['crates burn', 'fewer-pieces'], ['crates may not go on grass', 'said-not-done']]) {
+		await loadText(byNote(t));
+		r = await until(page, s => s.levels.some(l => l.warnings.some(w => w.kind === kind)), 15000);
+		check('looser than meant: ' + t, r.ms !== null, r.ms !== null && r.s.levels.map(l => l.warnings.map(w => w.text)).join());
+	}
 	// The button is there although the shortcut is the answer itself.
 	await loadText(byNote('stand on the plate'));
 	await page.waitForSelector('.live-warn', { timeout: 6000 }).catch(() => {});
@@ -357,6 +362,103 @@ async function main() {
 		check(name + ': still works', r.ms !== null && r.s.kind === kind, `${r.ms} ms, ${r.s.kind}`);
 		await page.context().close();
 	}
+	// ---- what worked before
+	page = await open();
+	const body = () => page.$eval('.live-body', e => e.innerText.replace(/\n+/g, ' / '));
+	const lineAt = t => page.evaluate(x => editor.getValue().split('\n').findIndex(l => l.startsWith(x)), t);
+	// Changes part of a line as typing would, and leaves the cursor there.
+	const edit = async (start, from, to) => {
+		const l = await lineAt(start);
+		await page.evaluate(([l, a, b]) => { const t = editor.getLine(l), i = t.indexOf(a); editor.focus(); editor.setCursor(l, i); editor.replaceRange(b, { line: l, ch: i }, { line: l, ch: i + a.length }, '+input'); }, [l, from, to]);
+		return l;
+	};
+	const rest = async () => { await until(page, settled); await page.waitForTimeout(1500); };
+	const code = () => page.evaluate(() => editor.getValue());
+	await rest();
+	await edit('author', 'The Workshop', 'Someone');
+	await rest();
+	const slip = await edit('[ > Pushers | Pushable', 'Pushable ] ->', 'Pushabel ] ->');
+	await page.waitForTimeout(700);
+	check('nothing about it while the line is being typed', !await page.$('[data-act=putback]'));
+	await edit('message Two crates', 'Two crates', 'A pair of crates');
+	await page.waitForSelector('[data-act=putback]', { timeout: 8000 }).catch(() => {});
+	let news = await body();
+	check('a slip: the line that broke the game, with the explanation of it', news.includes('This worked before you changed line ' + (slip + 1) + '.') && /Pushabel/.test(news) && (news.match(/This worked/g) || []).length === 1, news);
+	await shot(page, 'worked-before');
+	const broken = await code();
+	await page.keyboard.press('Alt+l');
+	await page.focus('[data-act=putback]');
+	await page.keyboard.press('Enter');
+	const mended = await code();
+	check('Put it back changes that line only', mended === broken.replace('Pushabel', 'Pushable') && /A pair of/.test(mended) && /Someone/.test(mended));
+	r = await until(page, settled);
+	check('and the game works again', r.ms !== null);
+	await page.keyboard.press('Control+z');
+	check('one undo takes that back', await code() === broken);
+	await page.keyboard.press('Control+y');
+	await rest();
+
+	const cut = await edit('[ > Pushers | Pushable', '| > Pushable ]', '| Pushable ]');
+	await page.waitForSelector('[data-act=putback]', { timeout: 15000 }).catch(() => {});
+	news = await body();
+	check('a rule edit that no level survives', news.includes('could be won before you changed line ' + (cut + 1) + '.') && /So could levels/.test(news), news);
+	await page.waitForFunction(() => /doesn.t push/.test((document.querySelector('.live-lead .live-say') || {}).textContent), null, { timeout: 15000 }).catch(() => {});
+	check('the note about that line leads, with the button beside it', await page.$$eval('.live-lead', e => e.length === 1 && /doesn.t push/.test(e[0].querySelector('.live-say').textContent) && !!e[0].querySelector('[data-act=putback]')), await body());
+	await shot(page, 'could-be-won');
+	await page.click('[data-act=hide], [data-act=meantback]');
+	await page.waitForTimeout(3500);
+	check('That\'s on purpose puts it away', !await page.$('[data-act=putback]') && !/could be won/.test(await body()), await body());
+	await page.evaluate(() => editor.undo());
+	await rest();
+
+	const first = (await look(page)).levels[0].line;
+	await page.evaluate(l => { editor.setCursor(l, 4); editor.replaceRange('#', { line: l, ch: 4 }, { line: l, ch: 5 }, '+input'); }, first + 1);
+	await page.waitForSelector('[data-act=putback]', { timeout: 15000 }).catch(() => {});
+	news = await body();
+	check('a wall in the way: which row did it', /^Level 1 .*Can't be won/.test(news) && news.includes('This level could be won before you changed line ' + (first + 2) + '.'), news);
+	await shot(page, 'wall');
+	await page.click('[data-act=gotoback]');
+	check('Go to line goes to it', await page.evaluate(() => editor.getCursor().line) === first + 1);
+	await page.click('[data-act=putback]');
+	r = await until(page, settled);
+	check('and Put it back opens the way', r.s.levels[0].sign === 'won');
+
+	await rest();
+	await page.evaluate(l => { editor.replaceRange('late [ Filler |\n', { line: l, ch: 0 }, undefined, '+input'); editor.setCursor(l, 15); }, await lineAt('late [ Filler Hole'));
+	await page.waitForTimeout(4500);
+	check('a new line that is not finished is not news', !/This worked/.test(await body()) && (await look(page)).status === 'broken');
+	await page.evaluate(() => editor.setCursor(0, 0));
+	await page.waitForTimeout(300);
+	check('it is once the cursor has left', /before you added line/.test(await body()) && !!await page.$('[data-act=putback]'), await body());
+	await page.click('[data-act=putback]');
+	check('and it is taken out whole', !/late \[ Filler \|\n/.test(await code()));
+	await page.evaluate(t => loadGame(t), crates.replace('[ > Pushers | Pushable ] ->', '[ > Pushers | Pushabel ] ->'));
+	await page.waitForTimeout(4500);
+	check('another game has no history', (await look(page)).status === 'broken' && !/This worked/.test(await body()));
+	check('no errors on the page', page.errors.length === 0, page.errors[0]);
+	await page.context().close();
+
+	// ---- how sure a remark has to be, and whose reason counts
+	page = await open(PAGE, { explain: `() => [{ line: 1, kind: 'a', title: 'Hardly', text: 'T.', confidence: 0.3 }, { line: 2, kind: 'b', title: 'Perhaps', text: 'T.', confidence: 0.45 }]` });
+	await until(page, s => settled(s) && s.problem, 6000);
+	await page.waitForTimeout(300);
+	check('a remark nobody is sure of is left unsaid', await page.$eval('.live-body', e => /Perhaps/.test(e.innerText) && !/Hardly/.test(e.innerText)));
+	const corner = require('./insight-cases.js').find(c => /more crates than/.test(c.note)).source;
+	const draw = (map, win) => corner.replace(/#######\n[^]*$/, map.join('\n') + '\n').replace('All Target on Crate', win);
+	for (const [map, win, wants] of [
+		[['#####', '#*.O#', '#P..#', '#####'], 'All Target on Crate', /The crate at row 2, column 2 can never be moved/],
+		[['#####', '#*.O#', '#P..#', '#####'], 'All Crate on Target', /The crate at row 2, column 2 can never be moved/],
+		[['#######', '#P*.#O#', '#...#.#', '#######'], 'All Crate on Target', /No crate can ever get to the target at row 2, column 6/],
+		[['######', '#P..##', '#..#O#', '######'], 'Some Player on Target', /The player can never get to the target at row 3, column 5/],
+	]) {
+		await page.evaluate(t => loadGame(t), draw(map, win));
+		await until(page, s => s.read && s.levels.length === 1 && s.levels[0].sign === 'impossible', 6000);
+		await page.waitForTimeout(500);
+		const says = await page.$eval('.live-body', e => e.innerText.replace(/\n+/g, ' / '));
+		check('why it can\'t be won, the right way round: ' + win, wants.test(says) && !/target can/.test(says), says);
+	}
+	await page.context().close();
+
 	// ---- a correction to several lines: change one, take one out, add one
 	page = await open(PAGE, { explain: `(source, compiled, options) => {
 		const l = source.split('\\n'), i = l.indexOf('RULES') + 1;
@@ -425,6 +527,8 @@ async function main() {
 }
 
 (async () => {
+	const PORT = await new Promise(done => { const s = require('net').createServer(); s.listen(0, () => { const { port } = s.address(); s.close(() => done(port)); }); });
+	PAGE = `http://localhost:${PORT}/src/editor.html`;
 	const server = spawn(process.execPath, [path.join(ROOT, 'puzzlescript-map-editor/src/serve.js'), '--root', ROOT, '--port', String(PORT)], { stdio: 'ignore' });
 	await new Promise(done => setTimeout(done, 700));
 	browser = await playwright.chromium.launch();

@@ -12,6 +12,7 @@ merge. It is plain scripts: no build step, no install.
 | `insight.js` | Hints and unintended-shortcut warnings, from search results | `LiveInsight` |
 | `explain.js` | Plain-words explanations of broken games | `LiveExplain` |
 | `exercises.js` | The course drills' cases, tried on the player's rules. Made by `tools/live/build-exercises.js` | `LiveExercises` |
+| `history.js` | Which changed lines broke a game that worked, found by trying | `LiveHistory` |
 | `worker.js` | Runs all of the above off the main thread, with its own copy of the engine files | |
 | `ui.js`, `../../css/live.css` | The panel in the editor | `LiveUI` |
 
@@ -125,7 +126,7 @@ every answer on the original engine, and `--lessons` must always pass.
 
 One question is asked of every level: what does it have that it can be won without? A
 thing is taken off the level, or a rule out of the game, an answer is looked for, and
-what is found is played on the real level. Only what wins there counts. At most one
+what what is found is played on the real level. on the real level. Only what wins there counts. At most one
 warning is given for a level, or, when there is nothing to warn of, a remark (`mild`),
 which gets no mark above the level.
 
@@ -138,13 +139,30 @@ which gets no mark above the level.
 | `not-asked-for` | The message says to collect something, and no win condition asks for it |
 | `spare` | More of a kind than are needed. A warning only when the message says both, all, each or a number of them; else a remark |
 | `rule-not-needed` | The message names something to do (pull, jump, dig, fill...) and the rule for it is not needed |
+| `mixed-pair` | A rule or win condition takes any key with any door, though their names go in pairs (RedKey, RedDoor), and the level can be won with two that don't match |
+| `goes-through-walls` | A plain wall is got rid of by a rule that never names it, through a group it is in |
+| `fewer-pieces` | `All A on B`, and some A are got rid of on the way |
+| `from-the-side` | A one-way floor stops one direction only, and is stepped onto from the side |
+| `said-not-done` | A note or message says something can't go somewhere, no rule stops it, and it does. The notes are read by `LiveExplain.readPromises`; without `explain.js` this one is not looked for |
+| `way-round` | Something named in a message is dealt with in the answer, and a longer way leaves it alone |
 | `much-shorter` | 6 moves at most, a quarter or less of the level before |
 
 What gets no warning: walls, decoration, doors and holes that are left alone, things to
 keep away from, bonuses that only disappear, and things that a rule touches only by
 writing on their layer. Something that can be pushed and does nothing else gets a remark,
 unless the message names it. Words in a message, or in a comment that names the thing,
-such as spare, bonus, fake or "which way", turn a warning into a remark.
+such as spare, bonus, fake, "which way" or "one will do", turn a warning into a remark.
+A verb counts as a whole word with its usual endings: a digger is no call to dig.
+
+The five kinds from `mixed-pair` to `said-not-done` are about rules that allow more than
+was meant. For these the game is made stricter in a copy. There is a warning only when
+the level can still be won there, but not in the way that was found: if the strict game
+can't be won, the loose way is the level. The names of a pair have to match in all but
+one part, so a red key and a round door are not noticed.
+
+A `piece-not-needed` or `spare` warning says why where it is known: what does the
+piece's job instead, or that the door is still there and where the way goes round it
+(found by closing gaps one at a time).
 
 `node tools/live/check-insight.js` checks that the workshop and drill levels give no
 warnings, that the leaks made on purpose in `insight-leaks.json` do, and that the small
@@ -180,6 +198,26 @@ also reads comments, names and messages, and says so when a rule does something 
 `tools/live/check-explain.js` scores it: `--tuned` for the cases in
 `tools/live/explain-cases`, `--alarms` for games with nothing wrong.
 
+## LiveHistory
+
+    LiveHistory.align(before, after)      // the two texts side by side, or null when too much is different
+    LiveHistory.without(parts, undone)    // the text there is now, with some of the changes undone
+    LiveHistory.steps(job)                // a generator: the fewest changed lines that have to go back for it to work again
+                                          // -> {changes: [{line, before, after}], tested, others} or null
+
+`ui.js` remembers, only while the page is open, the last text of the game that compiled
+and had answers, and for each level the last text it could be won in. When the game
+stops compiling, or a level that could be won can't be any more, and nothing has been
+typed for 2.5 s, the lines changed since are undone in a copy, one at a time and then in
+smaller and smaller sets, for 4 s of work at most. The panel then says what worked
+before, with Go to line, Put it back (one undo step, only those lines) and That's on
+purpose. When the lines can't be put back cleanly it only shows them. Another game, or
+one with under half its lines the same, starts afresh.
+
+`node tools/live/check-history.js` tries it on small slips.
+
+Remarks by `LiveExplain` on a game that runs are shown from a confidence of 0.4.
+
 ## Worker messages
 
 `ui.js` decides what to work on and keeps every answer; a worker only does what
@@ -194,7 +232,7 @@ To the worker:
                                                    // room: how many times the usual memory. Search for about ms. level: {width, height, objects}, for a board being
                                                    // painted. The same key again carries on where that search stopped
     {type:'insight', id, key, what, levelIndex | level, result}   // what: 'hints', 'shortcuts', 'why' (why it can't be won), 'explain' (what is wrong with
-                                                   // the game) or 'exercise' (how much of a course drill works); key: any for these two.
+                                                   // the game), 'exercise' (how much of a course drill works) or 'undo' (what broke it; `about` holds the job for `LiveHistory.steps`); key: any for these two.
                                                    // budget: ms, for 'explain'
     {type:'stop'}
 

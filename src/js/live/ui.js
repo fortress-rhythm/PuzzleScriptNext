@@ -24,6 +24,7 @@ var LiveUI = (function () {
 	var PROVER = 1;                  // the part of a split search that goes through every position
 	var LONG_LOOK = 60000;           // each press of Keep looking
 	var MOST_ROOM = 3;               // Keep looking may use this many times the usual memory
+	var DOUBT = 0.4;                 // a remark on a game that runs is left unsaid when less sure than this
 	var EXPLAIN_LIMIT = 3000;        // an explanation still not ready after this is given up
 	var SILENCE = { solve: 6000, game: 12000, insight: 20000 };   // a worker this quiet is stuck
 
@@ -122,7 +123,7 @@ var LiveUI = (function () {
 			var files = ['live/worker.js'].concat([
 				'storagewrapper.js', 'globalVariables.js', 'debug.js', 'font.js', 'rng.js', 'riffwave.js', 'sfxr.js',
 				'codemirror/stringstream.js', 'colors.js', 'engine.js', 'parser.js', 'compiler.js', 'soundbar.js',
-				'live/fast_engine.js', 'live/solver.js', 'live/insight.js', 'live/explain.js', 'live/exercises.js']);
+				'live/fast_engine.js', 'live/solver.js', 'live/insight.js', 'live/explain.js', 'live/exercises.js', 'live/history.js']);
 			frame.srcdoc = '<!doctype html><body><script>self.LIVE_PRELOADED=true<\/script>' +
 				files.map(function (f) { return '<script src="' + BASE.replace(/"/g, '%22') + f + '"><\/script>'; }).join('') +
 				'<script>LiveWorker.start()<\/script></body>';
@@ -244,6 +245,7 @@ var LiveUI = (function () {
 			if (j.what === 'explain') { if (game && game.id === j.id) slowExplain = true; explained(j.id, null); }
 			else if (j.what === 'exercise') { if (game && game.id === j.id) { game.tried = true; game.result = { stuck: true }; } }
 			else if (j.what === 'shortcuts') shortcuts.set(j.as, { list: [], of: answerId(j.result) });
+			else if (j.what === 'undo') { if (game && game.id === j.id) game.back = { of: j.of, found: null }; }
 			else answerFor(j.key)[j.what] = [];
 		} else if (j && j.type === 'game' && game && game.id === j.id && game.status !== 'ok' && game.status !== 'broken') {
 			// Once more before giving up: the computer may just have been busy.
@@ -350,6 +352,9 @@ var LiveUI = (function () {
 		// What is wrong, or worth a look. When the game works, the level being edited comes first.
 		if (game && !game.explained && (game.status === 'ok' || game.status === 'broken'))
 			if (!slowExplain || game.status === 'broken' || Date.now() - lastKey > REST) list.push({ order: game.status === 'broken' ? -1 : slowExplain ? 3.5 : 0.5, type: 'insight', what: 'explain', budget: pool.length > 1 ? 1500 : 600, game: game, id: game.id, key: 'explain' + game.id, current: true });
+		var about = !painted && game && game.explained && Date.now() - lastKey > REST ? whatBroke() : null;
+		if (about && !(game.back && game.back.of === about.of))
+			list.push({ order: 2.5, type: 'insight', what: 'undo', of: about.of, about: about, game: game, id: game.id, key: 'undo' + game.id, current: true });
 		if (game && game.status === 'ok' && game.exercise && !game.tried)
 			list.push({ order: 0.2, type: 'insight', what: 'exercise', game: game, id: game.id, key: 'exercise' + game.id, current: true });
 		if (game && game.status === 'ok' && !game.problem) {
@@ -383,7 +388,7 @@ var LiveUI = (function () {
 			else {
 				stopSolving();
 				// An explanation can't be stopped, and this one is about a text that is gone.
-				var old = kind !== 'frame' && !pool.some(function (w) { return w.job.type === 'solve' || w.job.what === 'shortcuts'; }) && pool.find(function (w) { return w.job.what === 'explain'; });
+				var old = kind !== 'frame' && !pool.some(function (w) { return canStop(w.job); }) && pool.find(function (w) { return w.job.what === 'explain'; });
 				if (old) { replace(old); return; }
 			}
 		}
@@ -392,13 +397,13 @@ var LiveUI = (function () {
 		pool.forEach(function (w) {
 			if (w.job || !list.length) return;
 			// A paused search carries on where it stopped, in the worker that has it.
-			var i = list.findIndex(function (j) { var h = /^ex/.test(j.what) ? pool.find(function (x) { return x.games.indexOf(j.id) >= 0; }) : holderOf(j); return !h || h === w || pool.indexOf(h) < 0 || h.job; });
+			var i = list.findIndex(function (j) { var h = /^(ex|undo)/.test(j.what) ? pool.find(function (x) { return x.games.indexOf(j.id) >= 0; }) : holderOf(j); return !h || h === w || pool.indexOf(h) < 0 || h.job; });
 			if (i < 0) i = 0;
 			give(w, list.splice(i, 1)[0]);
 		});
 		// Everyone is busy, and the level being worked on is still waiting: make room.
 		if (list.length && list[0].order <= 3 && list[0].current && pool.every(function (w) { return w.job && !w.stopping; })) {
-			var w = pool.find(function (x) { return (x.job.type === 'solve' || x.job.what === 'shortcuts') && x.job.order > list[0].order; });
+			var w = pool.find(function (x) { return canStop(x.job) && x.job.order > list[0].order; });
 			if (w) { w.stopping = true; w.port.post({ type: 'stop' }); }
 		}
 		clearTimeout(restTimer);
@@ -422,7 +427,7 @@ var LiveUI = (function () {
 			else answerFor(j.key).holder = w;
 			w.port.post({ type: 'solve', id: j.id, key: j.key, ms: j.ms, first: j.first, part: j.part, room: answerFor(j.key).room, levelIndex: j.levelIndex, level: j.level });
 		} else {
-			w.port.post({ type: 'insight', id: j.id, key: j.key, what: j.what, budget: j.budget, levelIndex: j.levelIndex, level: j.level, result: j.result });
+			w.port.post({ type: 'insight', id: j.id, key: j.key, what: j.what, budget: j.budget, levelIndex: j.levelIndex, level: j.level, result: j.result, about: j.about });
 		}
 	}
 	function tick() {
@@ -433,8 +438,9 @@ var LiveUI = (function () {
 		if (pool.every(function (w) { return !w.job; })) { clearInterval(tickTimer); tickTimer = null; }
 		if (panel) render();
 	}
+	function canStop(j) { return j.type === 'solve' || j.what === 'shortcuts' || j.what === 'undo'; }
 	function stopSolving() {
-		pool.forEach(function (w) { if (w.job && (w.job.type === 'solve' || w.job.what === 'shortcuts')) w.port.post({ type: 'stop' }); });
+		pool.forEach(function (w) { if (w.job && canStop(w.job)) w.port.post({ type: 'stop' }); });
 	}
 
 	function sum(a) { return a.parts.reduce(function (n, p) { return n + (p ? p.positions : 0); }, 0); }
@@ -501,6 +507,15 @@ var LiveUI = (function () {
 				render();
 				return;
 			}
+			if (m.what === 'undo') {
+				if (game && game.id === m.id && !m.stopped && j) {
+					var got = m.list && m.list.changes ? m.list : null;
+					game.back = { of: j.of, found: got && Object.assign(got, { level: j.about.goal ? j.about.goal.to : -1 }) };
+				}
+				schedule();
+				render();
+				return;
+			}
 			a = answerFor(m.key);
 			if (m.what !== 'shortcuts') a[m.what] = m.list || [];
 			else if (!m.stopped && j) {
@@ -515,7 +530,9 @@ var LiveUI = (function () {
 
 	// ---- the text ------------------------------------------------------------------
 
-	function typed() {
+	function typed(cm, change) {
+		if (change && change.origin === 'setValue') wins = [], worked = null;      // another game
+		else if (Date.now() - lastKey > CALM_PAUSE) keepWhatWorked();
 		lastKey = Date.now();
 		note = '';
 		clearHintCells();
@@ -553,6 +570,7 @@ var LiveUI = (function () {
 		g.isRealtime = m.isRealtime;
 		if (m.ok) g.levels = m.levels;
 		if (g !== game) return;
+		if (m.ok) matchLevels(g);
 		g.errors = m.errors;
 		// The explanations take a little longer. Until they are here the last ones
 		// stay, unless they were about a game that ran and this one doesn't, or the
@@ -593,7 +611,7 @@ var LiveUI = (function () {
 	function settle() {
 		clearTimeout(calmTimer);
 		if (game && !game.explained) return;
-		if (game && game.status === 'ok' && game.explanations) game.explanations = game.explanations.filter(function (e) { return !hidden[e.title]; });
+		if (game && game.status === 'ok' && game.explanations) game.explanations = game.explanations.filter(function (e) { return !hidden[e.title] && !(e.confidence < DOUBT); });
 		if (!game || !(game.explanations || []).length) { problemShown = null; return; }
 		if (game.status !== 'ok' && game.status !== 'broken') return;
 		var first = game.explanations[0];
@@ -608,6 +626,164 @@ var LiveUI = (function () {
 		if (!problemShown || problemShown.title !== first.title) problemStep = 0;
 		problemShown = first;
 		problemStep = Math.min(problemStep, game.explanations.length - 1);
+	}
+
+	// ---- what worked before -----------------------------------------------------------
+	// For as long as the page is open: the last text that compiled with every level
+	// looked at, and for each level the last one in which it could be won. Only texts
+	// someone rested at count, not what a line looks like halfway through typing it.
+
+	var worked = null;               // that text
+	var wins = [];                   // by place among the levels: { source, from, count, moves }
+	var winTexts = [];               // the levels that `wins` goes with, as drawn
+	function levelTexts(g) {
+		var lines = g.source.split('\n');
+		return playable(g).map(function (l) { return lines.slice(l.lineNumber - 1, l.lineNumber - 1 + l.height).join('\n'); });
+	}
+	function keepWhatWorked() {
+		if (!on || !game || game.status !== 'ok' || game.problem) return;
+		var levels = playable(game);
+		if (!levels.length || !levels.every(function (l) { var a = answers.get(l.key); return a && a.result; })) return;
+		worked = game.source;
+		levels.forEach(function (l, i) {
+			var r = answers.get(l.key).result;
+			if (r.status === 'won' && r.movesDetail) wins[i] = { source: game.source, from: i, count: levels.length, moves: r.movesDetail };
+		});
+		winTexts = levelTexts(game);
+	}
+	// Levels may have been added, taken out or moved since: keep each one's history with it.
+	function matchLevels(g) {
+		var now = levelTexts(g), old = winTexts, had = wins, top = 0, end = 0;
+		if (worked && !muchTheSame(worked, g.source)) { worked = null; had = []; }
+		while (top < now.length && top < old.length && now[top] === old[top]) top++;
+		while (end < now.length - top && end < old.length - top && now[now.length - 1 - end] === old[old.length - 1 - end]) end++;
+		wins = now.map(function (t, i) {
+			if (i < top) return had[i];
+			if (i >= now.length - end || now.length === old.length) return had[i + old.length - now.length];
+			var j = old.indexOf(t);
+			return j < 0 ? undefined : had[j];
+		});
+		winTexts = now;
+	}
+	function muchTheSame(a, b) {
+		var lines = new Set(b.split('\n')), all = a.split('\n').filter(function (l) { return l.trim(); });
+		return all.filter(function (l) { return lines.has(l); }).length >= all.length / 2;
+	}
+	function lost(levels, i) {
+		var r = wins[i] && answers.get(levels[i].key) && answers.get(levels[i].key).result;
+		return !!r && r.status === 'impossible';
+	}
+	// What to look into, or null: { of, before, goal, others, ... } as history.js takes it.
+	function whatBroke() {
+		if (game.status === 'broken') return worked && worked !== game.source && muchTheSame(worked, game.source) ? { of: 'game', before: worked, goal: null } : null;
+		if (game.status !== 'ok' || game.problem) return null;
+		var levels = playable(game), gone = [];
+		levels.forEach(function (l, i) { if (lost(levels, i)) gone.push(i); });
+		if (!gone.length) return null;
+		var at = lost(levels, selected) ? selected : gone[0], was = wins[at];
+		var goal = function (i) { return { from: wins[i].from, to: i, line: levels[i].lineNumber, height: levels[i].height, moves: wins[i].moves }; };
+		return {
+			of: 'level' + at, before: was.source, goal: goal(at), levelsNow: levels.length, levelsThen: was.count,
+			others: gone.filter(function (i) { return i !== at && wins[i].count === was.count; }).map(goal),
+		};
+	}
+	// What was found, when there is something to say about it now: { found, text, lines }.
+	function whatToPutBack() {
+		if (!game || painted || !textIsRead() || !game.back || !game.back.found) return null;
+		var f = game.back.found, c = f.changes, about = whatBroke();
+		if (!about || about.of !== game.back.of) return null;
+		// A line that is still being written is not news.
+		var here = ed.hasFocus() ? ed.getCursor().line + 1 : 0;
+		if (c.every(function (x) { return x.before === null || !x.before.trim(); }) && c.some(function (x) { return x.line === here; })) return null;
+		var row = c.every(function (x, i) { return !i || x.line - c[i - 1].line <= 1; });
+		if (c.length > (row ? 12 : 3)) return null;
+		var name = function (i) { return i === selected ? 'This level' : 'Level ' + (i + 1); };
+		var others = f.others.filter(function (i) { return i !== f.level; }).map(function (i) { return i + 1; });
+		var kinds = c.map(function (x) { return x.before === null ? 'added' : x.after === null ? 'took out' : 'changed'; });
+		var said;
+		if (c.length > 1 && row) said = kinds.every(function (k) { return k === 'took out'; }) ? 'took out ' + c.length + ' lines before line ' + c[0].line
+			: 'changed lines ' + c[0].line + ' to ' + c[c.length - 1].line;
+		else said = c.map(function (x, i) {
+			return (i && kinds[i] === kinds[i - 1] ? '' : kinds[i] + ' ') + (kinds[i] === 'took out' ? 'a line before line ' : 'line ') + x.line;
+		}).join(c.length === 2 ? ' and ' : ', ');
+		return {
+			changes: c, of: game.back.of, level: f.level,
+			canPut: f.tested,
+			text: (f.level < 0 ? 'This worked' : name(f.level) + ' could be won') + ' before you ' + said + '.' +
+				(others.length ? ' So could level' + (others.length > 1 ? 's ' : ' ') + others.join(', ').replace(/, (\d+)$/, ' and $1') + '.' : ''),
+		};
+	}
+	function fillBack(back, box) {
+		say('live-text', back.text, box);
+		var list = box.appendChild(make('div', 'live-fix'));
+		back.changes.slice(0, 3).forEach(function (x) {
+			var one = function (label, code) {
+				var part = list.appendChild(make('div', ''));
+				part.appendChild(make('span', 'live-quiet', label));
+				part.appendChild(make('code', '', code.trim() ? code : '(an empty line)'));
+			};
+			if (x.before !== null) one(x.after === null ? 'It said ' : 'Line ' + x.line + ' was ', x.before);
+			if (x.after !== null) one(x.before === null ? 'Line ' + x.line + ' is new ' : 'and is now ', x.after);
+		});
+		if (back.changes.length > 3) say('live-quiet', 'and ' + count(back.changes.length - 3, 'more line') + '.', list);
+	}
+	function backButtons(back, row, skipLine, mayHide) {
+		var added = back.changes.every(function (x) { return x.before === null; }), line = back.changes[0].line;
+		if (back.canPut) button(row, 'putback', added ? 'Take it out again' : 'Put it back', function () { putBack(back); });
+		if (line !== skipLine) button(row, 'gotoback', 'Go to line ' + line, function () { goTo(line); });
+		if (mayHide) button(row, 'meantback', 'That\'s on purpose', function () {
+			forget(back);
+			schedule();
+			render();
+		});
+	}
+	function forget(back) {
+		if (back.level < 0) worked = null;
+		// Levels still being looked at may turn out the same way: they aren't news later.
+		else playable(game).forEach(function (l, i) {
+			var r = answers.get(l.key) && answers.get(l.key).result;
+			if (!r || r.status !== 'won') delete wins[i];
+		});
+		game.back = null;
+	}
+	// Only the lines it is about, as one step to undo.
+	function putBack(back) {
+		var c = back.changes;
+		if (!textIsRead() || !c.every(function (x) { return x.after === null || ed.getLine(x.line - 1) === x.after; })) {
+			note = 'The code has changed since. Give it a moment.';
+			render();
+			return;
+		}
+		var lines = c.map(function (x) { return x.line; });
+		ed.operation(function () {
+			ed.changeGeneration(true);
+			c.slice().reverse().forEach(function (x) {
+				var at = x.line - 1, from = { line: at, ch: 0 }, last = ed.lastLine();
+				if (x.after === null) {
+					if (at > last) ed.replaceRange('\n' + x.before, { line: last, ch: ed.getLine(last).length }, undefined, '+livefix');
+					else ed.replaceRange(x.before + '\n', from, undefined, '+livefix');
+				} else if (x.before !== null) ed.replaceRange(x.before, from, { line: at, ch: ed.getLine(at).length }, '+livefix');
+				else if (at < last) ed.replaceRange('', from, { line: at + 1, ch: 0 }, '+livefix');
+				else ed.replaceRange('', at ? { line: at - 1, ch: ed.getLine(at - 1).length } : from, { line: at, ch: ed.getLine(at).length }, '+livefix');
+			});
+			ed.changeGeneration(true);
+		});
+		goTo(lines[0]);
+		note = (c.length > 1 ? count(c.length, 'line') + ' are' : 'Line ' + lines[0] + ' is') + (c.every(function (x) { return x.before === null; }) ? ' taken out.' : ' back as before.') + ' Undo (Ctrl+Z) takes this back.';
+		problemShown = null;
+		clearTimeout(typeTimer);
+		read();
+		drawBody('putback' + lines, function () { say('live-text', note); });
+	}
+	// Is a remark about one of the lines that changed?
+	function sameLines(e, back) {
+		var lines = back.changes.map(function (x) { return x.line; });
+		return !!e && (lines.indexOf(e.line) >= 0 || !!e.fix && fixParts(e.fix).some(function (f) { return lines.indexOf(f.line) >= 0; }));
+	}
+
+	// Notes about the lines to put back come before the others.
+	function thatFirst(list, back) {
+		return list.filter(function (e) { return sameLines(e, back); }).concat(list.filter(function (e) { return !sameLines(e, back); }));
 	}
 
 	function textIsRead() { return game && !game.stale && game.source === source(); }
@@ -627,10 +803,11 @@ var LiveUI = (function () {
 		return at ? at.line + 1 : level.lineNumber - 1;
 	}
 	function cursorMoved() {
-		if (!on || !game || game.status !== 'ok' && !good) return;
+		if (!on || !game || game.status !== 'ok' && !good) { if (game && game.back) render(); return; }
 		var before = selected;
 		if (!painted) followCursor();
 		if (before !== selected) { clearHintCells(); schedule(); render(); }
+		else if (game.back) render();
 	}
 
 	// ---- the note above each level -----------------------------------------------------
@@ -871,19 +1048,20 @@ var LiveUI = (function () {
 	function tell(levels) {
 		if (show || blocked || !game || painted && painted.game.status !== 'ok') return;
 		var text = '';
-		if (game.status === 'broken' && problemShown) text = problemShown.title;
+		if (game.status === 'broken' && problemShown) text = problemShown.title + (whatToPutBack() ? '. ' + whatToPutBack().text : '');
 		else if (painted || game.status === 'ok' && levels[selected]) {
 			var target = painted || { game: game, key: levels[selected].key };
 			var w = wordsFor(target.game, target.key), a = answers.get(target.key);
 			if (w.sign === 'looking') return;
 			// The number may drop while a shorter way is looked for: that isn't news.
-			var news = target.key + w.sign + (a && a.shownHints) + !!problemShown + (game.exercise && game.result ? exerciseWords(false) : '');
+			var news = target.key + w.sign + (a && a.shownHints) + !!problemShown + !!whatToPutBack() + (game.exercise && game.result ? exerciseWords(false) : '');
 			if (news === toldNews) return;
 			toldNews = news;
 			text = 'Level ' + (selected + 1) + (painted && painted.differs ? ', as painted' : '') + ': ' + w.text;
 			var said = problemShown && !painted ? remarks(levels) : null;
 			if (said && said.lead) text = said.list[0].title + '. ' + text;
 			if (game.exercise && !painted && game.result) text = 'Exercise check: ' + exerciseWords(false) + ' ' + text;
+			if (whatToPutBack()) text += '. ' + whatToPutBack().text;
 			if (a && a.hints && a.shownHints) text = 'Hint ' + a.shownHints + ': ' + a.hints[a.shownHints - 1].text;
 		} else return;
 		if (game.status === 'broken') toldNews = '';
@@ -983,7 +1161,18 @@ var LiveUI = (function () {
 		}
 		if (problemShown && !painted && game.status !== 'ok') {
 			var broken = game.explanations;
-			if (broken.length) drawBody('problem' + (game.exercise || '') + problemSignature(broken), function () { if (game.exercise) fillExercise(true); fillProblem(broken, false, false); });
+			var undo = whatToPutBack();
+			if (undo) broken = thatFirst(broken, undo);
+			var same = undo && sameLines(broken[problemStep] || broken[0], undo);
+			if (broken.length) drawBody('problem' + (game.exercise || '') + problemSignature(broken) + JSON.stringify(undo), function () {
+				if (game.exercise) fillExercise(true);
+				if (undo && !same) {
+					var box = bodyEl.appendChild(make('div', 'live-lead'));
+					fillBack(undo, box);
+					backButtons(undo, box.appendChild(make('div', 'live-row')), 0, true);
+				}
+				fillProblem(broken, false, false, same && undo);
+			});
 			return;
 		}
 		else if (game.status !== 'ok' && !painted) {
@@ -1062,12 +1251,17 @@ var LiveUI = (function () {
 		if (at > 0) list.unshift(list.splice(at, 1)[0]);
 		return { list: list, lead: at >= 0 };
 	}
+	// The explainer's reason why a level can't be won, when it has one and is fairly sure.
+	function ownReason(levels, i) {
+		return game.explanations.find(function (e) { return /^level-(stuck|count|no-player|split|joined)$/.test(e.kind || '') && !(e.confidence < 0.5) && levelAt(levels, e.line) === levels[i]; });
+	}
 	function levelAt(levels, line) {
 		return levels.find(function (l) { return line >= l.lineNumber && line < l.lineNumber + l.height; });
 	}
 	// What is wrong, or, when the game works all the same, what may be worth a
 	// look: one quiet line until someone asks for more.
-	function fillProblem(list, gentle, runs) {
+	// back: what to put back, when it is about the same line.
+	function fillProblem(list, gentle, runs, back) {
 		var e = list[problemStep] || list[0];
 		var box = bodyEl.appendChild(make('div', gentle ? 'live-aside' : runs ? 'live-lead' : ''));
 		var line = box.appendChild(make('p', 'live-line'));
@@ -1087,13 +1281,15 @@ var LiveUI = (function () {
 				part.appendChild(make('code', '', gone ? f.before || '' : f.after === '' ? '(an empty line)' : f.after));
 			});
 		}
+		if (back) fillBack(back, box);
 		var row = box.appendChild(make('div', 'live-row'));
 		if (e.fix && e.fix.after !== undefined) button(row, 'fix', 'Put this right', function () { putRight(e.fix); }, true);
 		if (e.line) button(row, 'goto', 'Go to line ' + e.line, function () { goTo(e.line); });
 		(e.related || []).filter(function (x) { return x.line && x.line !== e.line; }).slice(0, 2).forEach(function (x, i) {
 			button(row, 'related' + i, 'See line ' + x.line + (x.text ? ': ' + x.text : ''), function () { goTo(x.line); });
 		});
-		if (runs) button(row, 'hide', 'That\'s on purpose', function () { hidden[e.title] = true; problemStep = 0; problemShown = null; settle(); render(); });
+		if (back) backButtons(back, row, e.line, !runs);
+		if (runs) button(row, 'hide', 'That\'s on purpose', function () { hidden[e.title] = true; if (back) forget(back); problemStep = 0; problemShown = null; settle(); render(); });
 		if (list.length > 1) {
 			button(row, 'next', problemStep + 1 < list.length ? 'Next' : 'Back to the first', function () {
 				problemStep = (problemStep + 1) % list.length;
@@ -1120,19 +1316,26 @@ var LiveUI = (function () {
 			if (why) warn = warn.map(function (x) { return x.title ? Object.assign({}, x, { said: why.text }) : x; });
 		}
 		var said = problemShown && !painted && game.status === 'ok' ? remarks(levels) : { list: [] };
-		if (!painted && w.sign === 'impossible' && w.vague) {    // the explainer may know why this level is stuck
-			var own = game.explanations.find(function (e) { return /^level-/.test(e.kind || '') && levelAt(levels, e.line) === levels[selected]; });
-			if (own) w.more = own.title + '. ' + own.text;
+		var own = !painted && w.sign === 'impossible' && ownReason(levels, selected);    // the explainer may know better why this level is stuck
+		if (own) {
+			w.more = own.title + '. ' + own.text;
+			if (w.cells) w.cells = a.why.some(function (x) { return x.cells.some(function (c) { return levels[selected].lineNumber + c.y === own.line; }); });
 		}
+		var back = whatToPutBack();
+		// A remark about the line that broke it says why: then that leads.
+		if (back) said.list = thatFirst(said.list, back);
+		var about = back && sameLines(said.list[problemStep] || said.list[0], back);
+		if (about) said.lead = true;
 		var exercise = !painted && game.status === 'ok' && game.exercise;
-		var sig = JSON.stringify([name, w, shown.length, a.hints && a.hints.length, a.waitingHint, canUse ? 1 : 0, warn, note, levels.length, said.lead, said.list.length ? problemSignature(said.list) : 0, exercise && [game.result, exerciseOpen]]);
+		var sig = JSON.stringify([name, w, back, shown.length, a.hints && a.hints.length, a.waitingHint, canUse ? 1 : 0, warn, note, levels.length, said.lead, said.list.length ? problemSignature(said.list) : 0, exercise && [game.result, exerciseOpen]]);
 		drawBody(sig, function () {
 			if (exercise) fillExercise(false);
-			if (said.lead) fillProblem(said.list, false, true);
+			if (said.lead) fillProblem(said.list, false, true, about && back);
 			var line = bodyEl.appendChild(make('p', 'live-line live-' + w.sign));
 			line.appendChild(make('span', 'live-quiet', name + '  '));
 			line.appendChild(make('span', 'live-say', SIGNS[w.sign] + ' ' + w.text));
 			if (w.more && !loud(warn).length) say('live-text', w.more);
+			if (back && !about) fillBack(back, bodyEl);
 			warn.slice(0, 2).forEach(function (s) { say(s.mild ? 'live-quiet' : 'live-warn', s.said || s.text); });
 			if (shown.length) {
 				var ol = bodyEl.appendChild(make('ol', 'live-hints'));
@@ -1157,6 +1360,7 @@ var LiveUI = (function () {
 			if (w.cells && !painted) button(row, 'where', 'Show where', function () {
 				markCells(target, [].concat.apply([], a.why.map(function (x) { return x.cells; })), true);
 			});
+			if (back && !about) backButtons(back, row, 0, true);
 			if (w.canKeep) button(row, 'keep', 'Keep looking', function () { keepLooking(a); });
 			if (w.sign === 'looking' && a.more) button(row, 'enough', 'Stop looking', function () { a.more = 0; stopSolving(); render(); });
 			if (canUse) button(row, 'use', 'Put it in my code', usePainting, true);
@@ -1263,7 +1467,7 @@ var LiveUI = (function () {
 				return;
 			}
 			if (!w.job) give(w, ask());
-			else if (w.job.type === 'solve' || w.job.what === 'shortcuts') w.port.post({ type: 'stop' });
+			else if (canStop(w.job)) w.port.post({ type: 'stop' });
 			setTimeout(wait, 40);
 		})();
 	}

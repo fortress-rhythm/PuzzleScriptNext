@@ -8,7 +8,7 @@ var LiveInsight = (function () {
 	const NAMES = { '-1': 'wait', 0: 'up', 1: 'left', 2: 'down', 3: 'right', 4: 'action' };
 
 	// As written in the game, capitals and all.
-	const typed = (state, id) => (state.original_case_names || {})[state.idDict[id]] || state.idDict[id];
+	const typed = (state, id) => typeof id === 'string' ? (state.original_case_names || {})[id] || id : (state.original_case_names || {})[state.idDict[id]] || state.idDict[id];
 	function names(state) {
 		return id => '"' + typed(state, id).replace(/_/g, ' ') + '"';
 	}
@@ -189,12 +189,25 @@ var LiveInsight = (function () {
 	const and = (a, b) => a.map((v, i) => v & b[i]);
 
 	// ---- what the maker wrote about a level
-	const OPTIONAL = /\b(bonus|optional|spares?|extras?|decoys?|fakes?|decorat\w*|left ?over|red herrings?|if you (like|want|can)|(not|never|n['’]?t) (be )?need\w*|need(n['’]?t| not)|no need|just for (fun|show))\b/i;
-	const CHOICE = /\b(choose|choice|which|either|two ways|or not|your way|more than one way)\b/i;
-	const EVERY = /\b(both|each|every|all (of )?(the|them|your)|them all)\b/i, SEVERAL = /\b(two|three|four|five|six)\b/i;
+	// It needn't be used, or not all of it. These are about leave to do as you like, in
+	// whatever words: a negated need, a choice, a "may", a small number that is enough.
+	const OPTIONAL = /\b(bonus\w*|option\w*|spares?|extras?|decoys?|fakes?|tricks?|decorat\w*|left ?-?over|red herrings?|if you (like|want|can|wish|dare)|(as|how|what|which|where|when)ever you|(not|never|no|n['’]?t|nobody|nothing|without)( \w+){0,2} (need|use|matter|require|necessary|important)\w*|need(n['’]?t| not)|unneeded|unnecessary|useless|no (need|matter|use)|(don|doesn|won)['’]?t (have to|matter|need)|just for \w+|for (fun|show)|ignore\w*|skip\w*)\b/i;
+	const CHOICE = /\b(choos\w+|choices?|chose|decid\w+|prefer\w*|which\w*|either|any (one|of|way|order)|or|(two|your|own|different|more than one|many|several) (own )?ways?|up to you|you (may|might|could)|as you (like|please|wish)|pick one|instead|enough|will do|at least|only (need\w*|use|one|two|some)|need only|(just )?one is|not all|some of|the rest)\b/i;
+	const EVERY = /\b(both|each|every|all (of )?(the|them|your|its|\d+|two|three|four|five|six)|them all)\b/i, SEVERAL = /\b(two|three|four|five|six|[2-9])\b/i;
+	// A number only asks for something next to a word that does: "there are two crates" doesn't.
+	const ASKS = /\b(need|needs|must|has to|have to|had to|use|find|fetch|get|bring|collect|gather|cover|fill|push|pull|put|place|move|carry|take|it takes)\b/i;
 	const TAKE = /\b(collect|gather|grab|take|eat|pick up|sweep up|clear|find|get (the|all|every|both))\b/i;
-	const VERBS = [['pull', 'tug', 'drag', 'tow'], ['push', 'shove'], ['jump', 'hop', 'leap'], ['slid', 'slip', 'skat'], ['teleport', 'warp'], ['swap', 'switch place', 'trade place'], ['climb'], ['dig'], ['throw', 'toss'], ['shoot', 'fire'], ['kick'], ['fill'], ['open', 'unlock'], ['burn', 'melt'], ['freez'], ['smash', 'break'], ['swim', 'float'], ['fly'], ['roll'], ['bounc'], ['rotat', 'turn'], ['attract', 'magnet'], ['cut', 'chop'], ['explo', 'blow up']];
-	const verbs = t => VERBS.filter(v => v.some(w => new RegExp('\\b' + w, 'i').test(t)));
+	const VERBS = [['pull', 'tug', 'drag', 'tow'], ['push', 'shove'], ['jump', 'hop', 'leap'], ['slide', 'slip', 'skate'], ['teleport', 'warp'], ['swap', 'switch place', 'trade place'], ['climb'], ['dig'], ['throw', 'toss'], ['shoot'], ['kick'], ['fill'], ['open', 'unlock'], ['burn', 'melt'], ['freeze'], ['smash', 'break'], ['swim', 'float'], ['fly'], ['roll'], ['bounce'], ['rotate'], ['attract'], ['cut', 'chop'], ['explode', 'blow up']];
+	const ODD = { slide: 'slid', dig: 'dug', throw: 'threw|thrown', shoot: 'shot', burn: 'burnt', freeze: 'froze|frozen', break: 'broke|broken', swim: 'swam|swum', fly: 'flew|flown|flies', leap: 'leapt', teleport: 'teleporting' };
+	// The word itself with the endings it can have, and used for something one does: not
+	// "digger", nor "a jump" or "the open door".
+	const verbForm = w => {
+		const [first, ...more] = w.split(' '), after = more.length ? ' ' + more.join(' ') + 's?' : '';
+		const last = first[first.length - 1], ends = last === 'e' ? first.slice(0, -1) + '(e|es|ed|ing)' : first + '(' + last + '?(s|es|ed|ing))?';
+		return new RegExp('(?<!\\b(a|an|the|this|that|your|its|no|is|are|was|were|on|of)\\s)(?<![\\w-])(' + ends + (ODD[first] ? '|' + ODD[first] : '') + ')' + after + '(?![\\w-])', 'i');
+	};
+	const FORMS = new Map(VERBS.map(v => [v, v.map(verbForm)]));
+	const verbs = t => VERBS.filter(v => FORMS.get(v).some(f => f.test(t)));
 	const sentences = t => (t.match(/[^.!?]+[.!?]*/g) || []).map(s => s.trim()).filter(Boolean);
 	const NUMBER = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
 	const count = n => NUMBER[n] || String(n);
@@ -222,14 +235,27 @@ var LiveInsight = (function () {
 		const names = o => typed(state, o).replace(/([a-z])([A-Z])/g, '$1 $2').split(/[\s_\d]+/).filter(w => w.length > 2).map(w => w.toLowerCase());
 		const about = (t, o) => names(o).some(w => new RegExp('\\b' + w.replace(/[^a-z]/g, '.') + '(s|es)?\\b', 'i').test(t));
 		return {
-			said,
+			said, notes, about,
 			mentions: o => said.some(t => about(t, o)),
 			// Told that it needn't be used, or that there is a choice
 			optional: o => said.some(t => OPTIONAL.test(t)) || said.some(t => CHOICE.test(t)) || notes.some(t => OPTIONAL.test(t) && about(t, o)),
 			wanted: o => said.some(t => !/\?$/.test(t) && !OPTIONAL.test(t) && about(t, o) && (EVERY.test(t) || TAKE.test(t))),
 			// Told that all of them are for using. A question asks for nothing.
-			every: some => said.some(t => !/\?$/.test(t) && (EVERY.test(t) || (SEVERAL.test(t) && some.some(o => about(t, o)))) && !OPTIONAL.test(t)) && !said.some(t => CHOICE.test(t) || OPTIONAL.test(t)),
+			every: some => said.some(t => !/\?$/.test(t) && (EVERY.test(t) || (SEVERAL.test(t) && ASKS.test(t) && some.some(o => about(t, o)))) && !OPTIONAL.test(t)) && !said.some(t => CHOICE.test(t) || OPTIONAL.test(t)),
 		};
+	}
+
+	// What can't be done according to the notes and messages, as explain.js reads them.
+	function promises(source) {
+		try {
+			const E = typeof LiveExplain !== 'undefined' ? LiveExplain : require('./explain.js');
+			if (E.clock) E.clock.end = Infinity;     // the last explanation's time limit is not ours
+			const m = E.readGame(source);
+			E.nameThings(m);
+			if (m.advanced) return [];
+			E.studyGame(m);
+			return E.readPromises(m).filter(q => (q.act === 'block' && q.who || q.act === 'confine' && q.by) && !q.soft).slice(0, 4);
+		} catch (e) { return []; }
 	}
 
 	// The rules under one comment belong together: [{lines, verbs}]
@@ -333,6 +359,91 @@ var LiveInsight = (function () {
 		const lost = o => !!run.boards.find((b, t) => t && spots(b, S, only(S, o)).length < spots(run.boards[t - 1], S, only(S, o)).length);
 
 		if (options && options.log) options.log(things.map(t => state.idDict[t.o] + ':' + t.purpose + (goal(t.o) ? ':goal' : '')).join(' '));
+		const kinds = [];
+		for (let o = 0; o < g.count; o++) if (has(info.possible, o) && !has(g.player, o) && g.layerOf[o] !== state.backgroundlayer) kinds.push(o);
+		const amount = (b, o) => spots(b, S, only(S, o)).length;
+		// The things on the level that something is for: the door of a key, the hole of a
+		// crate, also by way of what it turns into (the key you hold).
+		const jobs = o => {
+			const by = new Int32Array(S), out = new Set();
+			by[o >> 5] |= 1 << (o & 31);
+			for (let round = 0; round < 2; round++) for (const r of info.used) {
+				const mine = r.cells.filter(c => meets(c.present, by) || c.missing && meets(c.missing, by) || c.any.some(a => meets(a, by)));
+				if (!mine.length) continue;
+				for (const c of r.cells) {
+					const w = c.writes, stops = w && c.needs.some(([l]) => w.layers.includes(l) && !w.moves.some(x => x[0] === l));
+					for (const q of kinds) {
+						if (q === o || has(by, q)) continue;
+						if (w && has(c.present, q) && has(w.gone, q) && amount(level.objects, q) && !has(info.movers, q)) out.add(q);
+						if (stops) for (const d of r.cells) if (d !== c && has(d.present, q) && amount(level.objects, q) && !has(info.movers, q)) out.add(q);
+						if (w && has(w.made, q) && !amount(level.objects, q) && mine.includes(c) && (!has(info.movers, q) || meets(w.gone, by))) by[q >> 5] |= 1 << (q & 31);
+					}
+				}
+			}
+			return [...out].filter(q => !scenery(q));
+		};
+		// The rows a player's way goes through that a wall would shut: the gap in the plan.
+		const gapIn = function* (bare, boards) {
+			const wall = kinds.find(o => scenery(o)), at = b => spots(b, S, g.player)[0];
+			if (wall === undefined) return -1;
+			const lm = g.layerMask[g.layerOf[wall]], tried = new Set(), good = [];
+			const full = c => c >= 0 && has(level.objects.subarray(c * S, c * S + S), wall);
+			for (const b of boards.slice(1, -1)) {
+				const c = at(b);
+				if (c === undefined || tried.has(c)) continue;
+				tried.add(c);
+				if (!(full(c - 1) && full(c + 1)) && !(full(c - h) && full(c + h))) continue;
+				if (level.objects.subarray(c * S, c * S + S).some((v, k) => v & lm[k] || v & info.varying[k])) continue;
+				good.push(c);
+			}
+			for (const c of good.slice(0, 6)) {
+				if (left < 100) return -1;
+				const shut = without(bare, S, lm, [c]);
+				shut.objects[c * S + (wall >> 5)] |= 1 << (wall & 31);
+				const r = yield* solve(shut, 120);
+				if (r.status === 'impossible') return c;
+			}
+			return -1;
+		};
+		// Plain walls: in the player's way, on most of the edge of the level, never moving.
+		const scenery = o => {
+			if (has(info.movers, o) || !meets(g.layerMask[g.layerOf[o]], g.player)) return false;
+			let edge = 0, n = 0;
+			for (let x = 0; x < level.width; x++) for (let y = 0; y < h; y++) if (!x || !y || x === level.width - 1 || y === h - 1) { n++; if (has(level.objects.subarray((x * h + y) * S, (x * h + y) * S + S), o)) edge++; }
+			return edge > n / 2;
+		};
+		// Why the thing isn't needed, as a sentence, or ''.
+		const reason = function* (o, ms) {
+			const boards = play(level, ms).boards, last = boards[boards.length - 1], done = [];
+			let left0 = [];
+			for (const q of jobs(o)) (amount(last, q) < amount(level.objects, q) ? done : left0).push(q);
+			if (options && options.log) options.log('jobs', jobs(o).map(x => name(x)).join(), done.map(x => name(x)).join());
+			if (done.length) {
+				const q = done[0], t = boards.findIndex((b, i) => i && amount(b, q) < amount(boards[i - 1], q));
+				// Who did it instead? What stood next to it, on it, or on the thing that works it.
+				const names1 = new Set();
+				for (const r of info.used) {
+					if (!r.cells.some(c => c.writes && has(c.present, q) && has(c.writes.gone, q))) continue;
+					for (const c of r.cells) for (const a of [c.present, ...c.any]) for (let x = 0; x < g.count; x++) {
+						if (x === o || x === q || !has(a, x) || !amount(boards[t - 1], x) || g.layerOf[x] === state.backgroundlayer) continue;
+						if (has(info.movers, x) && (has(g.player, x) ? c.any.includes(a) || !has(info.movers, o) || r.cells.length > 1 : boards[t].some((v, i) => i % S === x >> 5 && (v ^ boards[0][i]) >>> (x & 31) & 1))) names1.add(x);
+					}
+				}
+				const by = [...names1].filter(x => !has(g.player, x))[0] ?? [...names1][0];
+				if (by !== undefined) return ' The ' + name(by) + ' gets rid of the ' + name(q) + ' instead.';
+			}
+			left0 = left0.filter(q => g.layerOf[q] === g.layerOf[kinds.find(scenery)] || meets(g.layerMask[g.layerOf[q]], g.player));
+			if (left0.length) {
+				const c = yield* gapIn(without(level, S, only(S, o), spots(level.objects, S, only(S, o))), boards);
+				gap = c;
+				return ' The ' + name(left0[0]) + (amount(level.objects, left0[0]) > 1 ? ' pieces are' : ' is') + ' still there at the end: the way goes round ' + (amount(level.objects, left0[0]) > 1 ? 'them' : 'it') + (c >= 0 ? ', through ' + words(c, h) : '') + '.';
+			}
+			const c = yield* gapIn(without(level, S, only(S, o), spots(level.objects, S, only(S, o))), boards);
+			gap = c;
+			return c >= 0 ? ' The way without it goes through ' + words(c, h) + '.' : '';
+		};
+		let gap = -1;
+
 		// 1. A whole kind of thing that is never needed.
 		const skipped = [];
 		const strong = s => !wrote.optional(s.t.o) && (s.t.purpose === 'tool' || wrote.mentions(s.t.o));
@@ -365,7 +476,11 @@ var LiveInsight = (function () {
 			const show = (loud.length ? loud : skipped).slice(0, 3), first = show[0];
 			const cells = [].concat(...show.map(s => s.t.cells)).map(place1);
 			const what = list(show.map(s => 'the ' + name(s.t.o)));
-			if (loud.length) return [{ kind: 'piece-not-needed', text: (first.longer ? 'There is a way to win this level in ' : 'This level can be won in ') + first.moves.length + ' moves without using ' + what + '.' + press(first.text), moves: first.text, cells }];
+			if (loud.length) {
+				const why = yield* reason(first.t.o, first.moves);
+				if (gap >= 0) cells.push(place1(gap));
+				return [{ kind: 'piece-not-needed', text: (first.longer ? 'There is a way to win this level in ' : 'This level can be won in ') + first.moves.length + ' moves without using ' + what + '.' + why + press(first.text), moves: first.text, cells }];
+			}
 			notes.push({ kind: 'piece-not-needed', mild: true, text: 'The answer never uses ' + what + '. That is fine if it is meant as an extra.', moves: first.text, cells });
 		}
 
@@ -405,7 +520,15 @@ var LiveInsight = (function () {
 			const loud = every && !spare.some(s => wrote.optional(s.t.o));
 			const what = list(spare.slice(0, 2).map(s => count(s.need) + ' of the ' + count(s.t.cells.length) + ' ' + name(s.t.o) + ' pieces'));
 			const cells = [].concat(...spare.slice(0, 2).map(s => s.extra)).map(place1);
-			if (loud) return [{ kind: 'spare', text: 'This level can be won with only ' + what + '.' + press(spare[0].text), moves: spare[0].text, cells }];
+			const enough = () => {
+				const s = spare[0], q = jobs(s.t.o)[0];
+				if (q === undefined) return '';
+				const all = amount(level.objects, q), boards = play(level, s.moves).boards, gone = all - amount(boards[boards.length - 1], q);
+				if (!gone) return '';
+				return gone < all ? ' Only ' + count(gone) + ' of the ' + count(all) + ' ' + name(q) + ' pieces ' + (gone > 1 ? 'have' : 'has') + ' to go.'
+					: ' ' + (s.need === 1 ? 'One is' : count(s.need)[0].toUpperCase() + count(s.need).slice(1) + ' are') + ' enough to get rid of ' + (all > 1 ? (all > 2 ? 'all ' + count(all) : 'both') + ' ' + name(q) + ' pieces' : 'the ' + name(q)) + '.';
+			};
+			if (loud) return [{ kind: 'spare', text: 'This level can be won with only ' + what + '.' + enough() + press(spare[0].text), moves: spare[0].text, cells }];
 			if (!notes.length && spare.every(s => s.t.cells.length < 4)) notes.push({ kind: 'spare', mild: true, text: 'The answer uses only ' + what + '. That is fine if the rest are meant as spares.', moves: spare[0].text, cells });
 		}
 
@@ -425,12 +548,176 @@ var LiveInsight = (function () {
 				how = yield* solve(l, 500, { avoid: [] }, p, st);
 				if (how.status !== 'won' || !inert(how.movesDetail)) continue;
 			}
-			const base = verb.find(w => new RegExp('\\b' + w, 'i').test(wrote.said.join(' ')));
-			const word = { slid: 'slide', skat: 'skate', freez: 'freeze', bounc: 'bounce', rotat: 'rotate', explo: 'explode' }[base] || base;
+			const word = verb.find((w, i) => FORMS.get(verb)[i].test(wrote.said.join(' ')));
 			return [{ kind: 'rule-not-needed', text: 'The message talks about "' + word + '", but this level can be won in ' + how.movesDetail.length + ' moves without the rule for it on line ' + m.lines[0] + '.' + press(how.moves), moves: how.moves, cells: [] }];
 		}
 
-		// 4. Over much sooner than the level before it.
+		// 4. Rules that allow more than was meant. The game is made a little stricter. When
+		// the level can still be won then, but not in this way, the maker meant the other way;
+		// when it can't, this way is the level, and there is nothing to say.
+		const variant = text2 => {
+			const t0 = Date.now(), c = compile(text2);
+			left -= Date.now() - t0;
+			const st = c && (c.state || c);
+			if (!st || !st.levels || (c.errors && c.errors.length) || !st.levels[levelIndex] || !st.levels[levelIndex].objects || st.objectCount !== state.objectCount) return null;
+			const p = engine().compile(st);
+			return p.unsupported ? null : { p, st, l: st.levels[levelIndex] };
+		};
+		const winsIn = (v, ms) => Solver.replay(v.p, v.l, ms, v.st).won;
+		const other = function* (v, ms) { return left < 200 ? null : yield* solve(v.l, ms, null, v.p, v.st); };
+		// Is this way of winning gone in the stricter game, and is there still one?
+		const meant = function* (v, ms) {
+			if (!v || winsIn(v, ms)) return false;
+			const r = yield* other(v, 700);
+			return !!r && r.status === 'won';
+		};
+		const swap = edits => lines.map((l, n) => (edits.has(n + 1) ? edits.get(n + 1) : l)).join('\n');
+		const token = (l, w, by) => l.replace(new RegExp('(?<![\\w:])' + w.replace(/[^\w]/g, '\\$&') + '(?![\\w:])', 'gi'), by);
+		const groupsIn = l => [...new Set((l.replace(/\/\/.*|\(.*?\)/g, '').toLowerCase().match(/[^\s\[\]|]+/g) || []))].filter(w => (state.propertiesDict || {})[w] && state.propertiesDict[w].length > 1);
+		const here = o => o >= 0 && has(info.possible, o);
+		const ids = w => state.propertiesDict[w].map(x => state.idDict.indexOf(x));
+		// RedKey and BlueKey go with RedDoor and BlueDoor: [[red key, red door], ...], or null.
+		const pairs = (a, b) => {
+			const A = state.propertiesDict[a], B = state.propertiesDict[b];
+			if (A.length !== B.length || A.length > 8 || A.some(x => B.includes(x)) || A.concat(B).some(x => /:/.test(x))) return null;
+			const own = L => {
+				let i = 0, j = 0;
+				while (L.every(x => x[i] && x[i] === L[0][i])) i++;
+				while (L.every(x => x.length - j > i && x[x.length - 1 - j] === L[0][L[0].length - 1 - j])) j++;
+				return L.map(x => x.slice(i, x.length - j));
+			};
+			const qa = own(A), qb = own(B), out = A.map((x, i) => [x, B[qb.indexOf(qa[i])]]);
+			return qa.every(Boolean) && !qa.some(x => /^[_-]?(up|down|left|right|u|d|l|r|n|s|e|w|north|south|east|west|horizontal|vertical|\d+)$/.test(x)) && out.every(x => x[1]) && new Set(out.map(x => x[1])).size === A.length ? out : null;
+		};
+		const say2 = w => '"' + typed(state, w).replace(/_/g, ' ') + '"';
+		const say1 = n => '"' + typed(state, state.idDict.indexOf(n)).replace(/_/g, ' ') + '"';
+		const anyPair = wrote.said.concat(wrote.notes).some(t => /\b(any|either|whatever|whichever|every) (colou?r|kind|sort|shape|size|one)|doesn['’]?t matter|same thing\b/i.test(t));
+		const ruleLines = [...new Set(info.used.map(r => r.line))].filter(n => n && !/^\s*\+/.test(lines[n - 1]) && !/^\s*\+/.test(lines[n] || ''));
+		const winLines = (state.winconditions || []).map(w => w[3]).filter(n => n && lines[n - 1]);
+		if (!anyPair) for (const n of [...winLines, ...ruleLines]) {
+			const l = lines[n - 1], gs = groupsIn(l), isWin = winLines.includes(n);
+			for (let i = 0; i < gs.length; i++) for (let j = i + 1; j < gs.length; j++) {
+				const two = pairs(gs[i], gs[j]);
+				if (!two || [0, 1].some(k => !two.some(x => here(state.idDict.indexOf(x[k])))) || [].concat(...two).filter(y => here(state.idDict.indexOf(y))).length < 3 || left < 300) continue;
+				yield;
+				const line = (x, y) => token(token(l, gs[i], x), gs[j], y);
+				const strict = variant(swap(new Map([[n, two.map(x => line(x[0], x[1])).join('\n')]])));
+				if (!strict) continue;
+				let ms = moves, mt = text;
+				if (winsIn(strict, ms)) {     // this answer keeps to the pairs: is there one that doesn't?
+					const wrong = variant(swap(new Map([[n, two.map((x, k) => line(x[0], two[(k + 1) % two.length][1])).join('\n')]])));
+					const r = wrong && (yield* other(wrong, 500));
+					if (!r || r.status !== 'won' || !play(level, r.movesDetail).won || winsIn(strict, r.movesDetail)) continue;
+					ms = r.movesDetail; mt = r.moves;
+				} else if (!(yield* meant(strict, ms))) continue;
+				const [x, y] = [two[0][0], two[1][1]];
+				return [{ kind: 'mixed-pair', text: 'This level can be won with things that don\'t match: ' + (isWin ? 'the win condition' : 'the rule') + ' on line ' + n + ' takes any ' + say2(gs[i]) + ' with any ' + say2(gs[j]) + ', so ' + say1(x) + ' goes with ' + say1(y) + ' too. Write one line for each pair if they have to match.' + press(mt), moves: mt, cells: [] }];
+			}
+		}
+		// A wall that goes, by a rule that never says wall: a group it is in, or something written over it.
+		const walls = kinds.filter(scenery), wallNames = walls.map(o => state.idDict[o]);
+		const saysWall = lines.some((l, i) => info.live.some(r => r.line === i + 1) && l.toLowerCase().split('->')[0].split(/[\s\[\]|]+/).some((w, k, all) => (wallNames.includes(w) || wallNames.includes((state.synonymsDict || {})[w])) && all[k - 1] !== 'no'));
+		if (walls.length && !saysWall) for (const o of walls) {
+			const m = only(S, o), hit = boards => boards.findIndex((b, t) => t && spots(boards[t - 1], S, m).some(c => !has(b.subarray(c * S, c * S + S), o)));
+			let ms = moves, mt = text, t = hit(run.boards), by = 0;
+			if (t < 0) {
+				// Only through walls: the rule kept to them.
+				for (const n of ruleLines) for (const w of groupsIn(lines[n - 1])) {
+					if (t >= 0 || left < 300 || !ids(w).includes(o) || !info.used.some(r => r.line === n && r.cells.some(c => c.writes && has(c.writes.gone, o)))) continue;
+					yield;
+					const v = variant(swap(new Map([[n, token(lines[n - 1], w, state.idDict[o])]]))), r = v && (yield* other(v, 500));
+					if (!r || r.status !== 'won') continue;
+					const real2 = play(level, r.movesDetail);
+					if (!real2.won || hit(real2.boards) < 0) continue;
+					ms = r.movesDetail; mt = r.moves; t = hit(real2.boards); by = n;
+				}
+			} else if (left > 200) {
+				const r = yield* solve(level, 600, { avoid: [o] });
+				if (r.status !== 'won') t = -1;
+			}
+			if (t < 0) continue;
+			const boards = play(level, ms).boards, c = spots(boards[t - 1], S, m).find(x => !has(boards[t].subarray(x * S, x * S + S), o));
+			by = by || ruleLines.find(n => info.used.some(r => r.line === n && r.cells.some(q => q.writes && has(q.writes.gone, o)))) || 0;
+			return [{ kind: 'goes-through-walls', text: 'This level can be won by getting rid of a plain ' + name(o) + ', at ' + words(c, h) + '.' + (by ? ' The rule on line ' + by + ' works on it too, though it doesn\'t name it.' : '') + press(mt), moves: mt, cells: [place1(c)] }];
+		}
+		// All of them have to be somewhere, and some were got rid of on the way.
+		for (const w of g.wins) {
+			if (w.kind !== 1 || left < 300) continue;
+			for (const side of [w.a, w.b]) for (const o of kinds) {
+				if (!has(side, o) || amount(level.objects, o) < 2 && side === w.b || side === w.b && !has(info.movers, o)) continue;
+				const last = run.boards[run.boards.length - 1], was = spots(level.objects, S, side).length, now = spots(last, S, side).length;
+				if (now >= was || amount(last, o) >= amount(level.objects, o) || side === w.b) continue;
+				const eats = ruleLines.filter(n => info.used.some(r => r.line === n && r.cells.some(c => c.writes && (has(c.present, o) || c.any.some(a => has(a, o))) && has(c.writes.gone, o))));
+				if (!eats.length) continue;
+				const v = variant(swap(new Map(eats.map(n => [n, '']))));
+				if (!(yield* meant(v, moves))) continue;
+				return [{ kind: 'fewer-pieces', text: 'This level can be won with fewer ' + name(o) + ' pieces than it starts with: ' + (now ? count(was - now) + ' of the ' + count(was) + ' can be got rid of' : 'they can all be got rid of') + ' by the rule on line ' + eats[0] + ', and then ' + (now ? 'the win condition only counts the rest' : 'the win condition has none left to count') + '.' + press(text), moves: text, cells: spots(level.objects, S, only(S, o)).map(place1) }];
+			}
+		}
+		// Something that only lets you through one way, entered from the side.
+		const ONEWAY = /arrow|one ?-?way|valve|turnstile|ratchet/i;
+		for (const o of kinds) {
+			if (!amount(level.objects, o) || left < 300) continue;
+			const shut = new Map();        // direction (as the engine counts) -> line
+			for (const r of info.used) {
+				const c = r.cells.find(q => has(q.present, o)), who = r.cells.find(q => q !== c && (meets(q.present, g.player) || q.any.some(a => meets(a, g.player))));
+				if (!c || !who || r.cells.length !== 2 || c.row !== who.row || c.writes && has(c.writes.gone, o)) continue;
+				for (const [l, d] of who.needs) if (who.writes && who.writes.layers.includes(l) && !who.writes.moves.some(x => x[0] === l) || r.commands.includes('cancel')) for (const bit of [1, 2, 4, 8]) if (d & bit) shut.set(bit, r.line);
+			}
+			if (shut.size !== 1) continue;
+			const [[dir, n]] = shut, word = { 1: 'up', 2: 'down', 4: 'left', 8: 'right' }[dir], side = dir < 4 ? ['left', 'right'] : ['up', 'down'];
+			if (!new RegExp('\\b' + word + '\\b', 'i').test(lines[n - 1])) continue;
+			if (!ONEWAY.test(typed(state, o)) && !wrote.said.concat(wrote.notes).some(t => ONEWAY.test(t) && wrote.about(t, o))) continue;
+			yield;
+			const v = variant(swap(new Map([[n, [word, ...side].map(d => token(lines[n - 1], word, d)).join('\n')]])));
+			if (!(yield* meant(v, moves))) continue;
+			const step = { up: -1, down: 1, left: -h, right: h };
+			let c = -1, from = '';
+			run.boards.forEach((b, t) => { if (t && c < 0) for (const x of spots(b, S, g.player)) for (const d of side) if (has(b.subarray(x * S, x * S + S), o) && spots(run.boards[t - 1], S, g.player).includes(x - step[d])) { c = x; from = d; } });
+			return [{ kind: 'from-the-side', text: 'This level can be won by stepping onto the ' + name(o) + (c >= 0 ? ' at ' + words(c, h) : '') + ' from the side. The rule on line ' + n + ' only stops the player going ' + word + '. Add the same rule for ' + side.join(' and for ') + ' to close it.' + press(text), moves: text, cells: c >= 0 ? [place1(c)] : [] }];
+		}
+		// Something the maker says can't be done, that this answer does.
+		for (const q of promises(source)) {
+			if (left < 300) break;
+			const idOf = x => state.idDict.indexOf(x.key || String(x.name).toLowerCase()), mask = L => { const m = new Int32Array(S); for (const x of L) { const i = idOf(x); if (i >= 0) m[i >> 5] |= 1 << (i & 31); } return m; };
+			// "against an arrow", "without the key": only sometimes forbidden. Not judged.
+			if (/\b(against|from|unless|without|until|till|while|when|if|before|after|except|once|alone|twice|both|together|sideways|back(wards)?|up|down|left|right|yet|first|still|again|only)\b/i.test(q.said) || String(q.said).length > 90) continue;
+			const keep = q.act === 'confine', who = mask(keep ? q.what : q.who), what = mask(keep ? q.by : q.what);
+			// A rule that already stops the one at the other, in some way: the maker thought of it.
+			const about1 = (x, m) => meets(x.present, m) || x.any.some(a => meets(a, m));
+			if (!keep && info.used.some(r => r.cells.some(x => about1(x, who) && x.writes && x.needs.some(([l]) => x.writes.layers.includes(l) && !x.writes.moves.some(z => z[0] === l))) && r.cells.some(x => about1(x, what)))) continue;
+			let c = -1;
+			run.boards.forEach((b, t) => {
+				if (!t || c >= 0) return;
+				const was = spots(run.boards[t - 1], S, who), on = spots(run.boards[t - 1], S, what);
+				for (const x of spots(b, S, who)) if (!was.includes(x) && (keep ? !on.includes(x) && was.some(y => on.includes(y)) : on.includes(x))) c = x;
+			});
+			if (c < 0) continue;
+			const after = Math.max(0, ...g.rules.filter(r => !r.late).map(r => r.line)) || Math.min(...g.rules.map(r => r.line)) - 1;
+			if (!(after > 0) || !isFinite(after)) continue;
+			const more = [];
+			for (const a of keep ? q.what : q.who) if (keep) more.push('[ > ' + a.name + ' | ' + q.by.map(x => 'no ' + x.name).join(' ') + ' ] -> [ ' + a.name + ' | ]');
+				else for (const x of q.what) more.push('[ > ' + a.name + ' | ' + x.name + ' ] -> [ ' + a.name + ' | ' + x.name + ' ]');
+			yield;
+			if (!(yield* meant(variant(swap(new Map([[after, [lines[after - 1], ...more].join('\n')]]))), moves))) continue;
+			const A = (keep ? q.what : q.who).map(x => x.name)[0], B = (keep ? q.by : q.what).map(x => x.name)[0];
+			return [{ kind: 'said-not-done', text: 'You wrote: "' + String(q.said).trim() + '". But this level can be won with the "' + A + '" going ' + (keep ? 'off' : 'onto') + ' the "' + B + '", at ' + words(c, h) + ': no rule stops it.' + press(text), moves: text, cells: [place1(c)] }];
+		}
+
+		// 5. Something in the way that is dealt with, and that a longer way goes round.
+		for (const o of kinds) {
+			if (left < 500 || notes.length || !amount(level.objects, o) || amount(level.objects, o) > most || walls.includes(o) || goal(o)) continue;
+			if (!meets(g.layerMask[g.layerOf[o]], g.player) || !run.boards.some((b, t) => t && spots(run.boards[t - 1], S, only(S, o)).some(c => !has(b.subarray(c * S, c * S + S), o)))) continue;
+			if (!wrote.mentions(o) || wrote.optional(o)) continue;
+			const r = yield* solve(level, 500, { avoid: [o] });
+			if (r.status !== 'won') continue;
+			const at = spots(level.objects, S, only(S, o)), shut = without(level, S, g.layerMask[g.layerOf[o]], at);
+			if (walls.length) for (const x of at) shut.objects[x * S + (walls[0] >> 5)] |= 1 << (walls[0] & 31);
+			const c = yield* gapIn(shut, play(level, r.movesDetail).boards);
+			return [{ kind: 'way-round', text: 'There is a way to win this level in ' + r.moves.length + ' moves that goes round the ' + name(o) + ' and leaves it as it is' + (c >= 0 ? ', through ' + words(c, h) : '') + '.' + press(r.moves), moves: r.moves, cells: c >= 0 ? [place1(c)] : [] }];
+		}
+
+		// 6. Over much sooner than the level before it.
 		if (earlier.length && result.shortest && moves.length <= 6 && left >= 300) {
 			const before = yield* solve(state.levels[earlier[earlier.length - 1]], 600);
 			if (before.status === 'won' && before.shortest && before.moves.length >= 12 && moves.length * 4 <= before.moves.length)

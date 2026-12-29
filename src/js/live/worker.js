@@ -11,7 +11,7 @@ var LIVE_FILES = [
 	'storagewrapper.js', 'globalVariables.js', 'debug.js', 'font.js', 'rng.js', 'riffwave.js', 'sfxr.js',
 	'codemirror/stringstream.js', 'colors.js', 'engine.js', 'parser.js', 'compiler.js', 'soundbar.js',
 ];
-var LIVE_OPTIONAL = ['live/fast_engine.js', 'live/solver.js', 'live/insight.js', 'live/explain.js', 'live/exercises.js'];
+var LIVE_OPTIONAL = ['live/fast_engine.js', 'live/solver.js', 'live/insight.js', 'live/explain.js', 'live/exercises.js', 'live/history.js'];
 
 // What the engine files expect to find and the checker has no use for.
 var lastDownTarget = null, canvas = null, forceRegenImages = false;
@@ -242,9 +242,13 @@ var LiveWorker = (function () {
 			return all ? function (o, i) { for (var w = 0; w < S; w++) if ((o[i * S + w] & d[w]) !== d[w]) return false; return true; }
 				: function (o, i) { for (var w = 0; w < S; w++) if (o[i * S + w] & d[w]) return true; return false; };
 		};
+		// What the rules can move at all: "all crate on target" and "all target on crate"
+		// ask for the same thing, and it is always the crate that has to get somewhere.
+		var info = LiveSolver.readLevel(LiveSolver.readGame(state), first, program.inputs), can = info.movers;
+		var moves = function (vec) { return !!vec && Array.prototype.some.call(vec.data, function (v, i) { return v & can[i]; }); };
 		var goals = state.winconditions.map(function (c) {
 			var words = (lines[c[3] - 1] || '').replace(/\(.*?\)|\/\/.*$/g, '').trim().toLowerCase().split(/\s+/);
-			var g = { kind: c[0], a: test(c[1], c[4]), b: test(c[2], c[5]), nameA: words[1] || 'thing', nameB: words[2] === 'on' ? words[3] : null,
+			var g = { kind: c[0], a: test(c[1], c[4]), b: test(c[2], c[5]), movesA: moves(c[1]), movesB: moves(c[2]), nameA: words[1] || 'thing', nameB: words[2] === 'on' ? words[3] : null,
 				leftA: new Uint8Array(n), leftB: new Uint8Array(n), met: new Uint8Array(n), best: 0, total: 0 };
 			for (var i = 0; i < n; i++) if (g.a(first, i)) g.total++;
 			return g;
@@ -301,18 +305,21 @@ var LiveWorker = (function () {
 				if (stuckA.length) out.push({ text: 'The ' + g.nameA + ' at ' + place(stuckA[0]) + ' can never be cleared away.', cells: stuckA.map(cell) });
 				return;
 			}
-			if (!g.nameB || g.kind !== 1) return;
-			// "All crate on target" and "all target on crate" ask for the same thing:
-			// whichever of the two ever moves is the one to talk about moving.
-			var bMoves = startB > stuckB.length || stuckB.some(function (i) { return !g.a(first, i); }) && never.length === g.total;
-			var aMoves = false;
-			for (var k = 0; k < n; k++) if (g.a(first, k) && g.leftA[k]) aMoves = true;
-			if (never.length) {
-				if (aMoves) out.push({ text: 'The ' + g.nameA + ' at ' + place(never[0]) + ' can never be moved from there.', cells: never.map(cell) });
-				else out.push({ text: 'No ' + g.nameB + ' can ever get to the ' + g.nameA + ' at ' + place(never[0]) + '.', cells: never.map(cell) });
-			}
-			if (bMoves && !aMoves && stuckB.length && stuckB.length < 4)
-				out.push({ text: 'The ' + g.nameB + ' at ' + place(stuckB[0]) + ' can never be moved from there.', cells: stuckB.map(cell) });
+			if (!g.nameB) return;
+			var one = function (name) { return name === 'player' ? 'The player' : 'No ' + name; };
+			var reached = g.met.some(Boolean), placesB = [];
+			for (var k = 0; k < n; k++) if (g.b(first, k)) placesB.push(k);
+			if (g.kind === 1 && never.length && g.movesA)
+				out.push({ text: 'The ' + g.nameA + ' at ' + place(never[0]) + ' can never be moved from there.', cells: never.map(cell) });
+			else if (g.kind === 1 && never.length && g.movesB)
+				out.push({ text: one(g.nameB) + ' can ' + (g.nameB === 'player' ? 'never' : 'ever') + ' get to the ' + g.nameA + ' at ' + place(never[0]) + '.', cells: never.map(cell) });
+			// Free to move, but never to where it is wanted.
+			else if (!reached && g.movesA && !g.movesB && placesB.length)
+				out.push({ text: one(g.nameA) + ' can ' + (g.nameA === 'player' ? 'never' : 'ever') + ' get to ' + (placesB.length > 1 ? 'any ' + g.nameB : 'the ' + g.nameB + ' at ' + place(placesB[0])) + '.', cells: placesB.map(cell) });
+			// The things to be moved there, where some are stuck.
+			if (g.kind === 1 && g.movesB && !g.movesA && startB <= g.total && stuckB.length && stuckB.length < 4)
+				out.unshift({ text: 'The ' + g.nameB + ' at ' + place(stuckB[0]) + ' can never be moved from there.', cells: stuckB.map(cell) });
+			if (g.kind !== 1) return;
 			if (!never.length && g.total > 1 && g.best < g.total)
 				out.push({ text: 'At best, ' + g.best + ' of the ' + g.total + ' can be done at the same time ("all ' + g.nameA + ' on ' + g.nameB + '").', cells: [] });
 		});
@@ -332,6 +339,13 @@ var LiveWorker = (function () {
 			if (game && typeof LiveExplain !== 'undefined') {
 				try { out.list = (LiveExplain.explain(game.source, game.compiled, { compile: compileSource, budget: inWorker ? m.budget || 1500 : 120 }) || []).slice(0, 10); }
 				catch (e) { out.failed = String(e && e.message || e); }
+			}
+		} else if (m.what === 'undo') {
+			if (game && typeof LiveHistory !== 'undefined') {
+				checking = { out: out, steps: LiveHistory.steps(Object.assign({ after: game.source, compile: compileSource, engine: FastEngine, solver: LiveSolver,
+					errors: game.compiled.errors.map(function (e) { return e.line; }) }, m.about)) };
+				again();
+				return;
 			}
 		} else if (game && game.program && m.what === 'why') {
 			try { out.list = whyNot(game, levelOf(game, m), m.result && m.result.reason); } catch (e) { out.failed = String(e && e.message || e); }
@@ -363,7 +377,7 @@ var LiveWorker = (function () {
 			try { return steps.next(); } finally { unitTesting = was; compiling = false; }
 		} };
 	}
-	// Looking for shortcuts and trying an exercise take a while, so they go in steps and can be stopped.
+	// Looking for shortcuts or for what broke it, and trying an exercise, take a while, so they go in steps and can be stopped.
 	function look() {
 		var c = checking;
 		if (!c) return;

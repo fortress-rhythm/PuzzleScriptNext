@@ -71,7 +71,7 @@ var LiveSolver = (function () {
 						}
 					}
 					w.gone = new Int32Array(S); w.made = new Int32Array(S);
-					for (let k = 0; k < S; k++) { w.gone[k] = clear[k] & before[k] & ~(set[k] & present[k]); w.made[k] = set[k] & ~present[k]; }
+					for (let k = 0; k < S; k++) { w.gone[k] = clear[k] & before[k] & ~(set[k] & ~w.pick[k] & present[k]); w.made[k] = set[k] & ~present[k]; }
 					cell.writes = w;
 				}
 				cells.push(cell);
@@ -338,7 +338,7 @@ var LiveSolver = (function () {
 	function losesClass(info, mask) {
 		for (const r of info.live) for (const c of r.cells) {
 			const w = c.writes;
-			if (w && meets(and(w.gone, info.possible), mask) && !(meets(w.set, mask))) {
+			if (w && meets(and(w.gone, info.possible), mask) && !meets(minus(w.set, w.pick), mask)) {
 				return true;
 			}
 		}
@@ -1706,10 +1706,10 @@ var LiveSolver = (function () {
 			return this.finished;
 		}
 		// Has every outcome of every move been looked at, with nothing guessed?
+		// Not with the mouse: clicks can do things the shortcuts taken here do not know of.
 		exact() {
-			return !this.avoid && this.info.exact && !(this.random.draws && this.info.chancy) && !(this.seen & (F.GOTO | F.LINK | F.LOOPED))
-				&& !((this.seen & F.RESTART) && (this.seen & F.CHECKPOINT))
-				&& this.g.mouse.drag === undefined && this.g.mouse.rdrag === undefined;
+			return !this.hasMouse && !this.avoid && this.info.exact && !(this.random.draws && this.info.chancy) && !(this.seen & (F.GOTO | F.LINK | F.LOOPED))
+				&& !((this.seen & F.RESTART) && (this.seen & F.CHECKPOINT));
 		}
 		finish(status, reason, shortest) { this.finished = true; this.status = status; this.reason = reason || undefined; this.shortest = !!shortest; }
 		result() {
