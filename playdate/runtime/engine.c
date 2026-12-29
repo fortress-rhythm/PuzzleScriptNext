@@ -331,8 +331,24 @@ static const uint32_t *bandOf(int y0, int y1) { // the cells of rows y0 to y1 - 
 	for (uint32_t x = 0, i = (uint32_t)y0, n; x < (uint32_t)G.w; x++, i += (uint32_t)G.hgt - (uint32_t)(y1 - y0)) for (n = (uint32_t)(y1 - y0); n;) { uint32_t o = i & 31, m = 32 - o < n ? 32 - o : n; b[i >> 5] |= (m == 32 ? NONE : (1u << m) - 1) << o; i += m; n -= m; }
 	return b;
 }
+// What a row without gaps puts and takes away: where all of the first is there and nothing of the second, it changes nothing.
+typedef struct { Layer add[MAX_LAYERS], del[MAX_LAYERS]; uint32_t nAdd, nDel, fresh; } Work; // fresh: it adds something no cell has
+static int makeWork(const uint32_t *row, int d, Work *k) { // 0 if there is too much of it
+	k->nAdd = k->nDel = k->fresh = 0;
+	for (uint32_t j = 0; j < (row[0] & 255); j++) {
+		const uint32_t *q = D + row[2 + j], *e = D + q[1]; int off = (int)j * d; if (!q[1]) continue;
+		for (uint32_t t = e[0]; t; t--) { const uint32_t *c = e + 1 + t * 3; uint32_t base = c[0] * 32;
+			if (c[2] & ~have[c[0]]) k->fresh = NONE;
+			for (uint32_t x = c[2] & have[c[0]]; x; x &= x - 1) { if (k->nAdd == MAX_LAYERS) return 0; k->add[k->nAdd++] = layer(base + (uint32_t)__builtin_ctz(x), off); }
+			for (uint32_t x = c[1] & ~c[2] & have[c[0]]; x; x &= x - 1) { if (k->nDel == MAX_LAYERS) return 0; k->del[k->nDel++] = layer(base + (uint32_t)__builtin_ctz(x), off); }
+		}
+	}
+	return 1;
+}
+static inline uint32_t toDo(const Work *k, int z) { uint32_t v = k->fresh; for (uint32_t j = 0; j < k->nAdd; j++) v |= ~peek(k->add + j, z); for (uint32_t j = 0; j < k->nDel; j++) v |= peek(k->del + j, z); return v; }
+static int skipDone; // set for a rule with ALONE: leave out matches that would change nothing
 static uint32_t matchRow(const uint32_t *row, uint32_t dir, int global, const uint32_t *best) {
-	uint32_t start = arenaTop, cells = row[0] & 255, gaps = row[0] >> 8 & 255;
+	uint32_t start = arenaTop, cells = row[0] & 255, gaps = row[0] >> 8 & 255; Work work; int skip = skipDone;
 	const uint32_t *pat = row + 2; int h = G.hgt, w = G.w, len = (int)cells;
 	int x0 = 0, x1 = w, y0 = 0, y1 = h, d = dir == 1 ? -1 : dir == 2 ? 1 : dir == 4 ? -h : h;
 	if (G.meta[M_LOCAL_RADIUS] != NONE && !global && !gaps) {
@@ -373,7 +389,8 @@ static uint32_t matchRow(const uint32_t *row, uint32_t dir, int global, const ui
 				if (best) { uint32_t v = 0; for (uint32_t j = 0; j < nRare; j++) v |= peek(rare + j, z); m &= v; }
 				for (uint32_t t = 0, j = 0; t < nEnds && m; t++) { uint32_t v = 0; for (; j < ends[t]; j++) v |= peek(need + j, z); m &= v; }
 				uint32_t two = m & (m - 1); if (two & (two - 1)) { // crowded: settle what is left in bulk too
-					if (!known) { makeRest(pat, gaps ? row[0] >> 16 & 255 : cells, d, &rest); known = 1; }
+					if (!known) { makeRest(pat, gaps ? row[0] >> 16 & 255 : cells, d, &rest); known = 1; if (skip == 1) skip = makeWork(row, d, &work) * 2; }
+					if (skip == 2 && !(m &= toDo(&work, z))) continue;
 					for (uint32_t j = 0; j < rest.nNone && m; j++) m &= ~peek(rest.none + j, z);
 					for (uint32_t t = 0, j = 0; t < rest.nEnds && m; t++) { uint32_t v = 0; for (; j < rest.ends[t]; j++) v |= peek(rest.any + j, z); m &= v; }
 					sure = all && rest.all;
@@ -400,16 +417,13 @@ static __attribute__((noinline)) int idle(const uint32_t *r) {
 		const uint32_t *row = D + r[3 + k], *f = D + row[1]; int len = (int)(row[0] & 255), x0 = dir == 4 ? len - 1 : 0, x1 = dir == 8 ? G.w - len + 1 : G.w;
 		if (x0 >= x1) return 1;
 		if (dir < 4 && len > h) return 1;
-		Layer need[MAX_LAYERS], none[MAX_LAYERS], add[MAX_LAYERS], del[MAX_LAYERS]; uint8_t ends[MAX_LAYERS]; uint32_t nNeed = 0, nEnds = 0, nNone = 0, nAdd = 0, nDel = 0, fresh = 0; // fresh: it adds something no cell has
+		Layer need[MAX_LAYERS], none[MAX_LAYERS]; Work work; uint8_t ends[MAX_LAYERS]; uint32_t nNeed = 0, nEnds = 0, nNone = 0;
+		if (!makeWork(row, d, &work)) return 0;
+		if (!work.nAdd && !work.nDel && !work.fresh) continue;
 		for (int j = 0; j < len; j++) {
-			const uint32_t *q = D + row[2 + j], *e = D + q[1]; uint32_t n = q[0] & 255; int off = j * d;
-			if (q[1]) for (uint32_t t = e[0]; t; t--) { const uint32_t *c = e + 1 + t * 3; uint32_t base = c[0] * 32;
-				if (c[2] & ~have[c[0]]) fresh = NONE;
-				for (uint32_t x = c[2] & have[c[0]]; x; x &= x - 1) { if (nAdd == MAX_LAYERS) return 0; add[nAdd++] = layer(base + (uint32_t)__builtin_ctz(x), off); }
-				for (uint32_t x = c[1] & ~c[2]; x; x &= x - 1) { uint32_t id = base + (uint32_t)__builtin_ctz(x); if (!cnt[id].n) continue; if (nDel == MAX_LAYERS) return 0; del[nDel++] = layer(id, off); } }
+			const uint32_t *q = D + row[2 + j]; uint32_t n = q[0] & 255; int off = j * d;
 			for (q += 2; n; n--, q += 3) for (uint32_t x = q[1] & ~q[2]; x && nNone < MAX_LAYERS; x &= x - 1) { uint32_t id = q[0] * 32 + (uint32_t)__builtin_ctz(x); if (cnt[id].n) none[nNone++] = layer(id, off); }
 		}
-		if (!nAdd && !nDel && !fresh) continue;
 		for (uint32_t nf = *f++; nf; nf--, f += 2 + f[1]) if (f[0] != NONE && nNeed + f[1] <= MAX_LAYERS) { for (uint32_t j = 0; j < f[1]; j++) if (cnt[f[2 + j]].n) need[nNeed++] = layer(f[2 + j], (int)f[0] * d); ends[nEnds++] = (uint8_t)nNeed; }
 		const uint32_t *fits = dir < 4 && len > 1 ? dir == 1 ? bandOf((int)len - 1, G.hgt) : bandOf(0, G.hgt - (int)len + 1) : 0;
 		for (int z = x0 * h >> 5, last = (x1 * h - 1) >> 5; z <= last; z++) {
@@ -418,9 +432,7 @@ static __attribute__((noinline)) int idle(const uint32_t *r) {
 			if (!m) continue;
 			if (z == last && (x1 * h & 31)) m &= (1u << (x1 * h & 31)) - 1;
 			if (z == x0 * h >> 5) m &= NONE << (x0 * h & 31);
-			v = fresh; for (uint32_t j = 0; j < nAdd; j++) v |= ~peek(add + j, z);
-			for (uint32_t j = 0; j < nDel; j++) v |= peek(del + j, z);
-			m &= v; for (uint32_t j = 0; j < nNone && m; j++) m &= ~peek(none + j, z);
+			m &= toDo(&work, z); for (uint32_t j = 0; j < nNone && m; j++) m &= ~peek(none + j, z);
 			if (m) return 0;
 		}
 	}
@@ -590,7 +602,7 @@ static void queueCommands(const uint32_t *r) { // Rule.queueCommands
 }
 
 // ---------------------------------------------------------------- rule groups
-enum { CHANGED = 1, NOISY = 2, MAY_IDLE = 4, LOCAL = 8, SINGLE = 16, PLAIN = 32, ALIKE = 64 }; // NOISY: did something a second try could do again, such as queue a command. MAY_IDLE: see idle(). LOCAL: see matchNear(). SINGLE: see replaceCells(). PLAIN: see applyRow(). ALIKE: needs the same objects as the rule before it in the group
+enum { CHANGED = 1, NOISY = 2, MAY_IDLE = 4, LOCAL = 8, SINGLE = 16, PLAIN = 32, ALIKE = 64, ALONE = 128 }; // NOISY: did something a second try could do again, such as queue a command. MAY_IDLE: see idle(). LOCAL: see matchNear(). SINGLE: see replaceCells(). PLAIN: see applyRow(). ALIKE: needs the same objects as the rule before it in the group. ALONE: applying it in one place cannot give an overlapping match something to do
 static int wouldChange(uint32_t q, uint32_t i) { // without randomness
 	const uint32_t *p = D + q, *c = G.cell + i * G.s; if (!q) return 0;
 	for (uint32_t n = p[0]; n; n--, p += 3) if (((c[p[4]] & ~p[5]) | p[6]) != c[p[4]]) return 1;
@@ -616,14 +628,16 @@ static __attribute__((noinline)) uint32_t matchNear(const uint32_t *r, const Kno
 			if (x < x0 || y < y0 || ex < x0 || ey < y0 || x >= x1 || ex >= x1 || y >= y1 || ey >= y1 || (picked[i >> 5] >> (i & 31) & 1)) continue;
 			while (c < len && cellMatches(row[2 + c], (uint32_t)((int)i + (int)c * d))) c++;
 			if (c < len) continue;
+			if (k->first & ALONE) active = 0;
 			for (c = 0; c < len && !active; c++) active = wouldChange(D[row[2 + c] + 1], (uint32_t)((int)i + (int)c * d));
+			if (k->first & ALONE && !active) continue;
 			picked[i >> 5] |= 1u << (i & 31); found++; pushMatch(i, 0, 0);
 		}
-		if (active && len > 1) for (; grown < found && !full; grown++) for (uint32_t c = 0; c < len; c++) NEAR((uint32_t)(arena[start + grown].i + (int)c * d));
+		if (active && len > 1 && !(k->first & ALONE)) for (; grown < found && !full; grown++) for (uint32_t c = 0; c < len; c++) NEAR((uint32_t)(arena[start + grown].i + (int)c * d));
 	}
 	while (n) seen[near[--n] >> 5] = 0;
 	for (uint32_t m = 0; m < found; m++) picked[arena[start + m].i >> 5] = 0;
-	if (full || !active) { arenaTop = start; return full ? NONE : 0; }
+	if (full || (k->first & ALONE ? !found : !active)) { arenaTop = start; return full ? NONE : 0; }
 	for (uint32_t j = start + 1; j < arenaTop; j++) { Match v = arena[j]; uint32_t q = j; for (; q > start && arena[q - 1].i > v.i; q--) arena[q] = arena[q - 1]; arena[q] = v; }
 	if (dir > 2 && found > 1) byLine(start, found);
 	return found;
@@ -641,9 +655,9 @@ static int tryApply(const uint32_t *rule, Known *k, Stuck *s) { // Rule.tryApply
 		if (!m.count[0]) { k->tried = k->still = now; return 0; }
 	}
 	if (m.count[0] == NONE) {
-		if (k->first & MAY_IDLE && k->count > 3 && idle(r)) { k->tried = k->still = now; return 0; } // worth asking only after a try with several matches
-		k->count = 0;
-		if (!findMatches(r, &m, k, s, 0)) { arenaTop = mark; k->tried = k->still = now; return 0; }
+		if ((k->first & (MAY_IDLE | ALONE)) == MAY_IDLE && k->count > 3 && idle(r)) { k->tried = k->still = now; return 0; } // worth asking only after a try with several matches
+		k->count = 0; skipDone = (k->first & ALONE) != 0; int any = findMatches(r, &m, k, s, 0); skipDone = 0;
+		if (!any) { arenaTop = mark; k->tried = k->still = now; return 0; }
 	}
 	k->count = m.count[0]; for (uint32_t i = 1; i < m.n; i++) k->count *= m.count[i];
 	if (k->first & SINGLE) res = replaceCells(D[D[r[3] + 2] + 1], arena + m.start[0], m.count[0]);
@@ -1244,6 +1258,14 @@ static uint32_t putReads(const uint32_t *mask, uint32_t at, int write) {
 	if (write) readPool[at] = n;
 	return at + 1 + n * 2;
 }
+static int standsAlone(const uint32_t *row) { // a cell where one place of the row has nothing left to do: does it stay so when another place writes there?
+	uint32_t len = row[0] & 255;
+	for (uint32_t a = 0; a < len; a++) for (uint32_t b = 0; b < len; b++) {
+		uint32_t p = D[row[2 + a] + 1], q = D[row[2 + b] + 1]; if (a == b || !p || !q) continue;
+		for (uint32_t i = 0; i < D[p]; i++) for (uint32_t j = 0; j < D[q]; j++) { const uint32_t *x = D + p + 4 + i * 3, *y = D + q + 4 + j * 3; if (x[0] == y[0] && ((x[1] & ~x[2] & y[2]) | (x[2] & y[1] & ~y[2]))) return 0; }
+	}
+	return 1;
+}
 static int makeKnown(void) { // which parts of a cell each rule and group depends on
 	quietTrial = 1;
 	const uint32_t sets[2] = { H->early, H->late }; uint32_t ng[2], nr[2] = { 0, 0 }, nb[2], at = 0;
@@ -1279,7 +1301,8 @@ static int makeKnown(void) { // which parts of a cell each rule and group depend
 					for (; any; any--) for (n = *p++; n; n--, p += 2) mask[p[0]] |= p[1];
 				}
 				for (uint32_t w = 0; w < G.s; w++) all[w] |= mask[w];
-				known[k].rule[ri].first = (noisy ? NOISY : (sure ? 0 : MAY_IDLE) | (plain ? LOCAL : 0)) | (single ? SINGLE : 0) | (easy ? PLAIN : 0); 
+				int alone = !noisy && easy && (D[r[3]] & 255) <= 4 && standsAlone(D + r[3]);
+				known[k].rule[ri].first = (alone ? ALONE : 0) | (noisy ? NOISY : (sure ? 0 : MAY_IDLE) | (plain ? LOCAL : 0)) | (single ? SINGLE : 0) | (easy ? PLAIN : 0); 
 				memset(want[j & 1], 0, G.s * 4); for (uint32_t q = 0; q < r[0] >> 24; q++) { const uint32_t *f = D + D[r[3 + q] + 1]; for (uint32_t c = *f++; c; c--, f += 2 + f[1]) if (f[1] == 1) want[j & 1][f[2] >> 5] |= 1u << (f[2] & 31); }
 				if (j && !memcmp(want[0], want[1], G.s * 4)) known[k].rule[ri].first |= ALIKE;
 				if (j && !memcmp(mask, last, G.s * 4)) known[k].rule[ri].reads = known[k].rule[ri - 1].reads; else { known[k].rule[ri].reads = at; at = putReads(mask, at, write); memcpy(last, mask, sizeof last); kinds++; } // those of the directions of a rule are the same
