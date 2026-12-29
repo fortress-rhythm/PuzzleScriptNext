@@ -6,7 +6,8 @@ Game G;
 #define D G.d
 #define H G.h
 #define LOOP_LIMIT 200
-#define APART __attribute__((cold, noinline)) // rare code, kept away from the common paths: the device's code cache may be only 4 KB
+#define APART __attribute__((cold, noinline)) // rare code, kept away from the common path
+#define HOT __attribute__((hot)) // kept together, so that a loop over them fits a cache of 4 KBs: the device's code cache may be only 4 KB
 
 // ---------------------------------------------------------------- memory
 static void *zalloc(size_t n) { void *p = pl_alloc(n ? n : 4); if (p) memset(p, 0, n); return p; }
@@ -134,10 +135,11 @@ typedef struct { uint32_t at; uint16_t id, cell; } Stuck;
 static struct { Known *group, *rule, *block; Stuck *gs, *rs; } known[2]; // block: BLOCK groups in a row, with no loop among them if "first" is set
 #define BLOCK 32
  static uint32_t nKnown, nStuck; static uint32_t *readPool;
+static void forgetLists(void);
 static void forgetAll(void) { for (uint32_t i = 0; i < nStuck; i++) if (known[0].gs[i].cell != NOWHERE) known[0].gs[i].id = 0;
 	for (uint32_t i = 0; i < nKnown; i++) known[0].group[i].still = known[0].group[i].tried = 0;
 	if (G.cell) { memset(wordAt, 0, G.s * 4); memset(cellAt, 0, (size_t)G.n * 4); for (uint32_t i = 0; i < G.s * 32; i++) cnt[i].at = 0; }
-	now = forgot = 1;
+	now = forgot = 1; forgetLists();
 }
 // If every rule of a group lacks something, the group can wait until one of those things appears. They are kept after its "reads".
 static inline int groupLacks(const Known *k) { const uint32_t *r = readPool + k->reads, *m; uint32_t n = *r++; for (m = r + n * 2; n; n--, r += 2) if (have[r[0]] & *m++) return 0; return 1; }
@@ -230,12 +232,13 @@ static int firstPlayer; // playerPositions[0] as of the start of applyRules
 static void setLocal(void) { // with local_radius, what a rule can match also depends on where the player is
 	static uint32_t was = NONE; uint32_t r = G.meta[M_LOCAL_RADIUS]; int p = firstPlayer;
 	if (r != NONE) firstPlayer = ps_player();
-	if (r != was || (r != NONE && p != firstPlayer)) { was = r; forgot = ++now; }
+	if (r != was || (r != NONE && p != firstPlayer)) { was = r; forgot = ++now; changes[now % LOG].bits = 0; changes[now % LOG].cell = 0; } // no change, only a time
 }
 
 static inline int missing(const uint32_t *f) { for (uint32_t k = f[1], j = 0; j < k; j++) if (cnt[f[2 + j]].n) return 0; return 1; } // f: a filter entry
 // Returns the entry of the filter that nothing on the board meets, or 0 and in "best" the one that fewest cells do.
-static const uint32_t *filterFails(const uint32_t *f, const uint32_t **best) {
+static uint32_t fewest; // how many cells have what the entry in "best" asks for, NONE without one
+static HOT const uint32_t *filterFails(const uint32_t *f, const uint32_t **best) {
 	uint32_t n = *f++, least = NONE; *best = 0;
 	for (; n; n--) {
 		uint32_t k = f[1], sum = 0; for (uint32_t j = 0; j < k; j++) sum += cnt[f[2 + j]].n;
@@ -243,7 +246,7 @@ static const uint32_t *filterFails(const uint32_t *f, const uint32_t **best) {
 		if (f[0] != NONE && (sum < least || (sum == 1 && k == 1 && least == 1 && cnt[f[2]].at < cnt[(*best)[2]].at))) { least = sum; *best = f; } // of two single cells the quieter one, see "anchor"
 		f += 2 + k;
 	}
-	return 0;
+	fewest = least; return 0;
 }
 typedef struct { const uint32_t *b; uint32_t s; } Layer; // a board seen from "off" cells away
 static inline Layer layer(uint32_t id, int off) { Layer l = { BOARD(id) + (off >> 5), (uint32_t)off & 31 }; return l; }
@@ -436,19 +439,52 @@ static uint32_t matchOne(const uint32_t *row, uint32_t dir, int off, uint32_t fr
 	uint32_t i = (uint32_t)((int)from - off * d), c = i; for (uint32_t j = 0; j < cells; j++, c += (uint32_t)d) if (!cellMatches(row[2 + j], c)) { failedAt = c; return 0; }
 	uint32_t top = arenaTop; pushMatch(i, 0, 0); return arenaTop - top;
 }
-static int findMatches(const uint32_t *r, Matches *m, Known *k, Stuck *s) { // Rule.findMatches
-	const uint32_t *best[MAX_ROWS]; uint32_t rows = r[0] >> 24, dir = r[0] & 255; int global = r[0] >> 8 & RULE_GLOBAL;
+// Random groups are often in a loop where each time round changes a cell or two and then needs all matches again.
+// So the matches of their rows are kept, in the engine's order, and only the places a change can matter to are looked at again.
+#define LISTS 16
+#define LISTED 192
+#define IN_LIST 0x80000000u // in Matches.start: the matches are in that one of the lists, not on the arena
+static struct { uint32_t row, dir, at, n; uint16_t cell[LISTED]; } lists[LISTS]; static uint32_t nextList; // at: when it was right, 0 for never
+static void forgetLists(void) { for (uint32_t i = 0; i < LISTS; i++) lists[i].at = 0; }
+static __attribute__((hot, noinline)) uint32_t matchListed(uint32_t q, uint32_t dir, const uint32_t *best, uint32_t *from) { // matchRow for a row without gaps, if there is no local_radius
+	const uint32_t *row = D + q; uint32_t len = row[0] & 255, start = arenaTop, k = 0;
+	while (k < LISTS && (lists[k].row != q || lists[k].dir != dir || !lists[k].at)) k++;
+	if (k < LISTS && now - lists[k].at <= 16) {
+		uint32_t n = lists[k].n; uint16_t *c = lists[k].cell; int dx = dir == 4 ? -1 : dir == 8, dy = dir == 1 ? -1 : dir == 2, d = dx * G.hgt + dy, wide = dir > 2;
+		for (uint32_t t = lists[k].at + 1; t <= now; t++) for (int j = 0; j < (int)len; j++) {
+			int cell = changes[t % LOG].cell, x = xOf[cell] - j * dx, y = yOf[cell] - j * dy, ex = x + (int)(len - 1) * dx, ey = y + (int)(len - 1) * dy;
+			if (x < 0 || y < 0 || ex < 0 || ey < 0 || x >= G.w || ex >= G.w || y >= G.hgt || ey >= G.hgt) continue;
+			uint32_t i = (uint32_t)(cell - j * d), e = 0, p = 0, top = n; while (e < len && cellMatches(row[2 + e], (uint32_t)((int)i + (int)e * d))) e++;
+			while (p < top) { uint32_t mid = (p + top) / 2, a = c[mid]; if (wide ? yOf[a] < y || (yOf[a] == y && a < i) : a < i) p = mid + 1; else top = mid; }
+			int in = p < n && c[p] == i; if (in == (e == len)) continue;
+			if (in) { n--; memmove(c + p, c + p + 1, (n - p) * 2); }
+			else if (n == LISTED) { lists[k].at = 0; return matchRow(row, dir, 1, best); }
+			else { memmove(c + p + 1, c + p, (n - p) * 2); c[p] = (uint16_t)i; n++; }
+		}
+		lists[k].n = n; lists[k].at = now; *from = IN_LIST | k; return n;
+	}
+	uint32_t n = matchRow(row, dir, 1, best); if (k == LISTS) k = nextList++ % LISTS;
+	lists[k].at = 0; if (n > LISTED || cutShort) return n;
+	lists[k].row = q; lists[k].dir = dir; lists[k].n = n; lists[k].at = now; for (uint32_t j = 0; j < n; j++) lists[k].cell[j] = arena[start + j].i;
+	return n;
+}
+static int stillListed(const uint32_t *r, const Matches *m) { // or has another row taken the place of one
+	for (uint32_t k = 0; k < m->n; k++) if (m->start[k] & IN_LIST) { uint32_t l = m->start[k] & ~IN_LIST; if (lists[l].at != now || lists[l].row != r[3 + k] || lists[l].dir != (r[0] & 255)) return 0; }
+	return 1;
+}
+static HOT int findMatches(const uint32_t *r, Matches *m, Known *k, Stuck *s, int list) { // Rule.findMatches. list: see matchListed()
+	const uint32_t *best[MAX_ROWS]; uint32_t few[MAX_ROWS], rows = r[0] >> 24, dir = r[0] & 255; int global = r[0] >> 8 & RULE_GLOBAL;
 	G.rulesTried++; s->id = 0;
-	for (uint32_t i = 0; i < rows; i++) { const uint32_t *f = filterFails(D + D[r[3 + i] + 1], best + i); if (f) { k->lack = (uint32_t)(f - D); noteLack(s, f); return 0; } }
+	for (uint32_t i = 0; i < rows; i++) { const uint32_t *f = filterFails(D + D[r[3 + i] + 1], best + i); if (f) { k->lack = (uint32_t)(f - D); noteLack(s, f); return 0; } few[i] = fewest; }
 	m->n = rows;
 	uint32_t first = 0; // begin with the row whose rarest object is rarest: if it fails, the others need no search
-	if (rows > 1) { uint32_t least = NONE; for (uint32_t i = 0; i < rows; i++) if (best[i]) { uint32_t n = 0; for (uint32_t j = 0; j < best[i][1]; j++) n += cnt[best[i][2 + j]].n; if (n < least) { least = n; first = i; } } }
+	if (rows > 1) { uint32_t least = NONE; for (uint32_t i = 0; i < rows; i++) if (few[i] < least) { least = few[i]; first = i; } }
 	for (uint32_t o = 0; o < rows; o++) { uint32_t i = o ? o - (o <= first) : first; m->start[i] = arenaTop; 
 		const uint32_t *row = D + r[3 + i], *b = best[i];
-		if (b && b[1] == 1 && cnt[b[2]].n == 1 && !(row[0] >> 8 & 255) && G.meta[M_LOCAL_RADIUS] == NONE) {
+		if (b && few[i] == 1 && b[1] == 1 && !(row[0] >> 8 & 255) && G.meta[M_LOCAL_RADIUS] == NONE) {
 			uint32_t from = cnt[b[2]].one; failedAt = from; if ((m->count[i] = matchOne(row, dir, (int)b[0], from))) continue;
 			s->at = now; s->id = (uint16_t)(b[2] + 1); s->cell = (uint16_t)failedAt;
-		} else if ((m->count[i] = matchRow(row, dir, global, b))) continue;
+		} else if ((m->count[i] = list && few[i] > 3 && !(row[0] >> 8 & 255) && G.meta[M_LOCAL_RADIUS] == NONE ? matchListed(r[3 + i], dir, b, m->start + i) : matchRow(row, dir, global, b))) continue;
 		return 0;
 	}
 	G.rulesMatched++;
@@ -606,7 +642,7 @@ static int tryApply(const uint32_t *rule, Known *k, Stuck *s) { // Rule.tryApply
 	if (m.count[0] == NONE) {
 		if (k->first & MAY_IDLE && k->count > 3 && idle(r)) { k->tried = k->still = now; return 0; } // worth asking only after a try with several matches
 		k->count = 0;
-		if (!findMatches(r, &m, k, s)) { arenaTop = mark; k->tried = k->still = now; return 0; }
+		if (!findMatches(r, &m, k, s, 0)) { arenaTop = mark; k->tried = k->still = now; return 0; }
 	}
 	k->count = m.count[0]; for (uint32_t i = 1; i < m.n; i++) k->count *= m.count[i];
 	if (k->first & SINGLE) res = replaceCells(D[D[r[3] + 2] + 1], arena + m.start[0], m.count[0]);
@@ -625,22 +661,23 @@ static int tryApply(const uint32_t *rule, Known *k, Stuck *s) { // Rule.tryApply
 	if (k->first & NOISY) return NOISY;
 	k->still = now; return 0;
 }
-static __attribute__((noinline)) int applyRandomGroup(const uint32_t *rules, uint32_t n, Known *kg, Known *kr, Stuck *hs) { // applyRandomRuleGroup
+static __attribute__((hot, noinline)) int applyRandomGroup(const uint32_t *rules, uint32_t n, Known *kg, Known *kr, Stuck *hs) { // applyRandomRuleGroup
 	uint32_t total = 0, mark = arenaTop, last = NONE, kept = NONE; Matches both[2], *m = both, *keep = both + 1; // on the arena: for each rule that matches, its number and count, then where the one before it is noted
 	for (uint32_t i = 0; i < n; i++) {
 		if (stuck(hs + i)) continue;
 		Known *k = kr + i; int why = hs[i].id; if (!why && k->lack && missing(D + k->lack)) continue;
 		if (why || !unchanged(k)) {
 			uint32_t top = arenaTop; k->lack = 0; k->count = 0; k->still = now;
-			if (findMatches(D + rules[i], m, k, hs + i)) { k->count = 1; for (uint32_t j = 0; j < m->n; j++) k->count *= m->count[j]; Matches *t = keep; keep = m; m = t; kept = i; } else arenaTop = top; // the last matches found stay: often they are the ones drawn from
+			if (findMatches(D + rules[i], m, k, hs + i, 1)) { k->count = 1; for (uint32_t j = 0; j < m->n; j++) k->count *= m->count[j]; Matches *t = keep; keep = m; m = t; kept = i; } else arenaTop = top; // the last matches found stay: often they are the ones drawn from
 		}
 		if (k->count) { uint32_t at = arenaTop; total += k->count; pushMatch(i, k->count & 65535, k->count >> 16); pushMatch(last & 65535, last >> 16, 0); last = at; if (arenaTop != at + 2) { arenaTop = mark; return NOISY; } }
 	}
 	kg->lack = 0; if (!total) { kg->still = now; arenaTop = mark; noteLacks(kg, kr, n); return 0; }
 	uint32_t pick = rngBelow(total), i = 0, upto = total;
 	for (;;) { const Match *e = arena + last; i = e->i; upto -= e->k1 | (uint32_t)e->k2 << 16; if (pick >= upto) break; last = e[1].i | (uint32_t)e[1].k1 << 16; }
-	pick -= upto; if (i == kept) m = keep; else if (!findMatches(D + rules[i], m, kr + i, hs + i)) { arenaTop = mark; return NOISY; }
-	Match t[MAX_ROWS]; for (uint32_t k = 0; k < m->n; k++) { t[k] = arena[m->start[k] + pick % m->count[k]]; pick /= m->count[k]; }
+	pick -= upto; const uint32_t *r = D + rules[i]; if (i == kept) m = keep;
+	if (!(i == kept && stillListed(r, m)) && !(findMatches(r, m, kr + i, hs + i, 1) && stillListed(r, m)) && !findMatches(r, m, kr + i, hs + i, 0)) { arenaTop = mark; return NOISY; }
+	Match t[MAX_ROWS]; for (uint32_t k = 0; k < m->n; k++) { uint32_t q = pick % m->count[k], f = m->start[k]; if (f & IN_LIST) t[k] = (Match){ lists[f & ~IN_LIST].cell[q], 0, 0 }; else t[k] = arena[f + q]; pick /= m->count[k]; }
 	int res = applyAt(D + rules[i], t, 0); arenaTop = mark; queueCommands(D + rules[i]); return res ? CHANGED : NOISY;
 }
 // [ Water ] -> [ random Water ] goes on until every cell happens to draw what it has, or to the limit. When a
@@ -652,7 +689,7 @@ static __attribute__((noinline)) int spin(const uint32_t *r, int left) {
 	ents = p + 4 + p[0] * 3; l = D[H->objLayer + ents[0]]; const uint32_t *lm = D + H->layerMasks + l * G.so;
 	for (uint32_t e = 0; e < ne; e++) { if (D[H->objLayer + ents[e]] != l) return 0; same[e] = (uint8_t)e; for (uint32_t f = 0; f < e; f++) if (ents[f] == ents[e]) { same[e] = (uint8_t)f; break; } }
 	for (uint32_t t = 0; t < p[0]; t++) if (p[4 + t * 3] < G.so && p[6 + t * 3] & lm[p[4 + t * 3]]) return 0;
-	if (!findMatches(r, &m, &k, &s)) { arenaTop = start; return 0; }
+	if (!findMatches(r, &m, &k, &s, 0)) { arenaTop = start; return 0; }
 	uint32_t n = m.count[0]; const Match *at = arena + m.start[0]; uint16_t *has = near;
 	for (uint32_t q = 0; q < n; q++) { // each cell is as this rule left it, but for the draw
 		const uint32_t *c = G.cell + at[q].i * G.s; uint32_t w[64], e = 0; memcpy(w, c, G.s * 4);
