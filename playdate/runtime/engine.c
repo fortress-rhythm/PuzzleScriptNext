@@ -540,6 +540,8 @@ static int wouldChange(uint32_t q, uint32_t i) { // without randomness
 // applying one can give an overlapping one something to do. Returns the number of matches, or NONE to look everywhere.
 static __attribute__((noinline)) uint32_t matchNear(const uint32_t *r, const Known *k) {
 	const uint32_t *row = D + r[3], *reads = readPool + k->reads; uint32_t dir = r[0] & 255, len = row[0] & 255, n = 0, limit = (bw * 3 + 20) / (4 * len) + 1, nr = *reads++, start = arenaTop, found = 0;
+	int x0 = 0, x1 = G.w, y0 = 0, y1 = G.hgt; // where the row's cells may start and end
+	if (k->bound) { if (firstPlayer < 0) return 0; int q = (int)G.meta[M_LOCAL_RADIUS], px = firstPlayer / G.hgt, py = firstPlayer % G.hgt; x0 = px - q > 0 ? px - q : 0; x1 = px + q + 1 < G.w ? px + q + 1 : G.w; y0 = py - q > 0 ? py - q : 0; y1 = py + q + 1 < G.hgt ? py + q + 1 : G.hgt; }
 	int dx = dir == 4 ? -1 : dir == 8, dy = dir == 1 ? -1 : dir == 2, d = dx * G.hgt + dy, active = 0, full = 0;
 	if (limit > (uint32_t)G.n) limit = (uint32_t)G.n;
 	#define NEAR(i) do { uint32_t I = (i), B = 1u << (I & 31); if (!(seen[I >> 5] & B)) { if (n == limit) full = 1; else { seen[I >> 5] |= B; near[n++] = (uint16_t)I; } } } while (0)
@@ -547,7 +549,7 @@ static __attribute__((noinline)) uint32_t matchNear(const uint32_t *r, const Kno
 	for (uint32_t from = 0, grown = 0; from < n && !full;) {
 		for (; from < n; from++) for (int j = 0; j < (int)len; j++) { // every place where the row would cover this cell
 			int x = xOf[near[from]] - j * dx, y = yOf[near[from]] - j * dy, ex = x + (int)(len - 1) * dx, ey = y + (int)(len - 1) * dy; uint32_t i = (uint32_t)(near[from] - j * d), c = 0;
-			if (x < 0 || y < 0 || ex < 0 || ey < 0 || x >= G.w || ex >= G.w || y >= G.hgt || ey >= G.hgt || (picked[i >> 5] >> (i & 31) & 1)) continue;
+			if (x < x0 || y < y0 || ex < x0 || ey < y0 || x >= x1 || ex >= x1 || y >= y1 || ey >= y1 || (picked[i >> 5] >> (i & 31) & 1)) continue;
 			while (c < len && cellMatches(row[2 + c], (uint32_t)((int)i + (int)c * d))) c++;
 			if (c < len) continue;
 			for (c = 0; c < len && !active; c++) active = wouldChange(D[row[2 + c] + 1], (uint32_t)((int)i + (int)c * d));
@@ -568,7 +570,7 @@ static int tryApply(const uint32_t *rule, Known *k, Stuck *s) { // Rule.tryApply
 	const uint32_t *r = D + *rule;
 	uint32_t mark = arenaTop, then = now; Matches m; int res = 0;
 	k->lack = 0; m.count[0] = NONE;
-	if (k->first & LOCAL && k->tried && now - k->tried <= bw + 8 && now - k->tried < LOG) {
+	if (k->first & LOCAL && k->tried && (!k->bound || k->tried >= forgot) && now - k->tried <= bw + 8 && now - k->tried < LOG) {
 		const uint32_t *b = 0, *f = filterFails(D + D[r[3] + 1], &b); uint32_t some = 0;
 		if (f) { k->lack = (uint32_t)(f - D); noteLack(s, f); k->count = 0; k->tried = k->still = now; return 0; }
 		if (b) for (uint32_t j = 0; j < b[1]; j++) some += cnt[b[2 + j]].n;
@@ -1179,7 +1181,7 @@ static int makeKnown(void) { // which parts of a cell each rule and group depend
 				if (r[1]) for (uint32_t c = 0; c < D[r[1]]; c++) { uint32_t t = D[r[1] + 1 + c * 2]; if (t != C_RESTART && t != C_WIN && t != C_AGAIN && t != C_CHECKPOINT && t != C_NOSAVE && t != C_MESSAGE && t != C_GOSUB && t != C_SFX) quietTrial = 0; }
 				 int single = r[0] >> 24 == 1 && (D[r[3]] & 0xffff) == 1 && (r[0] >> 8 & RULE_REPLACES) && !(r[0] >> 16 & 255); int noisy = r[1] || (r[0] >> 16 & 255), sure = !(r[0] >> 8 & RULE_REPLACES), plain = r[0] >> 24 == 1 && !(D[r[3]] >> 8 & 255) ;
 				uint32_t bound = 0; for (uint32_t q = 0; q < r[0] >> 24; q++) if (D[H->meta + M_LOCAL_RADIUS] != NONE && !(r[0] >> 8 & RULE_GLOBAL) && !(D[r[3 + q]] >> 8 & 255)) bound = 1;
-				if (bound) { known[k].rule[ri].bound = known[k].group[i].bound = 1; plain = 0; }
+				if (bound) { known[k].rule[ri].bound = known[k].group[i].bound = 1; }
 				for (uint32_t q = 0; q < r[0] >> 24; q++) for (uint32_t row = r[3 + q], c = 0; c < (D[row] & 255); c++) {
 					if (D[row] >> 8 & 255 || (D[row] & 255) > 8) sure = 1;
 					const uint32_t *p = D + D[row + 2 + c], *e = D + p[1]; uint32_t n = p[0] & 255, any = p[0] >> 8; if (p[1] && (e[1] || e[2])) noisy = 1;
