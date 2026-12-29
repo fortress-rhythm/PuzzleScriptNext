@@ -484,9 +484,11 @@ static int replaceCell(uint32_t q, uint32_t i, uint32_t rigid) { // CellPattern.
 static int replaceCells(uint32_t q, const Match *m, uint32_t n) { // for a rule of a single cell: matches cannot affect each other
 	const uint32_t *p = D + q; int changed = 0;
 	if (p[1] | p[2]) { for (; n; n--, m++) changed |= replaceCell(q, m->i, 0); return changed; }
+	uint32_t part[64 * 3], np = 0; // without the words where there is nothing to take away or add
+	for (uint32_t k = 0; k < p[0]; k++) { const uint32_t *t = p + 4 + k * 3; if (t[1] & have[t[0]] || t[2]) { part[np * 3] = t[0]; part[np * 3 + 1] = t[1]; part[np++ * 3 + 2] = t[2]; } }
 	for (; n; n--, m++) {
-		const uint32_t *t = p + 4, *c = G.cell + m->i * G.s;
-		for (uint32_t k = p[0]; k; k--, t += 3) { uint32_t w = t[0], O = c[w], V = (O & ~t[1]) | t[2]; if (V == O) continue; changed = 1; if (w < G.so) { sfxMade[w] |= V & ~O; sfxKilled[w] |= O & ~V; if (fxOnMake) noteMade((int)m->i, w, V & ~O, O & ~V); } setWord(m->i, w, V); }
+		const uint32_t *t = part, *c = G.cell + m->i * G.s;
+		for (uint32_t k = np; k; k--, t += 3) { uint32_t w = t[0], O = c[w], V = (O & ~t[1]) | t[2]; if (V == O) continue; changed = 1; if (w < G.so) { sfxMade[w] |= V & ~O; sfxKilled[w] |= O & ~V; if (fxOnMake) noteMade((int)m->i, w, V & ~O, O & ~V); } setWord(m->i, w, V); }
 	}
 	return changed;
 }
@@ -505,7 +507,7 @@ static int applyRow(const uint32_t *r, const Match *m, uint32_t n) { // applyAt 
 		for (uint32_t j = 0; j < len; j++, i += d) {
 			uint32_t q = D[row[2 + j] + 1], *c = G.cell + (uint32_t)i * s; if (!q) continue;
 			const uint32_t *p = D + q, *t = p + 4;
-			for (uint32_t k = p[0]; k; k--, t += 3) { uint32_t w = t[0], O = c[w], V = (O & ~t[1]) | t[2]; if (V == O) continue; changed = 1; if (w < G.so) { sfxMade[w] |= V & ~O; sfxKilled[w] |= O & ~V; if (fxOnMake) noteMade(i, w, V & ~O, O & ~V); } setWord((uint32_t)i, w, V); }
+			for (uint32_t k = p[0]; k; k--, t += 3) { uint32_t w = t[0]; if (!(t[1] & have[w]) && !t[2]) continue; uint32_t O = c[w], V = (O & ~t[1]) | t[2]; if (V == O) continue; changed = 1; if (w < G.so) { sfxMade[w] |= V & ~O; sfxKilled[w] |= O & ~V; if (fxOnMake) noteMade(i, w, V & ~O, O & ~V); } setWord((uint32_t)i, w, V); }
 		}
 	}
 	return changed;

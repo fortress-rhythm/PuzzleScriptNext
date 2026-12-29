@@ -5,7 +5,10 @@
 #define CLOCK_MONOTONIC 0
 #endif
 #define clock_gettime(c, t) memset(t, 0, sizeof *(t))
+#include <string.h>
+#define memset(p, c, n) ((c) == 0xa5 ? (p) : (memset)(p, c, n)) // new memory is filled only to test the engine; the device does not do that
 #include "replay.c"
+#undef memset
 #undef main
 // start-up for qemu's mps2-an500 board (a Cortex-M7): switch the FPU on, then the C library's own start
 void _start(void);
