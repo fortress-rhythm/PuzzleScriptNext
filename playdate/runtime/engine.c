@@ -28,7 +28,7 @@ static Snapshot *undoTop, *spare; static uint32_t undoBytes;
 // shifted reads need no edge cases. Before them, sw words tell which of the bw are not zero.
 static uint32_t *board; static uint32_t bw, sw, stride;
 #define BOARD(id) (board + (id) * stride + sw + 1)
-typedef struct { uint32_t n, at; } Count; static Count *cnt; // for each of those bits: cells that have it, when it last changed
+typedef struct { uint16_t n, one; uint32_t at; } Count; static Count *cnt; // for each of those bits: how many cells have it, these cells xored (so with one cell, that one), when it last changed
 static uint32_t *cellAt;                     // when anything in each cell last changed
 static uint32_t *wordAt, *have;              // for each word of a cell: when anything in it last changed, and the bits some cell has
 #define LOG 2048
@@ -99,7 +99,7 @@ static inline void setWord(uint32_t i, uint32_t w, uint32_t v) {
 	while (x) {
 		uint32_t b = (uint32_t)__builtin_ctz(x); x &= x - 1; uint32_t id = w * 32 + b, *t = board + id * stride, left = t[sw + 1 + wi] ^= bit;
 		if (v >> b & 1) { if (!cnt[id].n++) have[w] |= 1u << b; t[wi >> 5] |= 1u << (wi & 31); } else { if (!--cnt[id].n) have[w] &= ~(1u << b); if (!left) t[wi >> 5] &= ~(1u << (wi & 31)); }
-		cnt[id].at = now;
+		cnt[id].at = now; cnt[id].one ^= (uint16_t)i;
 	}
 }
 static void putCells(const uint32_t *objs, const uint32_t *movs) { // the whole board, touching only what differs; no movements if movs is 0
@@ -119,15 +119,23 @@ static inline uint32_t movOf(uint32_t i, uint32_t layer) { return G.cell[i * G.s
 
 // What was learned about each rule and rule group: "still" is the last time it was
 // tried and nothing came of it, and until something it reads changes it can be skipped.
-typedef struct { uint32_t still, reads, first, lack, count, tried; uint16_t bound, anchor, away, unused; } Known; // reads: offset in readPool of {n, {word, mask}...}; first: a group's first rule; for a rule, NOISY, MAY_IDLE, LOCAL and SINGLE.
+typedef struct { uint32_t still, reads, first, lack, count, tried; uint32_t bound; } Known; // reads: offset in readPool of {n, {word, mask}...}; first: a group's first rule; for a rule, NOISY, MAY_IDLE, LOCAL and SINGLE.
 // lack: what a rule was missing altogether the last time (a filter entry); for a group, see groupLacks(). count: matches the last time.
 // tried: when a rule's matches were last looked for and then all applied (0 if never).
-// anchor, away: the last try failed because the only cell with object anchor - 1 needed something else of cell "away". Until one of them changes, it still fails.
 // bound: with local_radius, a rule also depends on where the player is, and what was learned before "forgot" does not hold
-static struct { Known *group, *rule, *block; } known[2]; // block: BLOCK groups in a row, with no loop among them if "first" is set
+// Kept apart because it is looked at most, for each rule and each group: why the last try failed. The only cell
+// with object id - 1 needed something else of "cell"; until one of them changes, it still fails. Or, if cell is
+// NOWHERE, no cell has the object. id is 0 if there is no such simple reason.
+typedef struct { uint32_t at; uint16_t id, cell; } Stuck;
+#define NOWHERE 0xffff
+static struct { Known *group, *rule, *block; Stuck *gs, *rs; } known[2]; // block: BLOCK groups in a row, with no loop among them if "first" is set
 #define BLOCK 32
- static uint32_t nKnown; static uint32_t *readPool;
-static void forgetAll(void) { for (uint32_t i = 0; i < nKnown; i++) known[0].group[i].still = known[0].group[i].tried = 0; if (G.cell) { memset(wordAt, 0, G.s * 4); memset(cellAt, 0, (size_t)G.n * 4); for (uint32_t i = 0; i < G.s * 32; i++) cnt[i].at = 0; } now = forgot = 1; }
+ static uint32_t nKnown, nStuck; static uint32_t *readPool;
+static void forgetAll(void) { for (uint32_t i = 0; i < nStuck; i++) if (known[0].gs[i].cell != NOWHERE) known[0].gs[i].id = 0;
+	for (uint32_t i = 0; i < nKnown; i++) known[0].group[i].still = known[0].group[i].tried = 0;
+	if (G.cell) { memset(wordAt, 0, G.s * 4); memset(cellAt, 0, (size_t)G.n * 4); for (uint32_t i = 0; i < G.s * 32; i++) cnt[i].at = 0; }
+	now = forgot = 1;
+}
 // If every rule of a group lacks something, the group can wait until one of those things appears. They are kept after its "reads".
 static inline int groupLacks(const Known *k) { const uint32_t *r = readPool + k->reads, *m; uint32_t n = *r++; for (m = r + n * 2; n; n--, r += 2) if (have[r[0]] & *m++) return 0; return 1; }
 static __attribute__((noinline)) void noteLacks(Known *kg, const Known *kr, uint32_t n) {
@@ -137,7 +145,7 @@ static __attribute__((noinline)) void noteLacks(Known *kg, const Known *kr, uint
 	for (uint32_t i = 0; i < n; i++) { const uint32_t *f = D + kr[i].lack + 1; for (uint32_t j = *f++, w = 0; j; j--, f++) { while (r[w * 2] != *f >> 5) w = w + 1 < k ? w + 1 : 0; m[w] |= 1u << (*f & 31); } }
 	kg->lack = 1;
 }
-static inline int stuck(const Known *k) { return k->anchor && k->still && cnt[k->anchor - 1].at <= k->still && cellAt[k->away] <= k->still; }
+static inline int stuck(const Stuck *k) { if (!k->id) return 0; const Count *c = cnt + k->id - 1; return k->cell == NOWHERE ? !c->n : c->at <= k->at && cellAt[k->cell] <= k->at; }
 static inline int wordsUnchanged(const Known *k) { // a quicker, coarser test for groups, which read many things
 	const uint32_t *r = readPool + k->reads; if (!k->still || (k->bound && k->still < forgot)) return 0;
 	for (uint32_t n = *r++; n; n--, r += 2) if (wordAt[r[0]] > k->still) return 0;
@@ -289,7 +297,6 @@ static __attribute__((noinline)) void makeRest(const uint32_t *pat, uint32_t cel
 	o->all = 1;
 }
 // When what the row needs is in three cells at most, those are looked at directly.
-static uint32_t failedAt; // the one cell that kept a row from matching, or NONE
 static __attribute__((noinline)) uint32_t matchFew(const uint32_t *row, const uint32_t *best, int d, int horizontal, const int *box) {
 	uint32_t n = 0, start = arenaTop, cells = row[0] & 255; int at[3], key[3], off = (int)best[0] * d;
 	for (uint32_t j = 0; j < best[1]; j++) {
@@ -307,7 +314,7 @@ static __attribute__((noinline)) uint32_t matchFew(const uint32_t *row, const ui
 			}
 		}
 	}
-	for (uint32_t k = 0; k < n; k++) { uint32_t j = 0; for (; j < cells; j++) if (!cellMatches(row[2 + j], (uint32_t)(at[k] + (int)j * d))) { failedAt = (uint32_t)(at[k] + (int)j * d); break; } if (j == cells) pushMatch((uint32_t)at[k], 0, 0); }
+	for (uint32_t k = 0; k < n; k++) { uint32_t j = 0; for (; j < cells; j++) if (!cellMatches(row[2 + j], (uint32_t)(at[k] + (int)j * d))) break; if (j == cells) pushMatch((uint32_t)at[k], 0, 0); }
 	return arenaTop - start;
 }
 
@@ -410,16 +417,28 @@ static __attribute__((noinline)) int idle(const uint32_t *r) {
 #define MAX_ROWS 15
 typedef struct { uint32_t n, start[MAX_ROWS], count[MAX_ROWS]; } Matches;
 
-static int findMatches(const uint32_t *r, Matches *m, Known *k) { // Rule.findMatches
+static uint32_t failedAt; // the cell that kept matchOne from a match
+static inline void noteLack(Stuck *s, const uint32_t *f) { s->id = f[1] == 1 ? (uint16_t)(f[2] + 1) : 0; s->cell = NOWHERE; } // f: a filter entry
+static uint32_t matchOne(const uint32_t *row, uint32_t dir, int off, uint32_t from) { // a row that needs an object only one cell has
+	uint32_t cells = row[0] & 255; int len = (int)cells - 1, x = xOf[from], y = yOf[from], d;
+	if (dir > 2) { d = dir == 4 ? -G.hgt : G.hgt; if (dir == 4) x = G.w - 1 - x; x -= off; if (x < 0 || x + len >= G.w) return 0; }
+	else { d = dir == 1 ? -1 : 1; if (dir == 1) y = G.hgt - 1 - y; y -= off; if (y < 0 || y + len >= G.hgt) return 0; }
+	uint32_t i = (uint32_t)((int)from - off * d), c = i; for (uint32_t j = 0; j < cells; j++, c += (uint32_t)d) if (!cellMatches(row[2 + j], c)) { failedAt = c; return 0; }
+	uint32_t top = arenaTop; pushMatch(i, 0, 0); return arenaTop - top;
+}
+static int findMatches(const uint32_t *r, Matches *m, Known *k, Stuck *s) { // Rule.findMatches
 	const uint32_t *best[MAX_ROWS]; uint32_t rows = r[0] >> 24, dir = r[0] & 255; int global = r[0] >> 8 & RULE_GLOBAL;
-	G.rulesTried++; k->anchor = 0;
-	for (uint32_t i = 0; i < rows; i++) { const uint32_t *f = filterFails(D + D[r[3 + i] + 1], best + i); if (f) { k->lack = (uint32_t)(f - D); return 0; } }
+	G.rulesTried++; s->id = 0;
+	for (uint32_t i = 0; i < rows; i++) { const uint32_t *f = filterFails(D + D[r[3 + i] + 1], best + i); if (f) { k->lack = (uint32_t)(f - D); noteLack(s, f); return 0; } }
 	m->n = rows;
 	uint32_t first = 0; // begin with the row whose rarest object is rarest: if it fails, the others need no search
 	if (rows > 1) { uint32_t least = NONE; for (uint32_t i = 0; i < rows; i++) if (best[i]) { uint32_t n = 0; for (uint32_t j = 0; j < best[i][1]; j++) n += cnt[best[i][2 + j]].n; if (n < least) { least = n; first = i; } } }
 	for (uint32_t o = 0; o < rows; o++) { uint32_t i = o ? o - (o <= first) : first; m->start[i] = arenaTop; 
-		failedAt = NONE; if ((m->count[i] = matchRow(D + r[3 + i], dir, global, best[i]))) continue;
-		if (failedAt != NONE && best[i][1] == 1 && cnt[best[i][2]].n == 1 && !k->bound) { k->anchor = (uint16_t)(best[i][2] + 1); k->away = (uint16_t)failedAt; }
+		const uint32_t *row = D + r[3 + i], *b = best[i];
+		if (b && b[1] == 1 && cnt[b[2]].n == 1 && !(row[0] >> 8 & 255) && G.meta[M_LOCAL_RADIUS] == NONE) {
+			uint32_t from = cnt[b[2]].one; failedAt = from; if ((m->count[i] = matchOne(row, dir, (int)b[0], from))) continue;
+			s->at = now; s->id = (uint16_t)(b[2] + 1); s->cell = (uint16_t)failedAt;
+		} else if ((m->count[i] = matchRow(row, dir, global, b))) continue;
 		return 0;
 	}
 	G.rulesMatched++;
@@ -543,15 +562,15 @@ static __attribute__((noinline)) uint32_t matchNear(const uint32_t *r, const Kno
 	if (dir > 2 && found > 1) byLine(start, found);
 	return found;
 }
-static int tryApply(const uint32_t *rule, Known *k) { // Rule.tryApply
+static int tryApply(const uint32_t *rule, Known *k, Stuck *s) { // Rule.tryApply
 	if (k->lack && missing(D + k->lack)) return 0;
-	if (stuck(k) || unchanged(k)) return 0;
+	if (unchanged(k)) return 0;
 	const uint32_t *r = D + *rule;
 	uint32_t mark = arenaTop, then = now; Matches m; int res = 0;
 	k->lack = 0; m.count[0] = NONE;
 	if (k->first & LOCAL && k->tried && now - k->tried <= bw + 8 && now - k->tried < LOG) {
 		const uint32_t *b = 0, *f = filterFails(D + D[r[3] + 1], &b); uint32_t some = 0;
-		if (f) { k->lack = (uint32_t)(f - D); k->count = 0; k->tried = k->still = now; return 0; }
+		if (f) { k->lack = (uint32_t)(f - D); noteLack(s, f); k->count = 0; k->tried = k->still = now; return 0; }
 		if (b) for (uint32_t j = 0; j < b[1]; j++) some += cnt[b[2 + j]].n;
 		if (!b || some > 3) { m.n = 1; m.start[0] = mark; m.count[0] = matchNear(r, k); } // with so few places to look, looking there is cheaper
 		if (!m.count[0]) { k->tried = k->still = now; return 0; }
@@ -559,7 +578,7 @@ static int tryApply(const uint32_t *rule, Known *k) { // Rule.tryApply
 	if (m.count[0] == NONE) {
 		if (k->first & MAY_IDLE && k->count > 3 && idle(r)) { k->tried = k->still = now; return 0; } // worth asking only after a try with several matches
 		k->count = 0;
-		if (!findMatches(r, &m, k)) { arenaTop = mark; k->tried = k->still = now; return 0; }
+		if (!findMatches(r, &m, k, s)) { arenaTop = mark; k->tried = k->still = now; return 0; }
 	}
 	k->count = m.count[0]; for (uint32_t i = 1; i < m.n; i++) k->count *= m.count[i];
 	if (k->first & SINGLE) res = replaceCells(D[D[r[3] + 2] + 1], arena + m.start[0], m.count[0]);
@@ -577,17 +596,18 @@ static int tryApply(const uint32_t *rule, Known *k) { // Rule.tryApply
 	if (k->first & NOISY) return NOISY;
 	k->still = now; return 0;
 }
-static __attribute__((noinline)) int applyRandomGroup(const uint32_t *rules, uint32_t n, Known *kg, Known *kr) { // applyRandomRuleGroup
-	uint32_t total = 0, mark = arenaTop; Matches m;
+static __attribute__((noinline)) int applyRandomGroup(const uint32_t *rules, uint32_t n, Known *kg, Known *kr, Stuck *hs) { // applyRandomRuleGroup
+	uint32_t total = 0, mark = arenaTop; Matches m; // the rules that match are noted on the arena
 	for (uint32_t i = 0; i < n; i++) {
-		Known *k = kr + i; if ((k->lack && missing(D + k->lack)) || stuck(k)) { k->count = 0; continue; }
-		if (!unchanged(k)) { k->lack = 0; k->count = 0; if (findMatches(D + rules[i], &m, k)) { k->count = 1; for (uint32_t j = 0; j < m.n; j++) k->count *= m.count[j]; } k->still = now; arenaTop = mark; }
-		total += k->count;
+		if (stuck(hs + i)) continue;
+		Known *k = kr + i; if (k->lack && missing(D + k->lack)) continue;
+		if (!unchanged(k)) { uint32_t top = arenaTop; k->lack = 0; k->count = 0; if (findMatches(D + rules[i], &m, k, hs + i)) { k->count = 1; for (uint32_t j = 0; j < m.n; j++) k->count *= m.count[j]; } k->still = now; arenaTop = top; }
+		if (k->count) { total += k->count; pushMatch(i, k->count & 65535, k->count >> 16); }
 	}
 	kg->lack = 0; if (!total) { kg->still = now; noteLacks(kg, kr, n); return 0; }
-	uint32_t pick = rngBelow(total), i = 0;
-	while (pick >= kr[i].count) pick -= kr[i++].count;
-	if (!findMatches(D + rules[i], &m, kr + i)) { arenaTop = mark; return NOISY; }
+	uint32_t pick = rngBelow(total), i = 0, c;
+	for (uint32_t j = mark; j < arenaTop; j++) { i = arena[j].i; c = arena[j].k1 | (uint32_t)arena[j].k2 << 16; if (pick < c) break; pick -= c; }
+	arenaTop = mark; if (!findMatches(D + rules[i], &m, kr + i, hs + i)) { arenaTop = mark; return NOISY; }
 	Match t[MAX_ROWS]; for (uint32_t k = 0; k < m.n; k++) { t[k] = arena[m.start[k] + pick % m.count[k]]; pick /= m.count[k]; }
 	int res = applyAt(D + rules[i], t, 0); arenaTop = mark; queueCommands(D + rules[i]); return res ? CHANGED : NOISY;
 }
@@ -595,12 +615,12 @@ static __attribute__((noinline)) int applyRandomGroup(const uint32_t *rules, uin
 // match stays one whatever is drawn, only the draws matter: this goes through all the loops at once and
 // puts the last result on the board. Returns how many loops it took, 0 if this is no such rule.
 static __attribute__((noinline)) int spin(const uint32_t *r, int left) {
-	uint32_t pat = D[r[3] + 2], ne, l, made = 0, killed = 0, start = arenaTop; const uint32_t *p = D + D[pat + 1], *ents; uint8_t same[32]; Known k = { 0 }; Matches m;
+	uint32_t pat = D[r[3] + 2], ne, l, made = 0, killed = 0, start = arenaTop; const uint32_t *p = D + D[pat + 1], *ents; uint8_t same[32]; Known k = { 0 }; Stuck s; Matches m;
 	ne = p[1]; if (r[1] || !ne || ne > 32 || p[2] || fxOnMake || G.meta[M_LOCAL_RADIUS] != NONE) return 0;
 	ents = p + 4 + p[0] * 3; l = D[H->objLayer + ents[0]]; const uint32_t *lm = D + H->layerMasks + l * G.so;
 	for (uint32_t e = 0; e < ne; e++) { if (D[H->objLayer + ents[e]] != l) return 0; same[e] = (uint8_t)e; for (uint32_t f = 0; f < e; f++) if (ents[f] == ents[e]) { same[e] = (uint8_t)f; break; } }
 	for (uint32_t t = 0; t < p[0]; t++) if (p[4 + t * 3] < G.so && p[6 + t * 3] & lm[p[4 + t * 3]]) return 0;
-	if (!findMatches(r, &m, &k)) { arenaTop = start; return 0; }
+	if (!findMatches(r, &m, &k, &s)) { arenaTop = start; return 0; }
 	uint32_t n = m.count[0]; const Match *at = arena + m.start[0]; uint16_t *has = near;
 	for (uint32_t q = 0; q < n; q++) { // each cell is as this rule left it, but for the draw
 		const uint32_t *c = G.cell + at[q].i * G.s; uint32_t w[64], e = 0; memcpy(w, c, G.s * 4);
@@ -621,11 +641,11 @@ static __attribute__((noinline)) int spin(const uint32_t *r, int left) {
 	for (uint32_t e = 0; e < ne; e++) { if (made >> e & 1) sfxMade[ents[e] >> 5] |= 1u << (ents[e] & 31); if (killed >> e & 1) sfxKilled[ents[e] >> 5] |= 1u << (ents[e] & 31); }
 	arenaTop = start; return any ? left + 1 : loops;
 }
-static int applyGroup(const uint32_t *g, Known *kg, Known *kr) { // applyRuleGroup
+static int applyGroup(const uint32_t *g, Known *kg, Known *kr, Stuck *gs, Stuck *hs) { // applyRuleGroup
 	if ((kg->lack && groupLacks(kg)) || wordsUnchanged(kg)) return 0;
 	uint32_t n = g[1]; const uint32_t *rules = D + g[2];
-	if (g[0]) return applyRandomGroup(rules, n, kg, kr + kg->first);
-	int any = 0, going = 1, loops = 0; int32_t quiet = -1; uint32_t still = 0; kr += kg->first;
+	if (g[0]) { int did = applyRandomGroup(rules, n, kg, kr + kg->first, hs + kg->first); if (n == 1) *gs = did ? (Stuck){ 0 } : hs[kg->first]; return did; }
+	int any = 0, going = 1, loops = 0; int32_t quiet = -1; uint32_t still = 0; kr += kg->first; hs += kg->first; gs->id = 0;
 	while (going) {
 		if (++loops > LOOP_LIMIT) { G.runaway = 1; break; }
 		if (loops == 3 && n == 1 && kr->first & SINGLE) { // it keeps changing things
@@ -633,25 +653,25 @@ static int applyGroup(const uint32_t *g, Known *kg, Known *kr) { // applyRuleGro
 		}
 		going = 0;
 		for (uint32_t i = 0; i < n; i++) {
-			int did = tryApply(rules + i, kr + i);
+			int did = stuck(hs + i) ? 0 : tryApply(rules + i, kr + i, hs + i);
 			if (did) still = 0; else still++;
 			if (did & CHANGED) { if (!(D[rules[i]] >> 8 & RULE_ONCE)) going = 1; quiet = 0; } else quiet++;
 			if (quiet == (int32_t)n) break;
 		}
 		if (going) any = 1;
 	}
-	kg->lack = 0; if (still >= n) { kg->still = now; noteLacks(kg, kr, n); return any; }
+	kg->lack = 0; if (still >= n) { kg->still = now; if (n == 1) *gs = hs[0]; noteLacks(kg, kr, n); return any; }
 	return any ? CHANGED : NOISY;
 }
 static void applyRules(uint32_t set, const uint8_t *ban) { // applyRules
 	const uint32_t *s = D + set, *groups = D + s[1], *loop = D + s[2], *ends = D + s[3]; uint32_t n = s[0];
 	uint32_t stack[64]; int top = 0, prop = 0, loops = 0; uint32_t g = 0, end = ends[0];
-	Known *kg = known[set == H->late].group, *kr = known[set == H->late].rule, *kb = known[set == H->late].block; int quiet = 0; // quiet: every group since the start of this block did nothing
+	Known *kg = known[set == H->late].group, *kr = known[set == H->late].rule, *kb = known[set == H->late].block; Stuck *gs = known[set == H->late].gs, *hs = known[set == H->late].rs; int quiet = 0; // quiet: every group since the start of this block did nothing
 	setLocal();
 	while (g < end) {
 		if (!(g % BLOCK) && !ban) { Known *b = kb + g / BLOCK; if (b->first && g + BLOCK < end && unchanged(b)) { g += BLOCK; continue; } quiet = 1; }
 		if (!(ban && ban[g])) {
-			int did = applyGroup(groups + g * 3, kg + g, kr); if (did) { prop |= did & CHANGED; quiet = 0; }
+			int did = stuck(gs + g) ? 0 : applyGroup(groups + g * 3, kg + g, kr, gs + g, hs); if (did) { prop |= did & CHANGED; quiet = 0; }
 			if (g % BLOCK == BLOCK - 1 && quiet) kb[g / BLOCK].still = now;
 		}
 		if (prop && loop[g] != NONE) { g = loop[g]; prop = quiet = 0; if (++loops > LOOP_LIMIT) { G.runaway = 1; break; } }
@@ -1138,8 +1158,12 @@ static int makeKnown(void) { // which parts of a cell each rule and group depend
 	for (int k = 0; k < 2; k++) { const uint32_t *s = D + sets[k], *g = D + s[1]; ng[k] = s[0]; for (uint32_t i = 0; i < ng[k]; i++) nr[k] += g[i * 3 + 1]; }
 	if (known[0].group) pl_free(known[0].group);
 	if (readPool) pl_free(readPool);
-	readPool = 0; nb[0] = ng[0] / BLOCK + 1; nb[1] = ng[1] / BLOCK + 1; nKnown = ng[0] + ng[1] + nr[0] + nr[1] + nb[0] + nb[1]; Known *a = known[0].group = zalloc(nKnown * sizeof(Known)); if (!a) return 0;
+	if (known[0].gs) pl_free(known[0].gs);
+	nKnown = nStuck = 0; known[0].gs = 0;
+	readPool = 0; nb[0] = ng[0] / BLOCK + 1; nb[1] = ng[1] / BLOCK + 1; nKnown = ng[0] + ng[1] + nr[0] + nr[1] + nb[0] + nb[1]; Known *a = known[0].group = zalloc(nKnown * sizeof(Known)); if (!a) { nKnown = 0; return 0; }
 	known[1].group = a + ng[0]; known[0].rule = known[1].group + ng[1]; known[1].rule = known[0].rule + nr[0]; known[0].block = known[1].rule + nr[1]; known[1].block = known[0].block + nb[0];
+	Stuck *h = known[0].gs = zalloc((ng[0] + ng[1] + nr[0] + nr[1]) * sizeof(Stuck)); if (!h) return 0;
+	nStuck = ng[0] + ng[1] + nr[0] + nr[1]; known[1].gs = h + ng[0]; known[0].rs = known[1].gs + ng[1]; known[1].rs = known[0].rs + nr[0];
 	for (int write = 0; write < 2; write++) {
 		if (write && !(readPool = pl_alloc(at * 4 + 4))) return 0;
 		at = 0;
