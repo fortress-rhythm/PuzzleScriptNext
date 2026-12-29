@@ -553,7 +553,7 @@ static void queueCommands(const uint32_t *r) { // Rule.queueCommands
 }
 
 // ---------------------------------------------------------------- rule groups
-enum { CHANGED = 1, NOISY = 2, MAY_IDLE = 4, LOCAL = 8, SINGLE = 16, PLAIN = 32 }; // NOISY: did something a second try could do again, such as queue a command. MAY_IDLE: see idle(). LOCAL: see matchNear(). SINGLE: see replaceCells(). PLAIN: see applyRow()
+enum { CHANGED = 1, NOISY = 2, MAY_IDLE = 4, LOCAL = 8, SINGLE = 16, PLAIN = 32, ALIKE = 64 }; // NOISY: did something a second try could do again, such as queue a command. MAY_IDLE: see idle(). LOCAL: see matchNear(). SINGLE: see replaceCells(). PLAIN: see applyRow(). ALIKE: needs the same objects as the rule before it in the group
 static int wouldChange(uint32_t q, uint32_t i) { // without randomness
 	const uint32_t *p = D + q, *c = G.cell + i * G.s; if (!q) return 0;
 	for (uint32_t n = p[0]; n; n--, p += 3) if (((c[p[4]] & ~p[5]) | p[6]) != c[p[4]]) return 1;
@@ -683,14 +683,21 @@ static int applyGroup(const uint32_t *g, Known *kg, Known *kr, Stuck *gs, Stuck 
 		}
 		going = 0;
 		for (uint32_t i = 0; i < n; i++) {
-			int did = stuck(hs + i) ? 0 : tryApply(rules + i, kr + i, hs + i);
+			int did = 0;
+			if (stuck(hs + i)) ;
+			else if (i && hs[i - 1].id && hs[i - 1].cell == NOWHERE && kr[i].first & ALIKE && !cnt[hs[i - 1].id - 1].n) { hs[i] = hs[i - 1]; kr[i].lack = kr[i - 1].lack; kr[i].count = 0; kr[i].tried = kr[i].still = now; }
+			else did = tryApply(rules + i, kr + i, hs + i);
 			if (did) still = 0; else still++;
 			if (did & CHANGED) { if (!(D[rules[i]] >> 8 & RULE_ONCE)) going = 1; quiet = 0; } else quiet++;
 			if (quiet == (int32_t)n) break;
 		}
 		if (going) any = 1;
 	}
-	kg->lack = 0; if (still >= n) { kg->still = now; if (n == 1) *gs = hs[0]; noteLacks(kg, kr, n); return any; }
+	kg->lack = 0; if (still >= n) { kg->still = now; uint32_t same = 1; while (same < n && hs[same].id == hs[0].id && hs[same].cell == NOWHERE) same++;
+		if (n == 1 || (same == n && hs[0].cell == NOWHERE)) *gs = hs[0];
+		if (!gs->id || gs->cell != NOWHERE) noteLacks(kg, kr, n);
+		return any;
+	}
 	return any ? CHANGED : NOISY;
 }
 static void applyRules(uint32_t set, const uint8_t *ban) { // applyRules
@@ -1213,7 +1220,7 @@ static int makeKnown(void) { // which parts of a cell each rule and group depend
 		if (write && !(readPool = pl_alloc(at * 4 + 4))) return 0;
 		at = 0;
 		for (int k = 0; k < 2; k++) for (uint32_t i = 0, ri = 0, blk[64] = { 0 }; i < ng[k]; i++) {
-			const uint32_t *g = D + D[sets[k] + 1] + i * 3; uint32_t all[64] = { 0 }, last[64], kinds = 0; known[k].group[i].first = ri;
+			const uint32_t *g = D + D[sets[k] + 1] + i * 3; uint32_t all[64] = { 0 }, last[64], kinds = 0, want[2][64]; known[k].group[i].first = ri;
 			for (uint32_t j = 0; j < g[1]; j++, ri++) {
 				const uint32_t *r = D + D[g[2] + j]; uint32_t mask[64] = { 0 };
 				if (r[1]) for (uint32_t c = 0; c < D[r[1]]; c++) { uint32_t t = D[r[1] + 1 + c * 2]; if (t != C_RESTART && t != C_WIN && t != C_AGAIN && t != C_CHECKPOINT && t != C_NOSAVE && t != C_MESSAGE && t != C_GOSUB && t != C_SFX) quietTrial = 0; }
@@ -1233,6 +1240,8 @@ static int makeKnown(void) { // which parts of a cell each rule and group depend
 				}
 				for (uint32_t w = 0; w < G.s; w++) all[w] |= mask[w];
 				known[k].rule[ri].first = (noisy ? NOISY : (sure ? 0 : MAY_IDLE) | (plain ? LOCAL : 0)) | (single ? SINGLE : 0) | (easy ? PLAIN : 0); 
+				memset(want[j & 1], 0, G.s * 4); for (uint32_t q = 0; q < r[0] >> 24; q++) { const uint32_t *f = D + D[r[3 + q] + 1]; for (uint32_t c = *f++; c; c--, f += 2 + f[1]) if (f[1] == 1) want[j & 1][f[2] >> 5] |= 1u << (f[2] & 31); }
+				if (j && !memcmp(want[0], want[1], G.s * 4)) known[k].rule[ri].first |= ALIKE;
 				if (j && !memcmp(mask, last, G.s * 4)) known[k].rule[ri].reads = known[k].rule[ri - 1].reads; else { known[k].rule[ri].reads = at; at = putReads(mask, at, write); memcpy(last, mask, sizeof last); kinds++; } // those of the directions of a rule are the same
 			}
 			if (kinds == 1) known[k].group[i].reads = known[k].rule[ri - 1].reads; else { known[k].group[i].reads = at; at = putReads(all, at, write); } for (uint32_t w = 0; w < G.s; w++) { at += all[w] != 0; blk[w] |= all[w]; }
