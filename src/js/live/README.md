@@ -119,14 +119,36 @@ every answer on the original engine, and `--lessons` must always pass.
 ## LiveInsight
 
     LiveInsight.hints(program, level, result)     // [{text, cells}] from vague to exact
-    LiveInsight.shortcuts(source, compileFn, levelIndex, result)  // [{kind, text, moves, cells}]
+    LiveInsight.shortcuts(source, compileFn, levelIndex, result)  // [{kind, text, moves, cells, mild, title}]
     LiveInsight.shortcutSteps(source, compileFn, levelIndex, result, {slice: 8})  // the same as a generator: yields
                                                   // between stretches of searching of slice ms, returns the list
 
-Kinds of shortcut: `won-at-start`, `first-move`, `piece-not-needed` (the first level with a
-piece can be won without touching it) and `much-shorter` (than the level before it).
+One question is asked of every level: what does it have that it can be won without? A
+thing is taken off the level, or a rule out of the game, an answer is looked for, and
+what is found is played on the real level. Only what wins there counts. At most one
+warning is given for a level, or, when there is nothing to warn of, a remark (`mild`),
+which gets no mark above the level.
+
+| `kind` | When |
+| --- | --- |
+| `won-at-start` | Won before the first move, or by any first move. `title` replaces "Winnable in 1 move" |
+| `first-move` | One move wins |
+| `some-not-all` | `Some A on B` with as many A as B, two or more, and one is enough |
+| `piece-not-needed` | A kind of thing that does something (a key, a switch, a portal, a crate that fills holes) is not needed. The way round may be longer than the shortest answer |
+| `not-asked-for` | The message says to collect something, and no win condition asks for it |
+| `spare` | More of a kind than are needed. A warning only when the message says both, all, each or a number of them; else a remark |
+| `rule-not-needed` | The message names something to do (pull, jump, dig, fill...) and the rule for it is not needed |
+| `much-shorter` | 6 moves at most, a quarter or less of the level before |
+
+What gets no warning: walls, decoration, doors and holes that are left alone, things to
+keep away from, bonuses that only disappear, and things that a rule touches only by
+writing on their layer. Something that can be pushed and does nothing else gets a remark,
+unless the message names it. Words in a message, or in a comment that names the thing,
+such as spare, bonus, fake or "which way", turn a warning into a remark.
+
 `node tools/live/check-insight.js` checks that the workshop and drill levels give no
-warnings and that the deliberate leaks in `insight-leaks.json` do.
+warnings, that the leaks made on purpose in `insight-leaks.json` do, and that the small
+games in `insight-cases.js`, one idea each, get what they should (`--all` prints them).
 
 ## LiveExplain
 
@@ -138,7 +160,7 @@ warnings and that the deliberate leaks in `insight-leaks.json` do.
     //                     and compiles, so the answer is the same on a slow machine unless the limit cuts it off.
     //                     Most beginners' games take under 200 ms; give it 1500 to leave slow machines room
     //   debug: true       let errors through instead of leaving that part out
-    // -> [{ line, kind, title, text, fix, confidence, related }] most likely cause first, 6 at most; [] when nothing looks wrong
+    // -> [{ line, kind, title, text, fix, confidence, related }] most likely cause first, 6 at most (options.most changes that); [] when nothing looks wrong
     // line is 1-based as the editor shows it. text is for someone who has never programmed.
     // confidence: 0 to 1. Below 0.5 is a doubt, not a finding: show it folded or not at all
     // related, when present: [{ line, text }] other lines that have to do with it

@@ -1,0 +1,128 @@
+// Switches open the gate.
+
+title Double Lock
+author The Workshop
+
+========
+OBJECTS
+========
+
+Background
+lightgreen green
+00000
+00000
+00010
+00000
+01000
+
+Exit
+white gray
+00000
+01110
+01110
+01110
+01110
+
+Switch
+red gray
+.....
+.111.
+.101.
+.111.
+.....
+
+Player
+black pink blue darkblue
+.000.
+.111.
+22222
+.333.
+.3.3.
+
+Wall
+darkbrown brown
+00010
+11111
+01000
+11111
+00010
+
+Crate
+brown orange
+00000
+01110
+01010
+01110
+00000
+
+Gate
+gray darkgray
+0.0.0
+01010
+0.0.0
+01010
+0.0.0
+
+=======
+LEGEND
+=======
+
+. = Background
+# = Wall
+P = Player
+* = Crate
+S = Switch
+G = Gate
+E = Exit
+
+=======
+SOUNDS
+=======
+
+Endlevel 83744503
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Exit, Switch
+Player, Wall, Crate, Gate
+
+======
+RULES
+======
+
+// push
+[ > Player | Crate ] -> [ > Player | > Crate ]
+
+late [ Crate Switch ] [ Gate ] -> [ Crate Switch ] [ ]
+
+==============
+WINCONDITIONS
+==============
+
+All Player on Exit
+
+=======
+LEVELS
+=======
+
+message A crate on the switch opens the gate.
+
+########
+#P..#..#
+#.*.G.E#
+#..S#..#
+########
+
+message Two switches. Cover them both!
+
+##########
+#P...#...#
+#.*.S#...#
+#....G..E#
+#.*.S#...#
+#....#...#
+##########
+

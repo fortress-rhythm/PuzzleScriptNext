@@ -1,0 +1,153 @@
+// Boots let you walk over holes.
+
+title Jumping Boots
+author The Workshop
+
+========
+OBJECTS
+========
+
+Background
+lightgreen green
+00000
+00000
+00010
+00000
+01000
+
+Exit
+white gray
+00000
+01110
+01110
+01110
+01110
+
+Hole
+darkbrown black
+.000.
+01110
+01110
+01110
+.000.
+
+Boots
+red black
+.....
+.0...
+.0...
+.000.
+.111.
+
+Player
+black pink blue darkblue
+.000.
+.111.
+22222
+.333.
+.3.3.
+
+Wall
+darkbrown brown
+00010
+11111
+01000
+11111
+00010
+
+Crate
+brown orange
+00000
+01110
+01010
+01110
+00000
+
+Wearing
+red
+.....
+.....
+.....
+.....
+.0.0.
+
+=======
+LEGEND
+=======
+
+. = Background
+# = Wall
+P = Player
+* = Crate
+B = Boots
+H = Hole
+E = Exit
+
+=======
+SOUNDS
+=======
+
+Endlevel 83744503
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Exit, Hole, Boots
+Player, Wall, Crate
+Wearing
+
+======
+RULES
+======
+
+// the boots come with you
+[ > Player Wearing ] -> [ > Player > Wearing ]
+
+// no boots: you can't walk into a hole
+[ > Player no Wearing | Hole ] -> [ Player | Hole ]
+
+// push
+[ > Player | Crate ] -> [ > Player | > Crate ]
+
+late [ Player Boots ] -> [ Player Wearing ]
+// crates fill holes
+late [ Crate Hole ] -> [ ]
+
+==============
+WINCONDITIONS
+==============
+
+All Player on Exit
+
+=======
+LEVELS
+=======
+
+message Boots let you cross holes.
+
+########
+#P..H..#
+#.B.H.E#
+#...H..#
+########
+
+message A crate fills a hole.
+
+########
+#P..#..#
+#.*.H.E#
+#...#..#
+########
+
+message Fetch the boots to get across.
+
+###########
+#P....H...#
+#.*...H..E#
+#.....H...#
+#.#######.#
+#..B##....#
+###########
+

@@ -1,0 +1,128 @@
+// Only a shiny key opens the door.
+
+title Rusty Key
+author The Workshop
+
+========
+OBJECTS
+========
+
+Background
+lightgreen green
+00000
+00000
+00010
+00000
+01000
+
+Exit
+white gray
+00000
+01110
+01110
+01110
+01110
+
+Key
+yellow
+.....
+.00..
+.0000
+.00.0
+.....
+
+RustyKey
+orange
+.....
+.00..
+.0000
+.00.0
+.....
+
+Player
+black pink blue darkblue
+.000.
+.111.
+22222
+.333.
+.3.3.
+
+Wall
+darkbrown brown
+00010
+11111
+01000
+11111
+00010
+
+Door
+brown yellow
+00000
+00000
+00010
+00000
+00000
+
+=======
+LEGEND
+=======
+
+. = Background
+# = Wall
+P = Player
+K = Key
+J = RustyKey
+D = Door
+E = Exit
+
+=======
+SOUNDS
+=======
+
+Endlevel 83744503
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Exit, Key, RustyKey
+Player, Wall, Door
+
+======
+RULES
+======
+
+// taking a key opens a door
+late [ Player Key ] [ Door ] -> [ Player ] [ ]
+
+// a rusty key falls apart
+late [ Player RustyKey ] -> [ Player ]
+
+==============
+WINCONDITIONS
+==============
+
+All Player on Exit
+
+=======
+LEVELS
+=======
+
+message Take the key to open the door.
+
+#######
+#P..#E#
+#.K.D.#
+#######
+
+message One of these keys is a fake.
+
+##########
+#P.#...#.#
+#..#.J.D.#
+#......#.#
+###.####.#
+#K.....#E#
+##########
+

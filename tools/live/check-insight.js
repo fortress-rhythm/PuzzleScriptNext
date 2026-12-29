@@ -16,12 +16,12 @@ function warnings(source, only) {
 	for (const l of g.levels) if (only === undefined || l.index === only) for (const w of LiveInsight.shortcuts(source, compile, l.index)) out.push(Object.assign({ level: l.index }, w));
 	return out;
 }
-let alarms = 0, levels = 0, missed = 0;
+let alarms = 0, remarks = 0, levels = 0, missed = 0;
 for (const dir of ['workshop/games', 'drills/answers']) for (const f of fs.readdirSync(path.join(ROOT, dir))) {
 	if (!f.endsWith('.txt')) continue;
 	const source = read(dir + '/' + f), g = original.compile(source);
 	levels += g.levels.length;
-	for (const w of warnings(source)) { alarms++; console.log('alarm on a sound game:', f, 'level', w.level, w.kind, '-', w.text, w.moves); }
+	for (const w of warnings(source)) { if (w.mild) { remarks++; continue; } alarms++; console.log('alarm on a sound game:', f, 'level', w.level, w.kind, '-', w.text, w.moves); }
 	if (process.argv.includes('--hints')) {
 		const program = FastEngine.compile(g.state);
 		for (const l of g.levels) {
@@ -31,7 +31,8 @@ for (const dir of ['workshop/games', 'drills/answers']) for (const f of fs.readd
 		}
 	}
 }
-console.log(`${alarms} warnings on ${levels} sound levels`);
+console.log(`${alarms} warnings and ${remarks} remarks on ${levels} sound levels`);
+if (alarms) process.exitCode = 1;
 
 // [game, text to find, text to put there, kind of warning expected]
 const LEAKS = require('./insight-leaks.json');
@@ -46,3 +47,18 @@ for (const k of LEAKS) {
 }
 console.log(`${LEAKS.length - missed} of ${LEAKS.length} deliberate leaks found`);
 if (missed) process.exitCode = 1;
+
+// Small games, one idea each, with and without a way round.
+let wrong = 0;
+const CASES = require('./insight-cases.js');
+for (const c of CASES) {
+	const g = original.compile(c.source);
+	if (!g || g.errors) { console.log('does not compile:', c.note, g && g.messages); wrong++; continue; }
+	const found = warnings(c.source).map(w => Object.assign(w, { level: g.levels.findIndex(l => l.index === w.level) + 1 }));
+	const loud = found.filter(w => !w.mild);
+	const ok = c.kind ? loud.length === 1 && loud[0].level === c.level && loud[0].kind === c.kind && c.says.test(loud[0].text) : !loud.length && (c.remark || !found.length);
+	if (!ok) wrong++;
+	if (!ok || process.argv.includes('--all')) console.log(ok ? 'right' : 'WRONG', '-', c.note, '-', found.map(w => `level ${w.level}${w.mild ? ' (remark)' : ''} ${w.kind}: ${w.text} [${w.moves}]`).join(' | ') || 'nothing');
+}
+console.log(`${CASES.length - wrong} of ${CASES.length} small games right`);
+if (wrong) process.exitCode = 1;

@@ -128,6 +128,9 @@ function rightGames() {
 		});
 	}
 	if (fs.existsSync(path.join(DIR, 'bases'))) for (const f of fs.readdirSync(path.join(DIR, 'bases')).sort()) out.push({ name: 'base ' + f, src: base(f.replace(/\.txt$/, '')), set: 'base games' });
+	// games with working rules; what is listed here is really in them
+	const known = { g02: 'comes-apart', g04: 'already-won', g05: 'win-wrong-word', g12: 'comes-apart', g14: 'win-wrong-word', g22: 'comes-apart' };
+	if (fs.existsSync(path.join(DIR, 'leaks'))) for (const f of fs.readdirSync(path.join(DIR, 'leaks')).sort()) out.push({ name: 'leak game ' + f, src: fs.readFileSync(path.join(DIR, 'leaks', f), 'utf8').replace(/\r\n?/g, '\n'), set: 'leak games', known: known[f.slice(0, 3)] });
 	for (const g of devGames()) out.push({ name: 'example ' + g, src: read(g), set: 'example games' });
 	return out;
 }
@@ -135,7 +138,7 @@ function alarms() {
 	const sets = {};
 	for (const g of rightGames()) {
 		const said = explain(g.src);
-		const loud = said.filter(e => e.confidence >= SURE);
+		const loud = said.filter(e => e.confidence >= SURE && e.kind !== g.known);
 		const s = sets[g.set] = sets[g.set] || { games: 0, wrong: 0, quiet: 0 };
 		s.games++;
 		if (loud.length) { s.wrong++; for (const e of loud) console.log(`  ALARM ${g.name}, line ${e.line}: ${e.kind} (${e.confidence}) ${e.title}`); }

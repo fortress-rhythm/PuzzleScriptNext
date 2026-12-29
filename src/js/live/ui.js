@@ -308,7 +308,11 @@ var LiveUI = (function () {
 	// The levels before a level matter to what counts as a shortcut in it.
 	function shortcutKey(levels, i) {
 		var l = levels[i];
-		return l.as || (l.as = l.key + '|' + (i ? hash(shortcutKey(levels, i - 1)) : ''));
+		return l.as || (l.as = l.key + '|' + (i ? hash(shortcutKey(levels, i - 1)) : written()));
+	}
+	// So does what the maker wrote about them: the title, the messages and the comments.
+	function written() {
+		return game.written || (game.written = hash((game.source.match(/^[ \t]*(title\b|message\b|\/\/|\().*$/gim) || []).join('\n')));
 	}
 	function answerId(r) { return r.moves + (r.shortest ? '!' : ''); }
 
@@ -743,8 +747,9 @@ var LiveUI = (function () {
 			if (!words) return;
 			// Don't flash "still looking" at someone when the answer is about to arrive.
 			if (words.sign === 'looking' && c.text && Date.now() - lastKey < 700) { c.el.classList.add('live-old'); return; }
-			var text = words.text ? SIGNS[words.sign] + ' ' + (words.beside || words.text) : '';
-			if (words.sign === 'won' && game.status === 'ok' && !(painted && painted.differs && painted.index === l.index) && shortcutsOf(levels, i).length) text += ' \u00b7 there may be a shortcut';
+			var start = words.sign === 'won' && game.status === 'ok' && !(painted && painted.differs && painted.index === l.index) && startsWon(levels, i);
+			var text = start ? SIGNS.won + ' ' + start : words.text ? SIGNS[words.sign] + ' ' + (words.beside || words.text) : '';
+			if (!start && words.sign === 'won' && game.status === 'ok' && !(painted && painted.differs && painted.index === l.index) && loud(shortcutsOf(levels, i)).length) text += ' \u00b7 there may be a shortcut';
 			c.el.classList.remove('live-old');
 			if (c.text === text && c.on === (i === selected)) return;
 			c.text = text;
@@ -758,6 +763,14 @@ var LiveUI = (function () {
 	function shortcutsOf(levels, i) {
 		var known = shortcuts.get(shortcutKey(levels, i)), a = answers.get(levels[i].key);
 		return (known ? known.list : a && a.warned || []).filter(function (s) { return !hidden[shortcutName(s, i)]; });
+	}
+	// Not the ones that are most likely fine and only worth a remark.
+	function loud(list) { return list.filter(function (s) { return !s.mild; }); }
+	// What to say instead of "Winnable in 1 move" when it is won before that.
+	function startsWon(levels, i) {
+		var known = shortcuts.get(shortcutKey(levels, i)), a = answers.get(levels[i].key);
+		var s = (known ? known.list : a && a.warned || []).find(function (x) { return x.title; });
+		return s ? s.title : '';
 	}
 	function shortcutName(s, i) { return i + s.kind + s.text.replace(/\d+/g, ''); }
 
@@ -1037,8 +1050,9 @@ var LiveUI = (function () {
 		});
 		var list = game.explanations.filter(function (e) {
 			if (e.kind === 'no-win' && levels.some(function (l) { return wordsFor(game, l.key).goalless; })) return false;   // the level says it
-			if (!/^level-/.test(e.kind || '')) return true;
 			var l = levelAt(levels, e.line);
+			if (e.kind === 'already-won') return !levels.some(function (x, i) { return (l === x || levels.length === 1) && startsWon(levels, i); });   // the level says it
+			if (!/^level-/.test(e.kind || '')) return true;
 			return !(l && wordsFor(game, l.key).sign === 'impossible');
 		});
 		var at = list.findIndex(function (e) {
@@ -1097,6 +1111,14 @@ var LiveUI = (function () {
 		var shown = a.hints ? a.hints.slice(0, a.shownHints) : [];
 		var canUse = painted && painted.differs && placeForPainting();
 		var warn = painted || !won && !(r && r.status === 'won') ? [] : shortcutsOf(levels, selected);
+		var start = !painted && r && r.status === 'won' && startsWon(levels, selected);
+		if (start) {
+			w.text = start;
+			w.more = '';
+			// The explainer knows which condition it is, and why it is already true.
+			var why = game.explanations.find(function (e) { return e.kind === 'already-won' && (levels.length === 1 || levelAt(levels, e.line) === levels[selected]); });
+			if (why) warn = warn.map(function (x) { return x.title ? Object.assign({}, x, { said: why.text }) : x; });
+		}
 		var said = problemShown && !painted && game.status === 'ok' ? remarks(levels) : { list: [] };
 		if (!painted && w.sign === 'impossible' && w.vague) {    // the explainer may know why this level is stuck
 			var own = game.explanations.find(function (e) { return /^level-/.test(e.kind || '') && levelAt(levels, e.line) === levels[selected]; });
@@ -1110,8 +1132,8 @@ var LiveUI = (function () {
 			var line = bodyEl.appendChild(make('p', 'live-line live-' + w.sign));
 			line.appendChild(make('span', 'live-quiet', name + '  '));
 			line.appendChild(make('span', 'live-say', SIGNS[w.sign] + ' ' + w.text));
-			if (w.more && !warn.length) say('live-text', w.more);
-			warn.slice(0, 2).forEach(function (s) { say('live-warn', s.text); });
+			if (w.more && !loud(warn).length) say('live-text', w.more);
+			warn.slice(0, 2).forEach(function (s) { say(s.mild ? 'live-quiet' : 'live-warn', s.said || s.text); });
 			if (shown.length) {
 				var ol = bodyEl.appendChild(make('ol', 'live-hints'));
 				shown.forEach(function (h) { ol.appendChild(make('li', '', h.text)); });
@@ -1122,7 +1144,7 @@ var LiveUI = (function () {
 				var b = button(row, 'hint', a.waitingHint ? 'Thinking\u2026' : !left ? 'No more hints' : a.shownHints ? 'Next hint' : 'Hint', function () { hint(target); });
 				if (!left || a.waitingHint) b.setAttribute('aria-disabled', 'true');
 				button(row, 'show', 'Show me', function () { startShow(target); });
-				var s = warn.find(function (x) { return x.moves !== r.moves && /^[uldrx.]+$/.test(x.moves); });
+				var s = warn.find(function (x) { return !x.mild && !x.title && /^[uldrx.]+$/.test(x.moves); });
 				if (s) button(row, 'shortcut', 'Show the shortcut', function () { startShow(target, s.moves); });
 			}
 			var spots = [].concat.apply([], warn.map(function (x) { return x.cells || []; }));

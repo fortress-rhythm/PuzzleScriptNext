@@ -1,0 +1,108 @@
+// Push a crate onto the target.
+
+title Round the Back
+author The Workshop
+
+========
+OBJECTS
+========
+
+Background
+lightgreen green
+00000
+00000
+00010
+00000
+01000
+
+Target
+yellow
+.....
+.000.
+.0.0.
+.000.
+.....
+
+Player
+black pink blue darkblue
+.000.
+.111.
+22222
+.333.
+.3.3.
+
+Wall
+darkbrown brown
+00010
+11111
+01000
+11111
+00010
+
+Crate
+brown orange
+00000
+01110
+01010
+01110
+00000
+
+=======
+LEGEND
+=======
+
+. = Background
+# = Wall
+P = Player
+* = Crate
+O = Target
+
+=======
+SOUNDS
+=======
+
+Endlevel 83744503
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Target
+Player, Wall, Crate
+
+======
+RULES
+======
+
+// push
+[ > Player | Crate ] -> [ > Player | > Crate ]
+
+==============
+WINCONDITIONS
+==============
+
+All Target on Crate
+
+=======
+LEVELS
+=======
+
+message Get behind the crate to push it.
+
+#######
+#.....#
+#O.*..#
+#..#.P#
+#.....#
+#######
+
+message It is a long way round this time.
+
+##########
+#....#...#
+#..P*O...#
+#.##.#.*.#
+#........#
+##########
+

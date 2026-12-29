@@ -1,0 +1,120 @@
+// Fill the river with crates to cross it.
+
+title River
+author The Workshop
+
+========
+OBJECTS
+========
+
+Background
+lightgreen green
+00000
+00000
+00010
+00000
+01000
+
+Exit
+white gray
+00000
+01110
+01110
+01110
+01110
+
+Hole
+darkbrown black
+.000.
+01110
+01110
+01110
+.000.
+
+Player
+black pink blue darkblue
+.000.
+.111.
+22222
+.333.
+.3.3.
+
+Wall
+darkbrown brown
+00010
+11111
+01000
+11111
+00010
+
+Crate
+brown orange
+00000
+01110
+01010
+01110
+00000
+
+=======
+LEGEND
+=======
+
+. = Background
+# = Wall
+P = Player
+* = Crate
+H = Hole
+E = Exit
+
+=======
+SOUNDS
+=======
+
+Endlevel 83744503
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Exit, Hole
+Player, Wall, Crate
+
+======
+RULES
+======
+
+// the player can't walk into a hole
+[ > Player | Hole ] -> [ Player | Hole ]
+// push
+[ > Player | Crate ] -> [ > Player | > Crate ]
+// crates fill holes
+late [ Crate Hole ] -> [ ]
+
+==============
+WINCONDITIONS
+==============
+
+All Player on Exit
+
+=======
+LEVELS
+=======
+
+message Push the crate into the river.
+
+########
+#..#H..#
+#P*.H.E#
+#..#H..#
+########
+
+message A wider river. You will need both crates.
+
+##########
+#....HH..#
+#.*..HH.E#
+#P...H...#
+#.*..HH..#
+##########
+

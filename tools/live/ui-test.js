@@ -205,9 +205,9 @@ async function main() {
 	await show(way.name);
 	await page.waitForSelector('.live-warn', { timeout: 6000 }).catch(() => {});
 	said = await text();
-	check('an unintended way out is pointed out', /Level 2/.test(said) && /without touching/.test(said), said.split('\n')[2]);
+	check('an unintended way out is pointed out', /Level 2/.test(said) && /without using/.test(said), said.split('\n')[2]);
 	check('and noted above that level only', await page.$$eval('.live-chip', e => e.filter(x => /shortcut/.test(x.textContent)).length) === 1);
-	check('all of it is in the panel once', said.split('without touching').length === 2);
+	check('all of it is in the panel once', said.split('without using').length === 2);
 	await shot(page, 'shortcut');
 	await page.click('[data-act=spots]');
 	check('Show where marks the piece nobody needs', await page.$$eval('.live-cell', e => e.map(x => x.textContent).join()).then(t => /K/.test(t) && !/[#.*P]/.test(t)));
@@ -227,9 +227,28 @@ async function main() {
 	for (const k of JSON.parse(fs.readFileSync(path.join(__dirname, 'insight-leaks.json'), 'utf8'))) {
 		await loadText(fs.readFileSync(path.join(ROOT, k.game), 'utf8').replace(k.find, () => k.put));
 		r = await until(page, s => s.levels.some(l => l.warnings.some(w => w.kind === k.kind)), 15000);
-		const at = r.s.levels.findIndex(l => l.warnings.length);
-		check('leak pointed out: ' + k.note, r.ms !== null && r.s.levels.filter(l => l.warnings.length).length === 1, `after ${r.ms} ms, level ${at + 1}: ${at >= 0 && r.s.levels[at].warnings[0].text}`);
+		const loud = l => l.warnings.some(w => !w.mild), at = r.s.levels.findIndex(loud);
+		check('leak pointed out: ' + k.note, r.ms !== null && r.s.levels.filter(loud).length === 1, `after ${r.ms} ms, level ${at + 1}: ${at >= 0 && r.s.levels[at].warnings[0].text}`);
 	}
+
+	// Won before it begins: said once, in place of "Winnable in 1 move".
+	const CASES = require('./insight-cases.js'), byNote = t => CASES.find(c => c.note.includes(t)).source;
+	const beside = () => page.evaluate(() => LiveUI.look().beside.map(c => c.text).join(' | '));
+	await loadText(byNote('nothing of what must go'));
+	await page.waitForSelector('.live-warn', { timeout: 6000 }).catch(() => {});
+	said = await text();
+	check('won at the start: said once, and nothing about 1 move', (said.match(/already won/gi) || []).length === 1 && !/1 move/.test(said) && /^\S+ Already won at the start$/.test(await beside()), said.replace(/\n+/g, ' / '));
+	await shot(page, 'won-at-start');
+	// The button is there although the shortcut is the answer itself.
+	await loadText(byNote('stand on the plate'));
+	await page.waitForSelector('.live-warn', { timeout: 6000 }).catch(() => {});
+	await page.click('[data-act=shortcut]');
+	check('Show the shortcut plays it', await page.waitForFunction(() => LiveUI.look().showing > 1, null, { timeout: 6000 }).then(() => true, () => false));
+	await page.keyboard.press('Escape');
+	await loadText(byNote('more crates than targets'));
+	await until(page, s => s.levels.some(l => l.warnings.length), 8000);
+	check('a spare is a remark, not a warning', /meant as spares/.test(await text()) && !await page.$('.live-warn') && !/shortcut/.test(await beside()), (await text()).replace(/\n+/g, ' / '));
+	await shot(page, 'spare');
 
 	// ---- no win condition is not a fault
 	await loadText(fs.readFileSync(path.join(ROOT, 'drills/08-toggle-gates/starter.txt'), 'utf8'));

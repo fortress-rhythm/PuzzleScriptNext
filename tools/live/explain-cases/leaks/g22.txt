@@ -1,0 +1,129 @@
+// A key opens one door only.
+
+title One Key
+author The Workshop
+
+========
+OBJECTS
+========
+
+Background
+lightgreen green
+00000
+00000
+00010
+00000
+01000
+
+Exit
+white gray
+00000
+01110
+01110
+01110
+01110
+
+Key
+yellow
+.....
+.00..
+.0000
+.00.0
+.....
+
+Player
+black pink blue darkblue
+.000.
+.111.
+22222
+.333.
+.3.3.
+
+Wall
+darkbrown brown
+00010
+11111
+01000
+11111
+00010
+
+Door
+brown yellow
+00000
+00000
+00010
+00000
+00000
+
+HasKey
+yellow
+0....
+.....
+.....
+.....
+.....
+
+=======
+LEGEND
+=======
+
+. = Background
+# = Wall
+P = Player
+K = Key
+D = Door
+E = Exit
+
+=======
+SOUNDS
+=======
+
+Endlevel 83744503
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Exit, Key
+Player, Wall, Door
+HasKey
+
+======
+RULES
+======
+
+// the key you hold comes with you
+[ > Player HasKey ] -> [ > Player > HasKey ]
+
+// opening a door uses up the key
+[ > Player HasKey | Door ] -> [ > Player | ]
+
+late [ Player Key ] -> [ Player HasKey ]
+
+==============
+WINCONDITIONS
+==============
+
+All Player on Exit
+
+=======
+LEVELS
+=======
+
+message Take the key to open the door.
+
+#######
+#P..#E#
+#.K.D.#
+#######
+
+message One key, two doors. Choose well.
+
+#########
+#..D.#..#
+#P.###..#
+#..D...E#
+#K.#....#
+#########
+

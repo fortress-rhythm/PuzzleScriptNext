@@ -11,7 +11,7 @@
 		"note": "a gap beside the hole",
 		"find": "#.P.#...#\n#########",
 		"put": "#.P.....#\n#########",
-		"kind": "piece-not-needed"
+		"kind": "rule-not-needed"
 	},
 	{
 		"game": "drills/answers/01-push.txt",
