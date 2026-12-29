@@ -86,12 +86,35 @@ after replaying it from the start.
 `level.objects` is the level as drawn: the solver plays a `run_rules_on_level_start`
 turn itself. The solver reads the rules, so it needs the compiled game:
 `program.state`, or `options.state` when the program doesn't carry it.
-Other options: `strategy` (a name or a list: 'breadth', 'push', 'novel', 'greedy', 'star'; leave out
-for all of them in turns, or give each worker its own) and `maxMB` (memory, default 256).
+Other options:
+
+- `engine`: FastEngine, when it isn't a global. With it the solver plays a smaller
+  game, without the rules that can't matter in this level.
+- `maxMB`: memory, default 256.
+- `part: {index, of}`: for several workers on one level, a different search in each.
+  With `of: 3` they divide the work so that nothing is done twice; the first answer
+  counts. The worker with index 1 is the one that goes through every position, so wait
+  for that one before giving up on an 'impossible'.
+- `strategy`: a name or a list, for tests: 'breadth', 'novel', 'greedy', 'spread',
+  'star', 'push', 'keys'. Left out, one worker takes turns between the best four.
+
 `result().status` can be 'won' before `step` returns true: the rest of the time goes
-into finding a shorter answer. In `moves`, `.` is a wait (a realtime tick) and `*` a
-mouse click; `movesDetail` has one `{dir, seed}` or `{x, y, button, dir, seed}` a move,
-where `seed` repeats the luck of random rules.
+into finding a shorter answer or proving there is none.
+
+In `moves`, `.` is a wait (a realtime tick), `*` a mouse click or press, `-` a drag
+and `^` a release. `movesDetail` has one `{dir, seed}` or `{x, y, button, kind, dir,
+seed}` a move, where `seed` repeats the luck of random rules. Also:
+
+    LiveSolver.replay(program, level, movesDetail, state)   // {boards, won, S}: the board before the first move and after each
+    LiveSolver.setClock(f)                                  // for tests: f() gives the time in ms
+
+How it stays right: an answer is played again from the start with every rule before
+it is given. For 'impossible' only a search that tried every input in every position
+counts, in a game made smaller in ways that are proven from its rules: rules whose
+effect nothing reads are left out, and objects nothing tells apart count as one.
+`node tools/live/check-reduce.js` compares that smaller game with the original engine
+move by move. `node tools/live/bench-solve.js` measures the solver; `--check` replays
+every answer on the original engine, and `--lessons` must always pass.
 
 ## LiveInsight
 
@@ -100,14 +123,20 @@ where `seed` repeats the luck of random rules.
     LiveInsight.shortcutSteps(source, compileFn, levelIndex, result, {slice: 8})  // the same as a generator: yields
                                                   // between stretches of searching of slice ms, returns the list
 
+Kinds of shortcut: `won-at-start`, `first-move`, `piece-not-needed` (the first level with a
+piece can be won without touching it) and `much-shorter` (than the level before it).
+`node tools/live/check-insight.js` checks that the workshop and drill levels give no
+warnings and that the deliberate leaks in `insight-leaks.json` do.
+
 ## LiveExplain
 
     LiveExplain.explain(source, compiled, options)
     // compiled: { errors: [{line, text}], warnings: [{line, text}], state (may be null) }
     // options, all optional:
-    //   compile(source)   gives the same as `compiled`. Needed to try corrections out; without it they are offered untried
-    //   budget            ms it may spend on playing the levels and trying corrections, default 1000. It stays close to it,
-    //                     going over by at most one compile. It works from about 100
+    //   compile(source)   gives the same as `compiled`. Needed to try corrections out; without it no `fix` is offered
+    //   budget            real ms after which it stops, default 1000. Only a limit: the work itself is counted in moves
+    //                     and compiles, so the answer is the same on a slow machine unless the limit cuts it off.
+    //                     Most beginners' games take under 200 ms; give it 1500 to leave slow machines room
     //   debug: true       let errors through instead of leaving that part out
     // -> [{ line, kind, title, text, fix, confidence, related }] most likely cause first, 6 at most; [] when nothing looks wrong
     // line is 1-based as the editor shows it. text is for someone who has never programmed.
@@ -122,7 +151,8 @@ where `seed` repeats the luck of random rules.
 With `compile`, every correction was made and compiled before it is offered: it
 must not bring new errors or warnings, must not make a level that could be won
 unwinnable, and must make the complaint go away. A note whose correction fails that
-comes without `fix`, and so do notes about things only the author can decide. It
+comes without `fix` and without the advice in words, is trusted less, and may sink
+below 0.5. Notes about things only the author can decide have no `fix` either. It
 also reads comments, names and messages, and says so when a rule does something else.
 
 `tools/live/check-explain.js` scores it: `--tuned` for the cases in
@@ -137,11 +167,13 @@ To the worker:
 
     {type:'game', id, source, rules}               // read a game. It keeps the last 3 by id. rules: a hash of everything
                                                    // a level's answer depends on besides the level; it starts each level's key
-    {type:'solve', id, key, ms, first, room, levelIndex | level}   // first: stop soon after an answer is found, without proving it the shortest.
+    {type:'solve', id, key, ms, first, part, room, levelIndex | level}   // first: stop soon after an answer is found, without proving it the shortest.
+                                                   // part: {index, of}, as LiveSolver takes it. It comes back in found, progress and result
                                                    // room: how many times the usual memory. Search for about ms. level: {width, height, objects}, for a board being
                                                    // painted. The same key again carries on where that search stopped
     {type:'insight', id, key, what, levelIndex | level, result}   // what: 'hints', 'shortcuts', 'why' (why it can't be won), 'explain' (what is wrong with
-                                                   // the game) or 'exercise' (how much of a course drill works); key: any for these two
+                                                   // the game) or 'exercise' (how much of a course drill works); key: any for these two.
+                                                   // budget: ms, for 'explain'
     {type:'stop'}
 
 From it:
@@ -159,6 +191,10 @@ time for levels without an answer, then whether each answer is the shortest. The
 being edited is checked for shortcuts before other levels get more time; other levels
 are checked last, once the typing has stopped for a while.
 
+The level being edited, as long as it has no answer, is searched by all the workers at once, each
+with its own part. The first answer shows; then only part 1 goes on, to prove it the shortest. With
+one worker, or in the hidden frame, there are no parts.
+
 `why` goes through every position of a level that can't be won, notes what never
 moves and what is never reached, and says so. It says nothing unless it saw them all.
 
@@ -172,7 +208,8 @@ moves and what is never reached, and says so. It says nothing unless it saw them
    opened straight off a disk, where it refuses Workers.
 
 A worker that is silent for too long (6 s searching, 12 s reading a game) is
-replaced, and the level it was on is marked as given up.
+replaced, and the level it was on is marked as given up. An explanation gets 3 s, so that
+one that overruns holds nothing up.
 
 `node tools/live/ui-test.js` checks the panel in a real browser.
 

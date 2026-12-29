@@ -168,23 +168,26 @@ var LiveWorker = (function () {
 		return m.level || game.compiled.state.levels[m.levelIndex];
 	}
 
+	// Several workers may be on one level, each with its own part of the search.
+	function nameOf(m) { return m.key + (m.part ? '#' + m.part.index : ''); }
+
 	function solve(m) {
-		var game = games.get(m.id);
+		var game = games.get(m.id), name = nameOf(m);
 		if (!game || !game.program || game.problem) {
-			send({ type: 'result', id: m.id, key: m.key, result: { status: 'unknown', reason: game && game.problem || 'gone' } });
+			send({ type: 'result', id: m.id, key: m.key, part: m.part, result: { status: 'unknown', reason: game && game.problem || 'gone' } });
 			return;
 		}
 		try {
-			var search = sessions.get(m.key);
-			if (m.room > 1 && big !== m.key) {       // a big one starts afresh, with the room to itself
+			var search = sessions.get(name);
+			if (m.room > 1 && big !== name) {       // a big one starts afresh, with the room to itself
 				sessions.clear();
 				search = null;
-				big = m.key;
+				big = name;
 			}
-			search = search || LiveSolver.start(game.program, levelOf(game, m), { state: game.compiled.state, maxMB: ROOM * (m.room || 1) });
-			keep(sessions, m.key, search, 2);
+			search = search || LiveSolver.start(game.program, levelOf(game, m), { state: game.compiled.state, maxMB: ROOM * (m.room || 1), part: m.part });
+			keep(sessions, name, search, 2);
 		} catch (e) {
-			send({ type: 'result', id: m.id, key: m.key, result: { status: 'unknown', reason: 'failed', detail: String(e && e.message || e) } });
+			send({ type: 'result', id: m.id, key: m.key, part: m.part, result: { status: 'unknown', reason: 'failed', detail: String(e && e.message || e) } });
 			return;
 		}
 		job = { m: m, search: search, spent: 0, told: 0 };
@@ -201,13 +204,13 @@ var LiveWorker = (function () {
 		if (failed !== null || done || j.spent >= j.m.ms) return finish(done, failed);
 		// An answer is told at once. What is left is to prove that it is the shortest.
 		if (!j.won && (j.won = j.search.result().status === 'won')) {
-			send({ type: 'found', id: j.m.id, key: j.m.key, result: j.search.result() });
+			send({ type: 'found', id: j.m.id, key: j.m.key, part: j.m.part, result: j.search.result() });
 			if (j.m.first) j.m.ms = Math.min(j.m.ms, j.spent + SLICE);   // other levels are waiting for theirs
 		}
 		if (now - j.told > 250) {
 			j.told = now;
 			var r = j.search.result();
-			send({ type: 'progress', id: j.m.id, key: j.m.key, positions: r.positions, ms: j.spent });
+			send({ type: 'progress', id: j.m.id, key: j.m.key, part: j.m.part, positions: r.positions, ms: j.spent });
 		}
 		again();
 	}
@@ -216,8 +219,8 @@ var LiveWorker = (function () {
 		var j = job;
 		job = null;
 		var r = failed ? { status: 'unknown', reason: 'failed', detail: failed } : j.search.result();
-		if (done || failed) sessions.delete(j.m.key);
-		send({ type: 'result', id: j.m.id, key: j.m.key, result: r, finished: !!done, stopped: !!stopped, spent: j.spent });
+		if (done || failed) sessions.delete(nameOf(j.m));
+		send({ type: 'result', id: j.m.id, key: j.m.key, part: j.m.part, result: r, finished: !!done, stopped: !!stopped, spent: j.spent });
 	}
 
 	// ---- hints and shortcuts ---------------------------------------------------
@@ -327,7 +330,7 @@ var LiveWorker = (function () {
 		} else if (m.what === 'explain') {
 			// On the page's own thread it may only take a moment.
 			if (game && typeof LiveExplain !== 'undefined') {
-				try { out.list = (LiveExplain.explain(game.source, game.compiled, { compile: compileSource, budget: inWorker ? 600 : 120 }) || []).slice(0, 10); }
+				try { out.list = (LiveExplain.explain(game.source, game.compiled, { compile: compileSource, budget: inWorker ? m.budget || 1500 : 120 }) || []).slice(0, 10); }
 				catch (e) { out.failed = String(e && e.message || e); }
 			}
 		} else if (game && game.program && m.what === 'why') {

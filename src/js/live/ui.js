@@ -20,8 +20,11 @@ var LiveUI = (function () {
 	var PROOF_LOOK = 5000;           // for finding out whether an answer is the shortest
 	var PROOF_LOOK_OTHERS = 2500;    // the same, for levels nobody is looking at
 	var REST = 2500;                 // no typing for this long before looking for shortcuts in other levels
+	var SPLIT = true;                // may several workers search the level being worked on?
+	var PROVER = 1;                  // the part of a split search that goes through every position
 	var LONG_LOOK = 60000;           // each press of Keep looking
 	var MOST_ROOM = 3;               // Keep looking may use this many times the usual memory
+	var EXPLAIN_LIMIT = 3000;        // an explanation still not ready after this is given up
 	var SILENCE = { solve: 6000, game: 12000, insight: 20000 };   // a worker this quiet is stuck
 
 	var on = false;
@@ -199,9 +202,12 @@ var LiveUI = (function () {
 			});
 		})();
 	}
+	var growing = 0;                 // how many are on their way
 	function growPool() {
 		var run = startRun;
+		growing++;
 		open(kind, function (made) {
+			if (run === startRun) growing--;
 			if (!made) return;
 			if (run !== startRun || !on) { made.port.kill(); return; }
 			addWorker(made.port);
@@ -216,6 +222,7 @@ var LiveUI = (function () {
 	}
 	function stopWorkers() {
 		startRun++;
+		growing = 0;
 		starting = false;
 		pool.forEach(function (w) { w.port.kill(); });
 		pool = [];
@@ -230,10 +237,11 @@ var LiveUI = (function () {
 		var j = w.job;
 		if (j && j.type === 'solve') {
 			var a = answerFor(j.key);
-			a.result = { status: 'unknown', reason: 'stuck' };
-			a.final = true;
+			if (j.part) partOf(a, j.part.index).done = true;
+			if (!a.result || a.result.status === 'unknown') a.result = { status: 'unknown', reason: 'stuck' };
+			if (!j.part || allDone(a)) a.final = true;
 		} else if (j && j.type === 'insight') {
-			if (j.what === 'explain') explained(j.id, null);
+			if (j.what === 'explain') { if (game && game.id === j.id) slowExplain = true; explained(j.id, null); }
 			else if (j.what === 'exercise') { if (game && game.id === j.id) { game.tried = true; game.result = { stuck: true }; } }
 			else if (j.what === 'shortcuts') shortcuts.set(j.as, { list: [], of: answerId(j.result) });
 			else answerFor(j.key)[j.what] = [];
@@ -251,7 +259,7 @@ var LiveUI = (function () {
 	function answerFor(key) {
 		var a = answers.get(key);
 		if (!a) {
-			a = { result: null, spent: 0, proof: 0, final: false, more: 0, room: 1, hints: null, warned: [], why: null, shownHints: 0 };
+			a = { result: null, spent: 0, proof: 0, final: false, more: 0, room: 1, parts: null, hints: null, warned: [], why: null, shownHints: 0 };
 			if (answers.size > 3000) answers.delete(answers.keys().next().value);
 			answers.set(key, a);
 		}
@@ -262,15 +270,39 @@ var LiveUI = (function () {
 		return game && game.id === id ? game : paintGame && paintGame.id === id ? paintGame : null;
 	}
 
+	// The level being worked on, while it has no answer, is searched by all the
+	// workers at once, each in its own way. What each of them has done so far:
+	function partOf(a, index) {
+		if (!a.parts) a.parts = [];
+		return a.parts[index] || (a.parts[index] = { spent: 0, positions: 0, holder: null, done: false });
+	}
+	function partCount() { return Math.min(3, pool.length + growing); }   // a worker that is being replaced still counts
+	function canSplit(a) { return SPLIT && kind !== 'frame' && partCount() > 1 && a.room === 1; }
+	function allDone(a) {
+		for (var k = 0; k < partCount(); k++) if (!partOf(a, k).done) return false;
+		return true;
+	}
+	function stopParts(key, except) {
+		pool.forEach(function (w) {
+			if (w.job && w.job.type === 'solve' && w.job.key === key && w.job.part && w.job.part.index !== except) w.port.post({ type: 'stop' });
+		});
+	}
+	function holderOf(j) {
+		var a = answers.get(j.key);
+		return j.part ? partOf(a, j.part.index).holder : a.holder;
+	}
+	function nameOf(j) { return j.key + (j.part ? '#' + j.part.index : ''); }
+
 	// How long to search for next, or 0 when there is nothing more to do.
-	function timeFor(a, isCurrent, everyLevelTried) {
+	function timeFor(a, isCurrent, everyLevelTried, spent) {
+		if (spent === undefined) spent = a.spent;
 		if (a.final || a.result && a.result.status === 'impossible') return 0;
 		// Won, but maybe not in the fewest moves: spend a little longer on that.
 		if (a.result && a.result.status === 'won') return a.result.shortest ? 0 : Math.max(0, (isCurrent ? PROOF_LOOK : PROOF_LOOK_OTHERS) - a.proof);
-		if (a.spent < FIRST_LOOK) return FIRST_LOOK - a.spent;
+		if (spent < FIRST_LOOK) return FIRST_LOOK - spent;
 		if (!everyLevelTried && !isCurrent) return 0;
 		var most = (isCurrent ? CURRENT_LOOK : SECOND_LOOK) + a.more;
-		return a.spent < most ? Math.min(most - a.spent, 5000) : 0;
+		return spent < most ? Math.min(most - spent, 5000) : 0;
 	}
 
 	// The levels before a level matter to what counts as a shortcut in it.
@@ -291,8 +323,20 @@ var LiveUI = (function () {
 			var a = answerFor(key), r = a.result, ms = timeFor(a, isCurrent, tried);
 			if (r && r.status === 'impossible' && (r.reason === 'all-positions-tried' || r.reason === 'too-few-targets') && a.why === null)
 				put(isCurrent ? 0 : 1, 'insight', g, key, isCurrent, { what: 'why' }, extra);
-			if (!ms) return;
 			var proof = r && r.status === 'won';
+			if (!proof && isCurrent && canSplit(a)) {
+				// Two parts start at once, the third when the explanation is out of the way.
+				for (var k = 0; k < partCount(); k++) {
+					var p = partOf(a, k);
+					ms = p.done ? 0 : timeFor(a, isCurrent, tried, p.spent);
+					if (ms) put((p.spent < FIRST_LOOK ? 0 : 2) + (k === PROVER ? 0 : k === 0 ? 0.1 : 0.6), 'solve', g, key, isCurrent, { ms: ms, first: true, part: { index: k, of: partCount() } }, extra);
+				}
+				return;
+			}
+			if (!ms) return;
+			if (proof && a.parts && a.parts[PROVER] && a.parts[PROVER].done) return;     // it has no more to say
+			// The one that goes through every position carries on to prove the shortest.
+			if (proof && a.parts && a.parts[PROVER] && !a.parts[PROVER].done && canSplit(a)) extra = Object.assign({ part: { index: PROVER, of: partCount() } }, extra);
 			put(proof ? (isCurrent ? 5 : 6) : a.spent < FIRST_LOOK ? (isCurrent ? 0 : 1) : isCurrent ? 2 : 4, 'solve', g, key, isCurrent, { ms: ms, first: !proof }, extra);
 		};
 		if (painted) {
@@ -301,7 +345,7 @@ var LiveUI = (function () {
 		}
 		// What is wrong, or worth a look. When the game works, the level being edited comes first.
 		if (game && !game.explained && (game.status === 'ok' || game.status === 'broken'))
-			list.push({ order: game.status === 'broken' ? -1 : 0.5, type: 'insight', what: 'explain', game: game, id: game.id, key: 'explain' + game.id, current: true });
+			if (!slowExplain || game.status === 'broken' || Date.now() - lastKey > REST) list.push({ order: game.status === 'broken' ? -1 : slowExplain ? 3.5 : 0.5, type: 'insight', what: 'explain', budget: pool.length > 1 ? 1500 : 600, game: game, id: game.id, key: 'explain' + game.id, current: true });
 		if (game && game.status === 'ok' && game.exercise && !game.tried)
 			list.push({ order: 0.2, type: 'insight', what: 'exercise', game: game, id: game.id, key: 'exercise' + game.id, current: true });
 		if (game && game.status === 'ok' && !game.problem) {
@@ -320,33 +364,38 @@ var LiveUI = (function () {
 		// Two levels drawn the same share an answer: once is enough.
 		var seen = {};
 		return list.sort(function (a, b) { return a.order - b.order; }).filter(function (j) {
-			var id = j.type + j.what + (j.as || j.key);
+			var id = j.type + j.what + (j.as || nameOf(j));
 			return seen[id] ? false : seen[id] = true;
 		});
 	}
 
 	function schedule() {
 		if (!on) return;
-		if (!pool.length) { startWorkers(); return; }
+		if (!pool.length) { if (!growing) startWorkers(); return; }
 		// The text that was just typed comes before anything else.
 		if (game && game.status === 'new') {
 			var reader = pool.find(function (w) { return !w.job; });
 			if (reader) { game.status = 'reading'; giveGame(reader, game); }
-			else stopSolving();
+			else {
+				stopSolving();
+				// An explanation can't be stopped, and this one is about a text that is gone.
+				var old = kind !== 'frame' && !pool.some(function (w) { return w.job.type === 'solve' || w.job.what === 'shortcuts'; }) && pool.find(function (w) { return w.job.what === 'explain'; });
+				if (old) { replace(old); return; }
+			}
 		}
-		var list = wanted(), taken = pool.map(function (w) { return w.job && w.job.key; });
-		list = list.filter(function (j) { return taken.indexOf(j.key) < 0; });
+		var list = wanted(), taken = pool.map(function (w) { return w.job && w.job.key && nameOf(w.job); });
+		list = list.filter(function (j) { return taken.indexOf(nameOf(j)) < 0; });
 		pool.forEach(function (w) {
 			if (w.job || !list.length) return;
 			// A paused search carries on where it stopped, in the worker that has it.
-			var i = list.findIndex(function (j) { var h = /^ex/.test(j.what) ? pool.find(function (x) { return x.games.indexOf(j.id) >= 0; }) : answers.get(j.key).holder; return !h || h === w || pool.indexOf(h) < 0 || h.job; });
+			var i = list.findIndex(function (j) { var h = /^ex/.test(j.what) ? pool.find(function (x) { return x.games.indexOf(j.id) >= 0; }) : holderOf(j); return !h || h === w || pool.indexOf(h) < 0 || h.job; });
 			if (i < 0) i = 0;
 			give(w, list.splice(i, 1)[0]);
 		});
 		// Everyone is busy, and the level being worked on is still waiting: make room.
-		if (list.length && list[0].order <= 3 && list[0].current && pool.every(function (w) { return w.job && w.job.order > list[0].order; })) {
-			var w = pool.find(function (x) { return x.job.type === 'solve' || x.job.what === 'shortcuts'; });
-			if (w) w.port.post({ type: 'stop' });
+		if (list.length && list[0].order <= 3 && list[0].current && pool.every(function (w) { return w.job && !w.stopping; })) {
+			var w = pool.find(function (x) { return (x.job.type === 'solve' || x.job.what === 'shortcuts') && x.job.order > list[0].order; });
+			if (w) { w.stopping = true; w.port.post({ type: 'stop' }); }
 		}
 		clearTimeout(restTimer);
 		if (Date.now() - lastKey <= REST) restTimer = setTimeout(schedule, lastKey + REST + 50 - Date.now());
@@ -354,24 +403,28 @@ var LiveUI = (function () {
 	}
 	function giveGame(w, g) {
 		w.job = { type: 'game', id: g.id };
+		w.stopping = false;
 		w.heard = Date.now();
 		w.port.post({ type: 'game', id: g.id, source: g.source, rules: g.rules });
 	}
+	var slowExplain = false;         // the last one took too long: next time, wait for a quiet moment
 	function give(w, j) {
 		if (w.games.indexOf(j.id) < 0) { giveGame(w, j.game); return; }
 		w.job = j;
+		w.stopping = false;
 		w.heard = Date.now();
 		if (j.type === 'solve') {
-			answerFor(j.key).holder = w;
-			w.port.post({ type: 'solve', id: j.id, key: j.key, ms: j.ms, first: j.first, room: answerFor(j.key).room, levelIndex: j.levelIndex, level: j.level });
+			if (j.part) partOf(answerFor(j.key), j.part.index).holder = w;
+			else answerFor(j.key).holder = w;
+			w.port.post({ type: 'solve', id: j.id, key: j.key, ms: j.ms, first: j.first, part: j.part, room: answerFor(j.key).room, levelIndex: j.levelIndex, level: j.level });
 		} else {
-			w.port.post({ type: 'insight', id: j.id, key: j.key, what: j.what, levelIndex: j.levelIndex, level: j.level, result: j.result });
+			w.port.post({ type: 'insight', id: j.id, key: j.key, what: j.what, budget: j.budget, levelIndex: j.levelIndex, level: j.level, result: j.result });
 		}
 	}
 	function tick() {
 		var now = Date.now();
 		pool.slice().forEach(function (w) {
-			if (w.job && now - w.heard > SILENCE[w.job.type]) replace(w);
+			if (w.job && now - w.heard > (w.job.what === 'explain' ? EXPLAIN_LIMIT : SILENCE[w.job.type])) replace(w);
 		});
 		if (pool.every(function (w) { return !w.job; })) { clearInterval(tickTimer); tickTimer = null; }
 		if (panel) render();
@@ -380,11 +433,13 @@ var LiveUI = (function () {
 		pool.forEach(function (w) { if (w.job && (w.job.type === 'solve' || w.job.what === 'shortcuts')) w.port.post({ type: 'stop' }); });
 	}
 
+	function sum(a) { return a.parts.reduce(function (n, p) { return n + (p ? p.positions : 0); }, 0); }
 	function hear(w, m) {
 		var a;
 		if (m.type === 'progress') {
 			a = answerFor(m.key);
-			a.positions = m.positions;
+			if (m.part) partOf(a, m.part.index).positions = m.positions;
+			a.positions = m.part ? sum(a) : m.positions;
 			return;
 		}
 		if (m.type === 'compiled') {
@@ -398,27 +453,44 @@ var LiveUI = (function () {
 			a = answerFor(m.key);
 			if (a.result && a.result.status !== 'unknown') return;
 			a.result = m.result;
+			if (m.part) stopParts(m.key, PROVER);
 			render();
 			return;
 		} else if (m.type === 'result') {
 			var proving = w.job && !w.job.first;
 			w.job = null;
 			a = answerFor(m.key);
-			a.spent += m.spent || 0;
+			var p = m.part && partOf(a, m.part.index);
+			if (p) {
+				p.spent += m.spent || 0;
+				p.positions = m.result.positions || p.positions;
+				a.spent = Math.max(a.spent, p.spent);
+				a.positions = sum(a);
+				if (m.result.status === 'impossible') stopParts(m.key);
+				else if (m.result.status === 'won') stopParts(m.key, PROVER);
+			} else a.spent += m.spent || 0;
 			if (proving) a.proof += m.spent || 0;
-			if (a.result === null || a.result.status === 'unknown') a.result = m.result;
+			if (a.result === null || a.result.status === 'unknown' && (!p || m.result.status !== 'unknown' || m.part.index === PROVER)) a.result = m.result;
 			else if (a.result.status === 'won' && m.result.status === 'won') {
 				if (moveCount(m.result) < moveCount(a.result)) {
 					a.result = m.result;
 					if (!a.shownHints) a.hints = null;     // hints being read stay: they still lead to a win
 				} else if (m.result.shortest) a.result.shortest = true;
 			}
-			if (m.finished || !m.stopped && m.result.reason && m.result.reason !== 'time') a.final = true;
+			var over = m.finished || !m.stopped && m.result.reason && m.result.reason !== 'time';
+			if (!p) a.final = a.final || over;
+			else if (over) {
+				p.done = true;
+				p.holder = null;
+				// Only the prover's word is the last one, and not when it merely ran out of memory.
+				if (m.result.status === 'impossible' || m.part.index === PROVER && (m.result.status === 'won' || m.result.reason !== 'memory')) a.final = true;
+				else if (a.result.status === 'unknown' && allDone(a)) a.final = true;
+			}
 			if (m.finished || a.final) a.holder = null;
 		} else if (m.type === 'insight') {
 			var j = w.job;
 			w.job = null;
-			if (m.what === 'explain') { explained(m.id, m.failed ? null : m.list || []); schedule(); render(); return; }
+			if (m.what === 'explain') { slowExplain = false; explained(m.id, m.failed ? null : m.list || []); schedule(); render(); return; }
 			if (m.what === 'exercise') {
 				if (game && game.id === m.id && !m.stopped) { game.tried = true; game.result = m.failed || !m.list.id ? { stuck: true } : m.list; }
 				schedule();
@@ -628,7 +700,7 @@ var LiveUI = (function () {
 			failed: 'The checker could not work with this level.',
 		}[r && r.reason];
 		if (because) return { sign: 'unknown', text: 'Can\'t tell', more: because };
-		var tried = (r && r.positions ? r.positions.toLocaleString() + ' positions tried' : 'Tried for a while') + ', and no answer yet.';
+		var tried = (a.parts && a.positions ? a.positions.toLocaleString() + ' positions tried' : r && r.positions ? r.positions.toLocaleString() + ' positions tried' : 'Tried for a while') + ', and no answer yet.';
 		if (a.final && a.room >= MOST_ROOM) return { sign: 'unknown', text: 'Not found', more: tried + ' This level is too big for the checker. It may still be winnable.' };
 		return { sign: 'unknown', text: 'Not found yet', canKeep: true, more: tried + ' It may still be winnable.' };
 	}
@@ -1076,7 +1148,7 @@ var LiveUI = (function () {
 
 	function keepLooking(a) {
 		// What stopped it was the memory it may use, or a hang: start afresh with more room.
-		if (a.final) { a.final = false; a.room = MOST_ROOM; a.holder = null; }
+		if (a.final) { a.final = false; a.room = MOST_ROOM; a.holder = null; a.parts = null; }
 		a.more = a.spent + LONG_LOOK;
 		schedule();
 		render();
@@ -1417,7 +1489,7 @@ var LiveUI = (function () {
 			clearChips();
 			clearHintCells();
 			painted = paintGame = problemShown = null;
-			answers.forEach(function (a) { a.holder = null; a.waitingHint = false; });
+			answers.forEach(function (a) { a.holder = null; a.waitingHint = false; if (a.parts) a.parts.forEach(function (p) { p.holder = null; }); });
 		}
 		render();
 	}

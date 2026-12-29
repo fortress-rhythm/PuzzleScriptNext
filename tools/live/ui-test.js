@@ -359,15 +359,43 @@ async function main() {
 	check('and one undo takes them all back', old === await page.evaluate(() => editor.getValue()));
 	await page.context().close();
 
+	// ---- several workers on the level being worked on, and only there
+	page = await open(PAGE, { before: () => {
+		const Real = window.Worker;
+		window.solves = [];
+		window.Worker = function (url) { const w = new Real(url), post = w.postMessage.bind(w); w.postMessage = m => { if (m.type === 'solve') window.solves.push(m); post(m); }; return w; };
+		Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 4 });
+	} });
+	await until(page, settled);
+	await page.evaluate(() => { solves.length = 0; });
+	await page.evaluate(t => { loadGame(t); }, fs.readFileSync(path.join(ROOT, 'src/demo/plus/enigmash.txt'), 'utf8').replace(/\r\n?/g, '\n'));
+	await until(page, s => s.levels.length === 1 && s.levels[0].sign === 'unknown', 40000);
+	const jobs = await page.evaluate(() => [...new Set(solves.filter(m => m.key === LiveUI.look().levels[0].key).map(m => m.part ? m.part.index + '/' + m.part.of : 'whole'))].sort());
+	check('a hard level is searched by both workers, each in its own way', jobs.join() === '0/2,1/2', jobs.join());
+	await page.evaluate(t => { solves.length = 0; loadGame(t); }, crates.replace(/^title .*/m, 'title Crates again'));
+	await until(page, s => settled(s) && s.levels.length > 1);
+	const others = await page.evaluate(() => { const first = LiveUI.look().levels[LiveUI.look().selected].key; return solves.filter(m => m.part && m.key !== first).length; });
+	check('other levels are not split', others === 0);
+	await page.context().close();
+
 	// ---- the explainer hangs, or reading does
 	const hangs = `(source) => { if (/zzslow/.test(source)) for (const t = Date.now(); Date.now() - t < 60000;); return [{ line: 5, kind: 'x', title: 'Said before', text: 'Text.', confidence: 0.6 }]; }`;
 	page = await open(PAGE, { explain: hangs });
 	await until(page, s => s.problem, 6000);
 	await page.evaluate(() => editor.replaceRange('\n(zzslow)\n', { line: editor.lastLine(), ch: 0 }));
-	await page.waitForTimeout(3000);
+	await page.waitForTimeout(1500);
 	check('what was said stays while the text is looked at again', (await look(page)).problem && (await look(page)).problem.title === 'Said before');
 	r = await until(page, s => s.explained, 30000);
 	check('and when that takes too long', r.ms !== null && !!r.s.problem && r.s.problem.title === 'Said before', r.ms + ' ms');
+	// Typing again and again while explanations hang must not hold up the answers.
+	const late = [];
+	for (const key of ['#', '.', '#']) {
+		const l = (await look(page)).levels[1], t = Date.now();
+		await page.evaluate(([line, k]) => { editor.setCursor(line, 4); editor.replaceRange(k, { line, ch: 4 }, { line, ch: 5 }, '+input'); }, [l.line, key]);
+		await until(page, s => s.read && s.status === 'ok' && s.levels[1].key !== l.key && s.levels[1].sign !== 'looking', 15000);
+		late.push(Date.now() - t);
+	}
+	check('an explanation that never ends does not hold up the answers', Math.max(...late) < 2500, late.join(', ') + ' ms');
 	await page.context().close();
 
 	page = await open(PAGE, { csp: "script-src 'self'" });
