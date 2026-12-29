@@ -95,11 +95,12 @@ static __attribute__((noinline)) void rngMany(uint32_t n, uint16_t *out, uint32_
 }
 
 // ---------------------------------------------------------------- cells
+static inline void useBoard(uint32_t w, uint32_t b) { uint32_t id = w * 32 + b; if (!cnt[id].n && !(made[w] >> b & 1)) { made[w] |= 1u << b; memset(board + id * stride, 0, stride * 4); } }
 static inline void setWord(uint32_t i, uint32_t w, uint32_t v) {
 	uint32_t *c = &G.cell[i * G.s + w], x = *c ^ v; if (!x) return;
 	uint32_t bit = 1u << (i & 31), wi = i >> 5; *c = v; cellAt[i] = wordAt[w] = ++now; changes[now % LOG].cell = (uint16_t)i; changes[now % LOG].word = (uint16_t)w; changes[now % LOG].bits = x; if (w < G.so) mark(&dirty, i);
 	while (x) {
-		uint32_t b = (uint32_t)__builtin_ctz(x); x &= x - 1; uint32_t id = w * 32 + b, *t = board + id * stride; if (!cnt[id].n && !(made[w] >> b & 1)) { made[w] |= 1u << b; memset(t, 0, stride * 4); }
+		uint32_t b = (uint32_t)__builtin_ctz(x); x &= x - 1; uint32_t id = w * 32 + b, *t = board + id * stride; useBoard(w, b);
 		uint32_t left = t[sw + 1 + wi] ^= bit;
 		if (v >> b & 1) { if (!cnt[id].n++) have[w] |= 1u << b; t[wi >> 5] |= 1u << (wi & 31); } else { if (!--cnt[id].n) have[w] &= ~(1u << b); if (!left) t[wi >> 5] &= ~(1u << (wi & 31)); }
 		cnt[id].at = now; cnt[id].one ^= (uint16_t)i;
@@ -541,11 +542,38 @@ static int replaceCell(uint32_t q, uint32_t i, uint32_t rigid) { // CellPattern.
 	}
 	return changed;
 }
+// The same for so many cells that no rule would look at the changes one by one afterwards: a word of each board at a time.
+// It all happens at one time, which the log of changes has no place for: "now" leaps so far that nobody asks the log.
+static __attribute__((noinline)) int replaceMany(const uint32_t *part, uint32_t np, const Match *m, uint32_t n) {
+	int changed = 0; now += LOG;
+	while (n) {
+		uint32_t z = m->i >> 5, all = 0; for (; n && m->i >> 5 == z; n--, m++) all |= 1u << (m->i & 31);
+		const uint32_t *t = part; for (uint32_t k = np; k; k--, t += 3) {
+			uint32_t w = t[0], made = 0, killed = 0, *c = G.cell + z * 32 * G.s + w;
+			for (uint32_t x = all; x; x &= x - 1) {
+				uint32_t b = (uint32_t)__builtin_ctz(x), O = c[b * G.s], V = (O & ~t[1]) | t[2]; if (V == O) continue;
+				c[b * G.s] = V; made |= V & ~O; killed |= O & ~V; cellAt[z * 32 + b] = now; if (w < G.so) mark(&dirty, z * 32 + b);
+			}
+			if (!(made | killed)) continue;
+			changed = 1; wordAt[w] = now; if (w < G.so) { sfxMade[w] |= made; sfxKilled[w] |= killed; }
+			for (uint32_t x = made | killed; x; x &= x - 1) { // a bit is either made or killed, never both
+				uint32_t b = (uint32_t)__builtin_ctz(x), id = w * 32 + b; Count *k1 = cnt + id; useBoard(w, b);
+				uint32_t *s1 = board + id * stride, *at = s1 + sw + 1 + z, diff = made >> b & 1 ? all & ~*at : all & *at, odd = (uint32_t)__builtin_parity(diff) ? z * 32 : 0, count = (uint32_t)__builtin_popcount(diff);
+				for (uint32_t y = diff; y; y &= y - 1) odd ^= (uint32_t)__builtin_ctz(y);
+				*at ^= diff; k1->at = now; k1->one ^= (uint16_t)odd;
+				if (made >> b & 1) { k1->n = (uint16_t)(k1->n + count); have[w] |= 1u << b; s1[z >> 5] |= 1u << (z & 31); }
+				else { if (!(k1->n = (uint16_t)(k1->n - count))) have[w] &= ~(1u << b); if (!*at) s1[z >> 5] &= ~(1u << (z & 31)); }
+			}
+		}
+	}
+	return changed;
+}
 static int replaceCells(uint32_t q, const Match *m, uint32_t n) { // for a rule of a single cell: matches cannot affect each other
 	const uint32_t *p = D + q; int changed = 0;
 	if (p[1] | p[2]) { for (; n; n--, m++) changed |= replaceCell(q, m->i, 0); return changed; }
 	uint32_t part[64 * 3], np = 0; // without the words where there is nothing to take away or add
 	for (uint32_t k = 0; k < p[0]; k++) { const uint32_t *t = p + 4 + k * 3; if (t[1] & have[t[0]] || t[2]) { part[np * 3] = t[0]; part[np * 3 + 1] = t[1]; part[np++ * 3 + 2] = t[2]; } }
+	if (n > bw + 8 && !fxOnMake) return replaceMany(part, np, m, n);
 	for (; n; n--, m++) {
 		const uint32_t *t = part, *c = G.cell + m->i * G.s;
 		for (uint32_t k = np; k; k--, t += 3) { uint32_t w = t[0], O = c[w], V = (O & ~t[1]) | t[2]; if (V == O) continue; changed = 1; if (w < G.so) { sfxMade[w] |= V & ~O; sfxKilled[w] |= O & ~V; if (fxOnMake) noteMade((int)m->i, w, V & ~O, O & ~V); } setWord(m->i, w, V); }
@@ -560,7 +588,7 @@ static APART int applyGaps(const uint32_t *row, const Match *m, int d, uint32_t 
 	}
 	return check ? 1 : res;
 }
-static int applyRow(const uint32_t *r, const Match *m, uint32_t n) { // applyAt for all matches of a rule of one plain row, without randomness or rigid
+static __attribute__((noinline)) int applyRow(const uint32_t *r, const Match *m, uint32_t n) { // applyAt for all matches of a rule of one plain row, without randomness or rigid
 	const uint32_t *row = D + r[3]; uint32_t dir = r[0] & 255, len = row[0] & 255, then = now, s = G.s; int d = dir == 1 ? -1 : dir == 2 ? 1 : dir == 4 ? -G.hgt : G.hgt, changed = 0;
 	for (; n; n--, m++) {
 		int i = m->i; if (now != then) { uint32_t j = 0; for (; j < len; j++, i += d) if (!cellMatches(row[2 + j], (uint32_t)i)) break; if (j < len) continue; i = m->i; }
