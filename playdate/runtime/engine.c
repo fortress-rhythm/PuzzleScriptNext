@@ -772,7 +772,7 @@ static void doUndo(int force, int skipSame, int resetTween, int forceSfx) { // D
 	if (nLinkStack && linkStack[nLinkStack - 1].top == G.undoCount) pl_free(linkStack[--nLinkStack].back);
 	if (!force || forceSfx) simple(E_UNDO);
 }
-void ps_undo(void) { doUndo(0, 1, 1, 0); }
+void ps_undo(void) { ps_finish(); doUndo(0, 1, 1, 0); }
 
 static int restarting;
 static void loadData(int index);
@@ -788,7 +788,7 @@ static void doRestart(int force) { // DoRestart
 	if (G.meta[M_RUN_ON_START] != NONE) procInput(-1, 1, 0);
 	nQueue = 0; restarting = 0;
 }
-void ps_restart(void) { doRestart(0); }
+void ps_restart(void) { ps_finish(); doRestart(0); }
 
 // ---------------------------------------------------------------- camera (smoothscreen)
 static int fdiv(int a, int b) { int q = a / b; return (a % b && (a < 0) != (b < 0)) ? q - 1 : q; }
@@ -963,6 +963,7 @@ static void outputCommands(void) { // processOutputCommands
 		else if (queue[i].type == C_MESSAGE) { G.textMode = 1; G.titleScreen = 0; simple(E_SHOWMESSAGE); }
 	}
 }
+static int quietTrial; // a trial turn leaves nothing to see or hear, as no rule has a command that would
 static int clickCell; static uint32_t clickObj;
 static void dropObject(void) { uint32_t w = clickObj >> 5, i = (uint32_t)clickCell; setWord(i, w, G.cell[i * G.s + w] | 1u << (clickObj & 31)); }
 static int restartInTurn(void) { // the restart may play a turn of its own; this one still ends compared with its own start. 0 if there is no memory for that
@@ -972,9 +973,12 @@ static int restartInTurn(void) { // the restart may play a turn of its own; this
 	if ((uint32_t)G.n == n) for (uint32_t i = 0; i < n; i++) if (memcmp(turnStart + i * so, kept + i * so, so * 4)) { memcpy(turnStart + i * so, kept + i * so, so * 4); mark(&dirty, i); if (topKnown) mark(&stale, i); }
 	pl_free(kept); return G.cell && ready();
 }
+static void lookAhead(void) { uint32_t msg = G.messageText; if (procInput(-1, 1, 1)) G.againing = 1; G.messageText = msg; } // would the next tick do something?
+void ps_finish(void) { if (!G.pending) return; G.pending = 0; lookAhead(); nQueue = 0; if (G.winning) G.againing = 0; }
+static int outermost; // set for a turn after which the engine has nothing more to do
 static int procInput(int dir, int dontWin, int dry) { // procInp. 5: drop a mouse object, 6 and 7: left and right click
 	uint32_t so = G.so, s = G.s; int nStart = 0;
-	if (!G.cell) return 0;
+	int last = outermost; outermost = 0; if (!G.cell) return 0;
 	// All the memory a turn cannot do without is there before anything changes:
 	// with none left, not even without the undo history, nothing happens.
 	if (!ready()) { if (dry || !undoTop) return 0; clearUndo(); return procInput(dir, dontWin, dry); }
@@ -1041,9 +1045,7 @@ static int procInput(int dir, int dontWin, int dry) { // procInp. 5: drop a mous
 	if (!G.textMode) checkWin(dontWin);
 	if (!G.winning) {
 		if (queued(C_CHECKPOINT) && G.cell) { Snapshot *t = backupLevel(); if (t) { setRestartTarget(t); setCheckpoint(t); G.hasUsedCheckpoint = 1; } }
-		if (queued(C_AGAIN) && modified) {
-			uint32_t msg = G.messageText; if (procInput(-1, 1, 1)) G.againing = 1; G.messageText = msg;
-		}
+		if (queued(C_AGAIN) && modified) { if (last && G.later && quietTrial) G.pending = 1; else lookAhead(); }
 	}
 	nQueue = 0; ret = 1; showMoved();
 out:
@@ -1051,8 +1053,8 @@ out:
 	if (G.winning) G.againing = 0;
 	return ret;
 }
-int ps_input(int dir) { return procInput(dir, 0, 0); }
-void ps_click(int cell, uint32_t obj) { if (cell < 0 || cell >= G.n) return; clickCell = cell; clickObj = obj; if (obj < H->nObj) procInput(5, 0, 0); else if (obj == CLICK_LEFT || obj == CLICK_RIGHT) procInput(obj == CLICK_LEFT ? 6 : 7, 0, 0); }
+int ps_input(int dir) { ps_finish(); outermost = 1; return procInput(dir, 0, 0); }
+void ps_click(int cell, uint32_t obj) { ps_finish(); if (cell < 0 || cell >= G.n) return; clickCell = cell; clickObj = obj; outermost = 1; if (obj < H->nObj) procInput(5, 0, 0); else if (obj == CLICK_LEFT || obj == CLICK_RIGHT) procInput(obj == CLICK_LEFT ? 6 : 7, 0, 0); outermost = 0; }
 
 // ---------------------------------------------------------------- opening and saving
 static uint32_t mix(uint32_t h, uint32_t x) { h = (h ^ x) * 16777619u; return h ^ h >> 15; }
@@ -1074,6 +1076,7 @@ static uint32_t putReads(const uint32_t *mask, uint32_t at, int write) {
 	return at + 1 + n * 2;
 }
 static int makeKnown(void) { // which parts of a cell each rule and group depends on
+	quietTrial = 1;
 	const uint32_t sets[2] = { H->early, H->late }; uint32_t ng[2], nr[2] = { 0, 0 }, nb[2], at = 0;
 	for (int k = 0; k < 2; k++) { const uint32_t *s = D + sets[k], *g = D + s[1]; ng[k] = s[0]; for (uint32_t i = 0; i < ng[k]; i++) nr[k] += g[i * 3 + 1]; }
 	if (known[0].group) pl_free(known[0].group);
@@ -1086,7 +1089,9 @@ static int makeKnown(void) { // which parts of a cell each rule and group depend
 		for (int k = 0; k < 2; k++) for (uint32_t i = 0, ri = 0, blk[64] = { 0 }; i < ng[k]; i++) {
 			const uint32_t *g = D + D[sets[k] + 1] + i * 3; uint32_t all[64] = { 0 }; known[k].group[i].first = ri;
 			for (uint32_t j = 0; j < g[1]; j++, ri++) {
-				const uint32_t *r = D + D[g[2] + j]; uint32_t mask[64] = { 0 }; int single = r[0] >> 24 == 1 && (D[r[3]] & 0xffff) == 1 && (r[0] >> 8 & RULE_REPLACES) && !(r[0] >> 16 & 255); int noisy = r[1] || (r[0] >> 16 & 255), sure = !(r[0] >> 8 & RULE_REPLACES), plain = r[0] >> 24 == 1 && !(D[r[3]] >> 8 & 255) ;
+				const uint32_t *r = D + D[g[2] + j]; uint32_t mask[64] = { 0 };
+				if (r[1]) for (uint32_t c = 0; c < D[r[1]]; c++) { uint32_t t = D[r[1] + 1 + c * 2]; if (t != C_RESTART && t != C_WIN && t != C_AGAIN && t != C_CHECKPOINT && t != C_NOSAVE && t != C_MESSAGE && t != C_GOSUB && t != C_SFX) quietTrial = 0; }
+				 int single = r[0] >> 24 == 1 && (D[r[3]] & 0xffff) == 1 && (r[0] >> 8 & RULE_REPLACES) && !(r[0] >> 16 & 255); int noisy = r[1] || (r[0] >> 16 & 255), sure = !(r[0] >> 8 & RULE_REPLACES), plain = r[0] >> 24 == 1 && !(D[r[3]] >> 8 & 255) ;
 				uint32_t bound = 0; for (uint32_t q = 0; q < r[0] >> 24; q++) if (D[H->meta + M_LOCAL_RADIUS] != NONE && !(r[0] >> 8 & RULE_GLOBAL) && !(D[r[3 + q]] >> 8 & 255)) bound = 1;
 				if (bound) { known[k].rule[ri].bound = known[k].group[i].bound = 1; plain = 0; }
 				for (uint32_t q = 0; q < r[0] >> 24; q++) for (uint32_t row = r[3 + q], c = 0; c < (D[row] & 255); c++) {
@@ -1161,6 +1166,7 @@ static const uint32_t *getSnap(const uint32_t *o, const uint32_t *end, Snapshot 
 }
 static int inPlay(void) { return G.hasBoard && G.cell && (!G.titleScreen || G.titleMode == 3) && !G.winning && !D[D[H->levels + (uint32_t)G.curLevel]]; }
 size_t ps_saveSize(void) {
+	ps_finish();
 	size_t w = 11 + (size_t)G.nSolved; if (G.checkpoint) w += SNAP_WORDS + (size_t)(G.checkpoint->w * G.checkpoint->h) * G.so;
 	if (inPlay()) { w += SNAP_WORDS + (size_t)G.n * G.so + 65; for (int i = 0; i < nLinkStack; i++) w += 1 + SNAP_WORDS + (size_t)(linkStack[i].back->w * linkStack[i].back->h) * G.so; }
 	return w * 4;

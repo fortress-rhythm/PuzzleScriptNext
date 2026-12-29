@@ -333,8 +333,11 @@ static int draw(uint8_t *fb) {
 static int heldText; // a message was up when the board was saved
 static int savedLevel, savedSolved; static const void *savedCheckpoint; static int quiet;
 static void sound(int e) { uint32_t s = D[H->events + (uint32_t)e]; if (s != NONE) pl_sound((int)s); }
+static int keepT, owedT; // whether that turn left the timer alone, and time for autoT that counts only if no "again" follows
+static void settle(void) { if (!G.pending) return; ps_finish(); if (!G.againing) autoT += owedT; else if (!keepT) timer = 0; owedT = 0; } // do what the last turn left for a later frame
+static int again(void) { settle(); return G.againing; }
 static void save(void) { // updateLocalStorage, plus the board in play
-	size_t n = ps_saveSize(); uint8_t *b = pl_alloc(n); if (!b) return;
+	settle(); size_t n = ps_saveSize(); uint8_t *b = pl_alloc(n); if (!b) return;
 	pl_save(b, ps_save(b)); pl_free(b); savedLevel = G.curLevel; savedSolved = G.nSolved; savedCheckpoint = G.checkpoint;
 }
 static void go(int s) {
@@ -353,7 +356,7 @@ static void follow(int keepTimer) { // after anything the engine did: catch up w
 	if (G.loads != seenLoads) { // keys still held come back after one repeat
 		seenLoads = G.loads; resumable = 0; ignoreHeldA = 1; repeatT = autoT = 0; mouseDown = 0; dragCell = -1; if (G.cell) { curX = focusX = G.w / 2; curY = focusY = G.hgt / 2; }
 	}
-	if (!keepTimer && (G.againing || G.winning)) timer = 0;
+	keepT = keepTimer; if (!keepTimer && (G.againing || G.winning)) timer = 0;
 	if (w) { resumable = 0; timer = 0; go(w == SCREEN_TITLE ? S_TITLE : w == SCREEN_SELECT ? S_SELECT : S_PAUSE); }
 	else if (G.textMode) { ignoreHeldA = 1; go(S_MESSAGE); }
 	else if (screen != S_PLAY) go(S_PLAY);
@@ -373,7 +376,7 @@ static void chosen(void) {
 		else { ps_toTitle(); follow(0); save(); }
 	} else if (screen == S_SELECT) { ps_gotoLevel((int)D[H->sections + (uint32_t)sel * 2 + 1]); follow(0); }
 }
-static void finishWin(void) { if (G.winning) { G.winning = 0; ps_nextLevel(); follow(0); } } // leaving during the half second after a win must not lose it
+static void finishWin(void) { settle(); if (G.winning) { G.winning = 0; ps_nextLevel(); follow(0); } } // leaving during the half second after a win must not lose it
 int ui_open(const void *game, size_t len, const uint8_t *sv, size_t svLen) {
 	if (H) freeSprites();
 	if (shown) { pl_free(shown); shown = 0; }
@@ -381,14 +384,14 @@ int ui_open(const void *game, size_t len, const uint8_t *sv, size_t svLen) {
 	quiet = 1; resumable = sv && ps_restore(sv, svLen) == 2 && !G.titleScreen; quiet = 0; heldText = resumable && G.textMode; // the board in play waits behind "Continue"
 	savedLevel = G.curLevel; savedSolved = G.nSolved; savedCheckpoint = G.checkpoint; seenTurns = G.turns; seenLoads = G.loads; seenJumps = G.camJumps; camX = G.camX; camY = G.camY;
 	if (G.cell) { curX = focusX = G.w / 2; curY = focusY = G.hgt / 2; }
-	prevHeld = nKeys = keyAt = 0; timer = repeatT = throttleT = autoT = mouseDown = 0; tween = 1 << 20; dragCell = lastDir = -1; crankSum = 0; ignoreHeldA = 1; G.titleScreen = G.textMode = 1; G.wantScreen = 0;
+	prevHeld = nKeys = keyAt = 0; timer = repeatT = throttleT = autoT = owedT = mouseDown = 0; tween = 1 << 20; dragCell = lastDir = -1; crankSum = 0; ignoreHeldA = 1; G.titleScreen = G.textMode = 1; G.wantScreen = 0;
 	sound(E_TITLE); go(S_TITLE);
 	if (G.meta[M_SKIP_TITLE] != NONE) { if (G.meta[M_CONTINUE_IS_SELECT] != NONE) go(S_SELECT); else chosen(); }
 	return 1;
 }
 void ui_redraw(void) { dirty = 2; }
-void ui_restart(void) { if (screen == S_PLAY && !G.winning && G.meta[M_NORESTART] == NONE) { ps_restart(); follow(0); } }
-void ui_jump(int l) { G.againing = G.winning = 0; G.titleScreen = G.textMode = 0; ps_gotoLevel(l); follow(0); }
+void ui_restart(void) { settle(); if (screen == S_PLAY && !G.winning && G.meta[M_NORESTART] == NONE) { ps_restart(); follow(0); } }
+void ui_jump(int l) { settle(); G.againing = G.winning = 0; G.titleScreen = G.textMode = 0; ps_gotoLevel(l); follow(0); }
 static void leave(int word) {
 	finishWin(); if (screen == S_TITLE) return;
 	if (word == T_LEVELSELECT) ps_toSelect(); else ps_toTitle();
@@ -408,8 +411,8 @@ int ui_menu(int i) {
 void ui_pick(int word) { if (word == T_RESTART) ui_restart(); else if (word == T_LEVELSELECT || word == T_TOTITLE) leave(word); }
 
 // ---------------------------------------------------------------- input and time
-static void undo(void) { if (screen != S_PLAY || G.winning || !G.undoCount || G.meta[M_NOUNDO] != NONE) return; ps_undo(); follow(1); if (G.meta[M_TWIDDLE] != NONE) autoT = 0; recentre(); }
-static void click(int m, int cell) { if (G.meta[m] == NONE || G.againing || G.winning || screen != S_PLAY) return; ps_click(cell, G.meta[m]); follow(0); } // mouseAction
+static void undo(void) { settle(); if (screen != S_PLAY || G.winning || !G.undoCount || G.meta[M_NOUNDO] != NONE) return; ps_undo(); follow(1); if (G.meta[M_TWIDDLE] != NONE) autoT = 0; recentre(); }
+static void click(int m, int cell) { if (G.meta[m] == NONE || again() || G.winning || screen != S_PLAY) return; ps_click(cell, G.meta[m]); follow(0); } // mouseAction
 static void drag(int cell) { if (cell == dragCell) return; dragCell = cell; click(mouseDown == 1 ? M_MDRAG : M_MRDRAG, cell); }
 static int hasRight(void) { return G.meta[M_MRIGHT] != NONE; }
 static void point(int k, int fresh) { // a mouse for games that need one: d-pad moves, A clicks, B is the right button if the game has a use for it
@@ -418,7 +421,7 @@ static void point(int k, int fresh) { // a mouse for games that need one: d-pad 
 		if (x < (whole ? 0 : rc[0]) || y < (whole ? 0 : rc[1]) || x >= (whole ? G.w : rc[2]) || y >= (whole ? G.hgt : rc[3])) return;
 		curX = x; curY = y; if (!dirty) dirty = 1;
 		if (was) { int l = G.loads; drag(from); if (G.loads == l && mouseDown == was) drag(curCell()); }
-	} else if (fresh && !G.againing) { mouseDown = k == K_A ? 1 : 2; dragCell = -1; click(k == K_A ? M_MLEFT : M_MRIGHT, curCell()); }
+	} else if (fresh && !again()) { mouseDown = k == K_A ? 1 : 2; dragCell = -1; click(k == K_A ? M_MLEFT : M_MRIGHT, curCell()); }
 }
 static void unpoint(int k) { if (mouseDown == (k == K_A ? 1 : 2)) { mouseDown = 0; click(k == K_A ? M_MUP : M_MRUP, curCell()); } }
 static void key(int k, int fresh) { // checkKey
@@ -428,7 +431,7 @@ static void key(int k, int fresh) { // checkKey
 	if (screen == S_PLAY && cursor() && (k != K_B || hasRight())) { point(k, fresh); return; }
 	if (k == K_B) { if (screen == S_PLAY) undo(); else if (fresh && !leaving && screen == S_SELECT) { if (resumable) go(S_TITLE); else { ps_toTitle(); follow(0); } sound(E_TITLE); } return; }
 	if (slow ? k < 4 : screen != S_PLAY) { if ((slow || !title) && lastDir == k && throttleT < rep) return; lastDir = k; throttleT = 0; }
-	if (screen == S_PLAY) { if (G.againing || (k == K_A && G.meta[M_NOACTION] != NONE)) return; ps_input(k); follow(0); return; }
+	if (screen == S_PLAY) { if (again() || (k == K_A && G.meta[M_NOACTION] != NONE)) return; ps_input(k); follow(0); return; }
 	if (leaving) return;
 	if (k == K_A) {
 		if (!fresh) return;
@@ -441,11 +444,15 @@ static void key(int k, int fresh) { // checkKey
 		sel = s; if (sel < top) top = sel; if (screen == S_SELECT && sel > top + 8) top = sel - 8; dirty = 2;
 	}
 }
+#ifndef LONG_FRAME
+#define LONG_FRAME 25 // ms
+#endif
 #define CRANK_STEP 30.0f // degrees of crank per move taken back
 
 int ui_frame(int ms, int held, float crank, uint8_t *fb) { // update
 	static const struct { int bit, key; } order[] = { { UI_B, K_B }, { UI_A, K_A }, { UI_RIGHT, K_RIGHT }, { UI_LEFT, K_LEFT }, { UI_UP, K_UP }, { UI_DOWN, K_DOWN } }; // as pollGamepads
 	if (ms > 100) ms = 100;
+	settle(); G.later = ms >= LONG_FRAME; // with frames as long as the device's, a heavy turn is better spread over two
 	timer += ms; if (tween < 1 << 20) tween += ms; throttleT += ms;
 	if (leaving && screen != S_MESSAGE && timer > 300) chosen();
 	if (G.againing && screen == S_PLAY && timer > metaMs(M_AGAIN, 150)) { if (ps_input(-1)) repeatT = autoT = 0; follow(0); }
@@ -468,7 +475,7 @@ int ui_frame(int ms, int held, float crank, uint8_t *fb) { // update
 	}
 	// Winding the crank backwards takes moves back, one per 30 degrees.
 	if (screen == S_PLAY && crank != 0) { crankSum += crank; if (crankSum > 0) crankSum = 0; for (int guard = 0; crankSum <= -CRANK_STEP && guard < 12; guard++) { crankSum += CRANK_STEP; undo(); } } else if (screen != S_PLAY) crankSum = 0;
-	if (G.meta[M_REALTIME] != NONE && G.meta[M_REALTIME] && screen == S_PLAY && !G.againing && !G.winning) { autoT += ms; if (autoT > (int)G.meta[M_REALTIME]) { autoT = 0; ps_input(-1); follow(0); } }
+	if (G.meta[M_REALTIME] != NONE && G.meta[M_REALTIME] && screen == S_PLAY && !G.winning) { if (G.pending && autoT + ms <= (int)G.meta[M_REALTIME]) owedT = ms; else if (!again()) { autoT += ms; if (autoT > (int)G.meta[M_REALTIME]) { autoT = 0; ps_input(-1); follow(0); } } }
 	if (screen == S_PLAY) {
 		glide(ms);
 		if (!dirty && slideStep() != shownStep) dirty = 1;

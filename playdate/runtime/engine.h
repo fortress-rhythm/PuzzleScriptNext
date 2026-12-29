@@ -29,6 +29,7 @@ typedef struct {
 	int turns, loads, camJumps;         // count finished turns, level loads, and times the camera must not glide
 	int undoCount, runaway, oom;        // oom: a board did not fit in memory, so the engine went to the title
 	size_t len; uint32_t strMax;        // file size, and the bytes from str a replaced string may lie in
+	int later, pending;                 // later: a turn may leave its look ahead to ps_finish, and then sets pending
 	uint32_t rulesTried, rulesMatched;  // counters for profiling
 } Game;
 extern Game G;
@@ -41,6 +42,9 @@ void ps_nextLevel(void);                          // after a win or a message
 void ps_continue(void);                           // resume the saved level or checkpoint
 void ps_newGame(void);
 int  ps_input(int dir);                           // 0 up 1 left 2 down 3 right 4 action, -1 tick
+// A turn with "again" is followed by a trial run of the next one, to see whether that would change
+// anything. With G.later set it may be left for the next frame: call this before reading G.againing or going on.
+void ps_finish(void);
 void ps_click(int cell, uint32_t obj);            // mouse: drop obj there and run a turn; CLICK_LEFT/RIGHT push what is there instead
 void ps_undo(void);
 void ps_restart(void);

@@ -16,10 +16,14 @@ int main(int c, char **v) {
 	size_t n, m; if (c < 3) return 2;
 	uint8_t *g = slurp(v[1], &n); uint32_t *t = (uint32_t *)(void *)slurp(v[2], &m), k = t[0], *p = t + 1;
 	if (!ps_open(g, n)) { puts("BAD FILE"); return 2; }
+	G.later = 1;
 	for (uint32_t i = 0; i < k; i++, p += 3) {
 		uint32_t op = p[0]; snd = 7;
 		__asm__ volatile("mov.w r9, r9" ::: "memory"); // moves that do nothing; the plugin looks for them
 		step(op);
+		__asm__ volatile("mov.w r10, r10" ::: "memory");
+		__asm__ volatile("mov.w r9, r9" ::: "memory"); // what is left for the next frame, if anything
+		ps_finish();
 		__asm__ volatile("mov.w r10, r10" ::: "memory");
 		if (!(op >> 16) && (hash() != p[1] || snd != p[2])) { printf("MISMATCH step %u op %u\n", (unsigned)i, (unsigned)op); return 1; }
 	}
