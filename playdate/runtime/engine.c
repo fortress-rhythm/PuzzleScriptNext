@@ -481,8 +481,10 @@ static HOT int findMatches(const uint32_t *r, Matches *m, Known *k, Stuck *s, in
 	if (rows > 1) { uint32_t least = NONE; for (uint32_t i = 0; i < rows; i++) if (few[i] < least) { least = few[i]; first = i; } }
 	for (uint32_t o = 0; o < rows; o++) { uint32_t i = o ? o - (o <= first) : first; m->start[i] = arenaTop; 
 		const uint32_t *row = D + r[3 + i], *b = best[i];
-		if (b && few[i] == 1 && b[1] == 1 && !(row[0] >> 8 & 255) && G.meta[M_LOCAL_RADIUS] == NONE) {
-			uint32_t from = cnt[b[2]].one; failedAt = from; if ((m->count[i] = matchOne(row, dir, (int)b[0], from))) continue;
+		if (b && few[i] == 1 && !(row[0] >> 8 & 255) && G.meta[M_LOCAL_RADIUS] == NONE) {
+			uint32_t j = 2; while (!cnt[b[j]].n) j++;
+			uint32_t from = cnt[b[j]].one; failedAt = from; if ((m->count[i] = matchOne(row, dir, (int)b[0], from))) continue;
+			if (b[1] > 1) return 0;
 			s->at = now; s->id = (uint16_t)(b[2] + 1); s->cell = (uint16_t)failedAt;
 		} else if ((m->count[i] = list && few[i] > 3 && !(row[0] >> 8 & 255) && G.meta[M_LOCAL_RADIUS] == NONE ? matchListed(r[3 + i], dir, b, m->start + i) : matchRow(row, dir, global, b))) continue;
 		return 0;
