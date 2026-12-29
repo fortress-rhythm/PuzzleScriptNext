@@ -42,7 +42,7 @@ typedef struct { uint32_t *bit; uint16_t *at; uint32_t n; } Cells;
 static uint32_t *turnStart; static Cells dirty, stale; static int topKnown;
 static inline void mark(Cells *s, uint32_t i) { uint32_t b = 1u << (i & 31); if (!(s->bit[i >> 5] & b)) { s->bit[i >> 5] |= b; s->at[s->n++] = (uint16_t)i; } }
 static void unmark(Cells *s) { while (s->n) s->bit[s->at[--s->n] >> 5] = 0; }
-static int *movers; static int nMovers;
+static uint32_t *movers; static int nMovers;
 typedef struct { uint32_t at[64], n; } Slides; static Slides slides[2], *shown = slides, *fresh = slides + 1; // where G.moved and newMoved are set, if there are no more than 64 such places
 static uint32_t *cand; static uint16_t *playersAtStart, *near; static uint32_t *colFill, *seen, *picked; static uint32_t *inside; // inside: for vertical rows of 2 to 8 cells, up then down, where they fit
 static uint8_t *banned;
@@ -174,7 +174,7 @@ static int makeBoard(int w, int h) { // RebuildLevelArrays. 0 if there is no mem
 	G.cell = need(n * G.s * 4); board = need((size_t)G.s * 32 * stride * 4); colFill = need((size_t)h * 4); cnt = need((size_t)G.s * 32 * sizeof(Count)); wordAt = need((size_t)G.s * 4); cellAt = need(n * 4); have = need((size_t)G.s * 4);
 	if (H->nRigid) { rigidGI = need(n * G.sm * 4); rigidMA = need(n * G.sm * 4); startMoves = need(n * G.sm * 4); }
 	xOf = need(n * 2); yOf = need(n * 2); turnStart = need(n * G.so * 4); inside = need(14 * bw * 4);
-	movers = need(n * sizeof(int)); cand = need(bw * 4); dirty.bit = need(bw * 4); dirty.at = need(n * 2); stale.bit = need(bw * 4); stale.at = need(n * 2); playersAtStart = need(n * 2); near = need(n * 2); seen = need(bw * 4); picked = need(bw * 4); G.moved = need(n * H->nLayers); newMoved = need(n * H->nLayers);
+	movers = need(n * 4); cand = need(bw * 4); dirty.bit = need(bw * 4); dirty.at = need(n * 2); stale.bit = need(bw * 4); stale.at = need(n * 2); playersAtStart = need(n * 2); near = need(n * 2); seen = need(bw * 4); picked = need(bw * 4); G.moved = need(n * H->nLayers); newMoved = need(n * H->nLayers);
 	if (lacking) { freeBoard(); G.w = G.hgt = G.n = 0; bw = sw = 0; G.hasBoard = 0; return 0; }
 	for (int i = 0; i < G.n; i++) { xOf[i] = (uint16_t)(i / h); yOf[i] = (uint16_t)(i % h); }
 	for (int i = 0; i < G.n; i++) for (int k = 0; k < 7; k++) { if (yOf[i] > k) inside[(uint32_t)(k * 2) * bw + ((uint32_t)i >> 5)] |= 1u << (i & 31); if (yOf[i] < h - 1 - k) inside[(uint32_t)(k * 2 + 1) * bw + ((uint32_t)i >> 5)] |= 1u << (i & 31); }
@@ -697,19 +697,23 @@ static void addSeed(uint32_t *l, int *n, uint32_t s) {
 static int resolveMovements(uint8_t *ban, int dry) { // resolveMovements
 	uint32_t so = G.so, sm = G.sm, NL = H->nLayers; int moved = 1, undo = 0;
 	nMovers = 0;
-	if (gather(cand, so, sm, 0)) for (uint32_t z = 0; z < bw; z++) for (uint32_t m = cand[z]; m; m &= m - 1) movers[nMovers++] = (int)(z * 32 + (uint32_t)__builtin_ctz(m));
-	while (moved) {
-		moved = 0;
+	if (gather(cand, so, sm, 0)) for (uint32_t z = 0; z < bw; z++) for (uint32_t m = cand[z]; m; m &= m - 1) movers[nMovers++] = z * 32 + (uint32_t)__builtin_ctz(m);
+	// With whole columns on the move only one cell in many gets on each time round. So a mover's upper half keeps the
+	// one cell it is held up by, plus 1, and it is passed over while that stays as it was; or DONE_MOVING.
+	#define DONE_MOVING 0xffffu
+	for (uint32_t since = 0, begun; moved; since = begun) {
+		moved = 0; begun = now;
 		for (int q = 0; q < nMovers; q++) {
-			uint32_t i = (uint32_t)movers[q]; uint32_t *c = G.cell + i * G.s, mm[32]; int any = 0, reads = 0;
+			uint32_t by = movers[q] >> 16; if (by == DONE_MOVING || (by && cellAt[by - 1] <= since)) continue;
+			uint32_t i = movers[q] & 65535, held = DONE_MOVING; movers[q] = i; uint32_t *c = G.cell + i * G.s, mm[32]; int any = 0, reads = 0;
 			for (uint32_t w = 0; w < sm; w++) { mm[w] = c[so + w]; any |= mm[w] != 0; }
-			if (!any) continue;
+			if (!any) { movers[q] |= DONE_MOVING << 16; continue; }
 			for (uint32_t l = 0; l < NL; l++) {
 				uint32_t dir = mm[l >> 2] >> ((l & 3) * 8) & 255; if (!dir) continue;
 				int dx = dir == 4 ? -1 : dir == 8 ? 1 : 0, dy = dir == 1 ? -1 : dir == 2 ? 1 : 0, x = xOf[i] + dx, y = yOf[i] + dy;
 				if (x < 0 || y < 0 || x >= G.w || y >= G.hgt) continue;
 				uint32_t t = (uint32_t)((int)i + dy + dx * G.hgt); uint32_t *tc = G.cell + t * G.s; const uint32_t *lm = D + H->layerMasks + l * so;
-				if (dir < 16) { uint32_t hit = 0; for (uint32_t w = 0; w < so; w++) hit |= tc[w] & lm[w]; if (hit) continue; }
+				if (dir < 16) { uint32_t hit = 0; for (uint32_t w = 0; w < so; w++) hit |= tc[w] & lm[w]; if (hit) { held = held == DONE_MOVING || held == t + 1 ? t + 1 : 0; continue; } }
 				const uint32_t *fx = D + D[H->moveSfx + l]; uint32_t nfx = *fx++;
 				for (; nfx; nfx--, fx += 4) if (c[fx[0] >> 5] >> (fx[0] & 31) & 1) {
 					// The engine re-reads the cell's movements here through a pool of three
@@ -719,14 +723,15 @@ static int resolveMovements(uint8_t *ban, int dry) { // resolveMovements
 				}
 				if (t != i) for (uint32_t w = 0; w < so; w++) { uint32_t e = c[w] & lm[w]; if (e) { setWord(i, w, c[w] & ~lm[w]); setWord(t, w, tc[w] | e); } }
 				if (!dry) { newMoved[t * NL + l] = (uint8_t)dir; anyNew = 1; if (fresh->n < 64) fresh->at[fresh->n] = t * NL + l; if (fresh->n < 65) fresh->n++; }
-				mm[l >> 2] &= ~(dir << ((l & 3) * 8)); moved = 1;
+				mm[l >> 2] &= ~(dir << ((l & 3) * 8)); moved = 1; held = 0;
 			}
 			for (uint32_t w = 0; w < sm; w++) if (mm[w] != c[so + w]) setWord(i, so + w, mm[w]);
+			if (held) movers[q] |= held << 16;
 		}
 	}
 	const uint32_t *cant = D + H->cantSfx; uint32_t nc = *cant++;
 	for (int q = 0; q < nMovers; q++) {
-		uint32_t i = (uint32_t)movers[q]; uint32_t *c = G.cell + i * G.s, mm[32]; int any = 0;
+		uint32_t i = movers[q] & 65535; uint32_t *c = G.cell + i * G.s, mm[32]; int any = 0;
 		for (uint32_t w = 0; w < sm; w++) { mm[w] = c[so + w]; any |= mm[w] != 0; }
 		if (!any) continue;
 		if (rigidMA) {
