@@ -4,9 +4,17 @@
 //   const { load } = require('./original_program.js');
 //   const g = load(source);          g.state, g.program, g.levels = [{index, width, height, objects}]
 'use strict';
-const { makeEngine } = require('../lib/engine.js');
+const fs = require('fs');
+const path = require('path');
+const { makeEngine, ROOT } = require('../lib/engine.js');
+
+// The compiler checks tween_easing against two tables that only graphics.js has, and
+// tools/lib/engine.js does not load that file. Without them it aborts on such games.
+const graphics = fs.readFileSync(path.join(ROOT, 'src', 'js', 'graphics.js'), 'utf8');
+const table = name => graphics.match(new RegExp(`^[ \\t]*(?:var|let|const)?[ \\t]*${name}[ \\t]*=[ \\t]*\\{[^}]*\\}`, 'm'))[0].trim().replace(/^(var|let|const)\s+/, '');
 
 const EXTRA = `
+	var ${table('EasingFunctions')}, ${table('easingAliases')};
 	let __flags = 0;
 	const __F = { CHANGED: 1, WIN: 2, AGAIN: 4, CANCEL: 8, RESTART: 16, CHECKPOINT: 32, UNDO: 64, GOTO: 128, LINK: 256, QUIT: 512, MESSAGE: 1024, LOOPED: 2048 };
 	playSound = function () {};
