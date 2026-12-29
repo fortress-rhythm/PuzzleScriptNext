@@ -627,17 +627,20 @@ static int tryApply(const uint32_t *rule, Known *k, Stuck *s) { // Rule.tryApply
 	k->still = now; return 0;
 }
 static __attribute__((noinline)) int applyRandomGroup(const uint32_t *rules, uint32_t n, Known *kg, Known *kr, Stuck *hs) { // applyRandomRuleGroup
-	uint32_t total = 0, mark = arenaTop; Matches m; // the rules that match are noted on the arena
+	uint32_t total = 0, mark = arenaTop, last = NONE, kept = NONE; Matches m, keep; // on the arena: for each rule that matches, its number and count, then where the one before it is noted
 	for (uint32_t i = 0; i < n; i++) {
 		if (stuck(hs + i)) continue;
 		Known *k = kr + i; if (k->lack && missing(D + k->lack)) continue;
-		if (!unchanged(k)) { uint32_t top = arenaTop; k->lack = 0; k->count = 0; if (findMatches(D + rules[i], &m, k, hs + i)) { k->count = 1; for (uint32_t j = 0; j < m.n; j++) k->count *= m.count[j]; } k->still = now; arenaTop = top; }
-		if (k->count) { total += k->count; pushMatch(i, k->count & 65535, k->count >> 16); }
+		if (!unchanged(k)) {
+			uint32_t top = arenaTop; k->lack = 0; k->count = 0; k->still = now;
+			if (findMatches(D + rules[i], &m, k, hs + i)) { k->count = 1; for (uint32_t j = 0; j < m.n; j++) k->count *= m.count[j]; keep = m; kept = i; } else arenaTop = top; // the last matches found stay: often they are the ones drawn from
+		}
+		if (k->count) { uint32_t at = arenaTop; total += k->count; pushMatch(i, k->count & 65535, k->count >> 16); pushMatch(last & 65535, last >> 16, 0); last = at; if (arenaTop != at + 2) { arenaTop = mark; return NOISY; } }
 	}
-	kg->lack = 0; if (!total) { kg->still = now; noteLacks(kg, kr, n); return 0; }
-	uint32_t pick = rngBelow(total), i = 0, c;
-	for (uint32_t j = mark; j < arenaTop; j++) { i = arena[j].i; c = arena[j].k1 | (uint32_t)arena[j].k2 << 16; if (pick < c) break; pick -= c; }
-	arenaTop = mark; if (!findMatches(D + rules[i], &m, kr + i, hs + i)) { arenaTop = mark; return NOISY; }
+	kg->lack = 0; if (!total) { kg->still = now; arenaTop = mark; noteLacks(kg, kr, n); return 0; }
+	uint32_t pick = rngBelow(total), i = 0, upto = total;
+	for (;;) { const Match *e = arena + last; i = e->i; upto -= e->k1 | (uint32_t)e->k2 << 16; if (pick >= upto) break; last = e[1].i | (uint32_t)e[1].k1 << 16; }
+	pick -= upto; if (i == kept) m = keep; else if (!findMatches(D + rules[i], &m, kr + i, hs + i)) { arenaTop = mark; return NOISY; }
 	Match t[MAX_ROWS]; for (uint32_t k = 0; k < m.n; k++) { t[k] = arena[m.start[k] + pick % m.count[k]]; pick /= m.count[k]; }
 	int res = applyAt(D + rules[i], t, 0); arenaTop = mark; queueCommands(D + rules[i]); return res ? CHANGED : NOISY;
 }
