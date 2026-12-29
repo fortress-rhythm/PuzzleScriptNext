@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // Estimates how long each move takes on a Playdate, by running recorded traces
 // through the ARM build of the engine in an emulator.
-//   node tests/speed.js [--moves 2000] [--ms 20000] [--seed 1] [--again] [--kb 4] [--why] [--json out] [--was old.json] files... (or --open)
+//   node tests/speed.js [--moves 2000] [--ms 20000] [--seed 1] [--again] [--kb 4] [--why [--at step]] [--json out] [--was old.json] files... (or --open)
 // Traces are the ones tests/check.js leaves in the build folder (PSBUILD);
-// missing ones are made first, --again makes them all anew. --why also shows which functions the time goes to.
+// missing ones are made first, --again makes them all anew. --why also shows which functions the time goes to, in the whole trace or in one step.
+//
+// "whole" is the worst move with both its frames together, "load" the slowest level load or restart.
 //
 // THIS IS AN ESTIMATE, not a measurement on a device. The emulator counts
 // instructions exactly but knows no timing, so cycles are put together from:
@@ -35,13 +37,14 @@ for (let m = o.moves; m >= 25 && missing().length; m >>= 1) run(process.execPath
 const was = o.was ? Object.fromEntries(JSON.parse(fs.readFileSync(o.was)).map(r => [r.game, r])) : {}, res = [];
 for (const f of o.files) {
 	if (!fs.existsSync(base(f) + '.trace')) { console.log('no trace:', name(f)); continue; }
-	const p = run('qemu-system-arm', ['-M', 'mps2-an500', '-display', 'none', '-monitor', 'none', '-serial', 'none', '-semihosting-config', `enable=on,target=native,arg=speed,arg=${base(f)}.psd,arg=${base(f)}.trace`, '-kernel', elf, '-plugin', `file=${plugin},out=${counts},kb=${o.kb}${o.why ? ',why=1' : ''}`], { timeout: 1800000 });
+	const p = run('qemu-system-arm', ['-M', 'mps2-an500', '-display', 'none', '-monitor', 'none', '-serial', 'none', '-semihosting-config', `enable=on,target=native,arg=speed,arg=${base(f)}.psd,arg=${base(f)}.trace`, '-kernel', elf, '-plugin', `file=${plugin},out=${counts},kb=${o.kb}${o.why ? ',why=1' : ''}${o.at === undefined ? '' : ',at=' + o.at * 2}`], { timeout: 1800000 });
 	const t = fs.readFileSync(base(f) + '.trace'), text = fs.readFileSync(counts, 'utf8').trim(), rows = text ? text.split('\n').map(l => l.split(' ').map(Number)) : [];
-	const ms = rows.map(([n, i, d, w]) => (n * CPI + (i + d) * FILL + w * WRITE) / KHZ), op = i => t.readUInt32LE(4 + i * 12) & 0xffff;
-	const moves = ms.map((v, i) => i).filter(i => op(i) <= 5).sort((x, y) => ms[x] - ms[y]), other = ms.map((v, i) => i).filter(i => op(i) > 5).sort((x, y) => ms[x] - ms[y]);
-	const at = q => moves[Math.min(moves.length - 1, Math.floor(q * moves.length))], top = at(1), last = other[other.length - 1], r1 = v => v === undefined ? 0 : Math.round(v * 100) / 100;
+	// Each step is two stretches: the move, and the trial run after an "again" that ui.c leaves for the next frame. What counts is the longer.
+	const each = rows.map(([n, i, d, w]) => (n * CPI + (i + d) * FILL + w * WRITE) / KHZ), long = i => i * 2 + (each[i * 2 + 1] > each[i * 2] ? 1 : 0), ms = each.filter((v, i) => i % 2 == 0).map((v, i) => each[long(i)]), both = ms.map((v, i) => each[i * 2] + each[i * 2 + 1]), op = i => t.readUInt32LE(4 + i * 12) & 0xffff;
+	const moves = ms.map((v, i) => i).filter(i => op(i) <= 5).sort((x, y) => ms[x] - ms[y]), other = ms.map((v, i) => i).filter(i => op(i) == 6 || op(i) == 8), loads = ms.map((v, i) => i).filter(i => op(i) == 7 || op(i) > 8);
+	const max = l => l.reduce((m, i) => Math.max(m, ms[i]), 0), at = q => moves[Math.min(moves.length - 1, Math.floor(q * moves.length))], top = at(1), r1 = v => v === undefined ? 0 : Math.round(v * 100) / 100;
 	// steps: a move with everything it sets off through "again" is several, shown over time; 0-4 are keys and 5 a tick
-	res.push({ game: name(f), ok: p.status === 0, moves: moves.length, typical: r1(ms[at(.5)]), p99: r1(ms[at(.99)]), worst: r1(ms[top]), step: top, insns: top === undefined ? 0 : rows[top][0], misses: top === undefined ? 0 : rows[top][1] + rows[top][2], over33: moves.filter(i => ms[i] > 33).length, over50: moves.filter(i => ms[i] > 50).length, other: r1(ms[last]) });
+	res.push({ game: name(f), ok: p.status === 0, moves: moves.length, typical: r1(ms[at(.5)]), p99: r1(ms[at(.99)]), worst: r1(ms[top]), step: top, whole: r1(moves.reduce((m, i) => Math.max(m, both[i]), 0)), insns: top === undefined ? 0 : rows[long(top)][0], misses: top === undefined ? 0 : rows[long(top)][1] + rows[long(top)][2], over33: moves.filter(i => ms[i] > 33).length, over50: moves.filter(i => ms[i] > 50).length, undo: r1(max(other)), load: r1(max(loads)) });
 	if (o.why) {
 		const cost = ([n, i, d, w]) => n * CPI + (i + d) * FILL + w * WRITE, fs_ = p.stderr.trim().split('\n').map(l => l.split(' ')).filter(l => l.length == 5).map(l => [l[0], ...l.slice(1).map(Number)]).filter(l => !/^(hash|main|\?)$/.test(l[0])), all = fs_.reduce((s, l) => s + cost(l.slice(1)), 0);
 		console.log(`${name(f)}: share of time, instructions, instruction and data misses`); for (const l of fs_.sort((x, y) => cost(y.slice(1)) - cost(x.slice(1))).slice(0, 12)) console.log('  ' + l[0].padEnd(24) + (cost(l.slice(1)) / all * 100).toFixed(1).padStart(6) + '%' + l.slice(1, 4).map(v => String(v).padStart(12)).join(''));
@@ -50,6 +53,6 @@ for (const f of o.files) {
 }
 res.sort((x, y) => y.worst - x.worst);
 const num = (v, n) => String(v).padStart(n);
-console.log(`estimated ms per move, ${o.kb} KB caches\n${'game'.padEnd(44)} moves  typical     p99   worst ${o.was ? '    was ' : ''} instrs  misses  >33ms  >50ms  undo/load`);
-for (const r of res) console.log(r.game.padEnd(44) + num(r.moves, 6) + num(r.typical.toFixed(2), 9) + num(r.p99.toFixed(2), 8) + num(r.worst.toFixed(2), 8) + (o.was ? num(was[r.game] ? was[r.game].worst.toFixed(2) : '-', 8) : '') + num(r.insns, 9) + num(r.misses, 8) + num(r.over33, 7) + num(r.over50, 7) + num(r.other.toFixed(2), 11) + (r.ok ? '' : '  MISMATCH'));
+console.log(`estimated ms per move, ${o.kb} KB caches\n${'game'.padEnd(44)} moves  typical     p99   worst ${o.was ? '    was ' : ''} whole   instrs  misses  >33ms  >50ms    undo    load`);
+for (const r of res) console.log(r.game.padEnd(44) + num(r.moves, 6) + num(r.typical.toFixed(2), 9) + num(r.p99.toFixed(2), 8) + num(r.worst.toFixed(2), 8) + (o.was ? num(was[r.game] ? was[r.game].worst.toFixed(2) : '-', 8) : '') + num(r.whole.toFixed(2), 8) + num(r.insns, 9) + num(r.misses, 8) + num(r.over33, 7) + num(r.over50, 7) + num(r.undo.toFixed(2), 8) + num(r.load.toFixed(2), 8) + (r.ok ? '' : '  MISMATCH'));
 if (o.json) fs.writeFileSync(o.json, JSON.stringify(res, null, 1));

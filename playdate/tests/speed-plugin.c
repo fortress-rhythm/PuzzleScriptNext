@@ -25,7 +25,7 @@ void qemu_plugin_register_vcpu_insn_exec_inline(struct qemu_plugin_insn *, int o
 void qemu_plugin_register_vcpu_mem_cb(struct qemu_plugin_insn *, void (*)(unsigned, meminfo, uint64_t, void *), int flags, int rw, void *);
 EXPORT int qemu_plugin_version = 1;
 
-typedef struct { const char *name; uint64_t insns, iMiss, dMiss, wBack; } Func; static Func funcs[1024]; static int why, nFuncs; // the same per function, for the whole run
+typedef struct { const char *name; uint64_t insns, iMiss, dMiss, wBack; } Func; static Func funcs[1024], kept[1024]; static long only = -1, stretch; static int why, nFuncs; // the same per function, for the whole run or for one stretch only
 static Func *func(const char *name) { for (int i = 0; i < nFuncs; i++) if (!strcmp(funcs[i].name, name)) return funcs + i; if (nFuncs < 1023) nFuncs++; funcs[nFuncs - 1].name = strdup(name); return funcs + nFuncs - 1; }
 typedef struct { uint32_t line; Func *f; } Fetch;
 static uint64_t insns, start, iMiss, dMiss, wBack, access_; static FILE *out;
@@ -41,8 +41,9 @@ static int touch(Cache *c, uint32_t line, int store) { // 1 on a miss
 }
 static void fetch(unsigned v, void *p) { (void)v; Fetch *x = p; uint64_t m = (uint64_t)touch(&ic, x->line, 0); iMiss += m; x->f->iMiss += m; }
 static void data(unsigned v, meminfo i, uint64_t a, void *p) { (void)v; Func *f = p; access_++; uint64_t w = wBack, m = (uint64_t)touch(&dc, (uint32_t)a >> 5, qemu_plugin_mem_is_store(i)); dMiss += m; f->dMiss += m; f->wBack += wBack - w; }
-static void begin(unsigned v, void *p) { (void)v; (void)p; start = insns; iMiss = dMiss = wBack = access_ = 0; }
-static void end(unsigned v, void *p) { (void)v; (void)p; fprintf(out, "%llu %llu %llu %llu %llu\n", (unsigned long long)(insns - start), (unsigned long long)iMiss, (unsigned long long)dMiss, (unsigned long long)wBack, (unsigned long long)access_); fflush(out); }
+static void begin(unsigned v, void *p) { (void)v; (void)p; if (stretch == only) memcpy(kept, funcs, sizeof kept); start = insns; iMiss = dMiss = wBack = access_ = 0; }
+static void end(unsigned v, void *p) { (void)v; (void)p; fprintf(out, "%llu %llu %llu %llu %llu\n", (unsigned long long)(insns - start), (unsigned long long)iMiss, (unsigned long long)dMiss, (unsigned long long)wBack, (unsigned long long)access_); fflush(out);
+	if (stretch++ == only) for (int i = 0; i < nFuncs; i++) { Func *f = funcs + i, *k = kept + i; k->name = f->name; k->insns = f->insns - k->insns; k->iMiss = f->iMiss - k->iMiss; k->dMiss = f->dMiss - k->dMiss; k->wBack = f->wBack - k->wBack; } }
 static void block(id_t_ id, struct qemu_plugin_tb *tb) {
 	(void)id; uint64_t last = ~0ull;
 	for (size_t k = 0, n = qemu_plugin_tb_n_insns(tb); k < n; k++) {
@@ -57,10 +58,11 @@ static void block(id_t_ id, struct qemu_plugin_tb *tb) {
 		if (z == 4 && !memcmp(qemu_plugin_insn_data(i), m1, 4)) qemu_plugin_register_vcpu_insn_exec_cb(i, end, 0, 0);
 	}
 }
-static void report(id_t_ id, void *p) { (void)id; (void)p; for (int i = 0; i < nFuncs; i++) if (funcs[i].insns) fprintf(stderr, "%s %llu %llu %llu %llu\n", funcs[i].name, (unsigned long long)funcs[i].insns, (unsigned long long)funcs[i].iMiss, (unsigned long long)funcs[i].dMiss, (unsigned long long)funcs[i].wBack); }
-EXPORT int qemu_plugin_install(id_t_ id, const void *info, int argc, char **argv) { // out=file, kb=size of each cache, why=1 for the functions
+static void report(id_t_ id, void *p) { (void)id; (void)p; if (only >= 0) memcpy(funcs, kept, sizeof kept);
+	for (int i = 0; i < nFuncs; i++) if (funcs[i].insns) fprintf(stderr, "%s %llu %llu %llu %llu\n", funcs[i].name, (unsigned long long)funcs[i].insns, (unsigned long long)funcs[i].iMiss, (unsigned long long)funcs[i].dMiss, (unsigned long long)funcs[i].wBack); }
+EXPORT int qemu_plugin_install(id_t_ id, const void *info, int argc, char **argv) { // out=file, kb=size of each cache, why=1 for the functions, at=n for those in stretch n alone
 	(void)info;
-	for (int i = 0; i < argc; i++) { if (!strncmp(argv[i], "out=", 4)) out = fopen(argv[i] + 4, "w"); else if (!strcmp(argv[i], "why=1")) why = 1; else if (!strncmp(argv[i], "kb=", 3)) { uint32_t k = (uint32_t)atoi(argv[i] + 3); if (!k || k > 64 || k & (k - 1)) return 1; ic.sets = k * 16; dc.sets = k * 8; } }
+	for (int i = 0; i < argc; i++) { if (!strncmp(argv[i], "out=", 4)) out = fopen(argv[i] + 4, "w"); else if (!strcmp(argv[i], "why=1")) why = 1; else if (!strncmp(argv[i], "at=", 3)) only = atol(argv[i] + 3); else if (!strncmp(argv[i], "kb=", 3)) { uint32_t k = (uint32_t)atoi(argv[i] + 3); if (!k || k > 64 || k & (k - 1)) return 1; ic.sets = k * 16; dc.sets = k * 8; } }
 	if (!out) return 1;
 	if (why) qemu_plugin_register_atexit_cb(id, report, 0);
 	qemu_plugin_register_vcpu_tb_trans_cb(id, block); return 0;
