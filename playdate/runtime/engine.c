@@ -44,7 +44,9 @@ static inline void mark(Cells *s, uint32_t i) { uint32_t b = 1u << (i & 31); if 
 static void unmark(Cells *s) { while (s->n) s->bit[s->at[--s->n] >> 5] = 0; }
 static uint32_t *movers; static int nMovers;
 typedef struct { uint32_t at[64], n; } Slides; static Slides slides[2], *shown = slides, *fresh = slides + 1; // where G.moved and newMoved are set, if there are no more than 64 such places
-static uint32_t *cand; static uint16_t *playersAtStart, *near; static uint32_t *colFill, *seen, *picked; static uint32_t *inside; // inside: for vertical rows of 2 to 8 cells, up then down, where they fit
+static uint32_t *cand; static uint16_t *playersAtStart, *near; static uint32_t *colFill, *seen, *picked;
+#define BANDS 8
+static struct { int y0, y1; } bands[BANDS]; static uint32_t nBands, *band; // see bandOf()
 static uint8_t *banned;
 static uint8_t *newMoved; static int anyNew;       // this turn's slides, shown only if the turn is finished
 static Fx fxA[MAX_FX], fxB[MAX_FX], *newFx = fxB; static int nNewFx, fxOnMake, dryTurn;
@@ -160,9 +162,9 @@ static inline int unchanged(const Known *k) {
 
 static void freeBoard(void) {
 	if (spare) { pl_free(spare); spare = 0; }
-	void *p[] = { G.cell, board, cnt, wordAt, cellAt, have, rigidGI, rigidMA, startMoves, xOf, yOf, turnStart, movers, cand, dirty.bit, dirty.at, stale.bit, stale.at, playersAtStart, near, seen, picked, G.moved, newMoved, colFill, inside };
+	void *p[] = { G.cell, board, cnt, wordAt, cellAt, have, rigidGI, rigidMA, startMoves, xOf, yOf, turnStart, movers, cand, dirty.bit, dirty.at, stale.bit, stale.at, playersAtStart, near, seen, picked, G.moved, newMoved, colFill, band };
 	for (unsigned i = 0; i < sizeof p / sizeof *p; i++) if (p[i]) pl_free(p[i]);
-	G.cell = 0; board = wordAt = cellAt = have = rigidGI = rigidMA = startMoves = 0; cnt = 0; xOf = yOf = 0; turnStart = inside = 0; movers = 0; cand = 0; playersAtStart = near = 0; colFill = seen = picked = 0; memset(&dirty, 0, sizeof dirty); memset(&stale, 0, sizeof stale); topKnown = 0;
+	G.cell = 0; board = wordAt = cellAt = have = rigidGI = rigidMA = startMoves = 0; cnt = 0; xOf = yOf = 0; turnStart = band = 0; movers = 0; cand = 0; playersAtStart = near = 0; colFill = seen = picked = 0; memset(&dirty, 0, sizeof dirty); memset(&stale, 0, sizeof stale); topKnown = 0;
 	G.moved = newMoved = 0; G.anyMoved = anyNew = 0; G.nFx = 0; shown->n = fresh->n = 0;
 }
 static int lacking; static void *need(size_t n) { void *p = zalloc(n); if (!p) lacking = 1; return p; }
@@ -173,11 +175,10 @@ static int makeBoard(int w, int h) { // RebuildLevelArrays. 0 if there is no mem
 	size_t n = (size_t)G.n; lacking = 0;
 	G.cell = need(n * G.s * 4); board = need((size_t)G.s * 32 * stride * 4); colFill = need((size_t)h * 4); cnt = need((size_t)G.s * 32 * sizeof(Count)); wordAt = need((size_t)G.s * 4); cellAt = need(n * 4); have = need((size_t)G.s * 4);
 	if (H->nRigid) { rigidGI = need(n * G.sm * 4); rigidMA = need(n * G.sm * 4); startMoves = need(n * G.sm * 4); }
-	xOf = need(n * 2); yOf = need(n * 2); turnStart = need(n * G.so * 4); inside = need(14 * bw * 4);
+	xOf = need(n * 2); yOf = need(n * 2); turnStart = need(n * G.so * 4); band = need(BANDS * bw * 4); memset(bands, 0, sizeof bands);
 	movers = need(n * 4); cand = need(bw * 4); dirty.bit = need(bw * 4); dirty.at = need(n * 2); stale.bit = need(bw * 4); stale.at = need(n * 2); playersAtStart = need(n * 2); near = need(n * 2); seen = need(bw * 4); picked = need(bw * 4); G.moved = need(n * H->nLayers); newMoved = need(n * H->nLayers);
 	if (lacking) { freeBoard(); G.w = G.hgt = G.n = 0; bw = sw = 0; G.hasBoard = 0; return 0; }
 	for (int i = 0; i < G.n; i++) { xOf[i] = (uint16_t)(i / h); yOf[i] = (uint16_t)(i % h); }
-	for (int i = 0; i < G.n; i++) for (int k = 0; k < 7; k++) { if (yOf[i] > k) inside[(uint32_t)(k * 2) * bw + ((uint32_t)i >> 5)] |= 1u << (i & 31); if (yOf[i] < h - 1 - k) inside[(uint32_t)(k * 2 + 1) * bw + ((uint32_t)i >> 5)] |= 1u << (i & 31); }
 	forgetAll();
 	return 1;
 }
@@ -319,6 +320,13 @@ static __attribute__((noinline)) uint32_t matchFew(const uint32_t *row, const ui
 }
 
 // matchCellRow / matchCellRowWildCard. Appends matches in the engine's order.
+static const uint32_t *bandOf(int y0, int y1) { // the cells of rows y0 to y1 - 1, for the few such ranges asked for in turn
+	uint32_t k = 0; while (k < BANDS && (bands[k].y0 != y0 || bands[k].y1 != y1)) k++;
+	if (k < BANDS) return band + k * bw;
+	k = nBands++ % BANDS; bands[k].y0 = y0; bands[k].y1 = y1; uint32_t *b = band + k * bw; memset(b, 0, bw * 4);
+	for (uint32_t x = 0, i = (uint32_t)y0, n; x < (uint32_t)G.w; x++, i += (uint32_t)G.hgt - (uint32_t)(y1 - y0)) for (n = (uint32_t)(y1 - y0); n;) { uint32_t o = i & 31, m = 32 - o < n ? 32 - o : n; b[i >> 5] |= (m == 32 ? NONE : (1u << m) - 1) << o; i += m; n -= m; }
+	return b;
+}
 static uint32_t matchRow(const uint32_t *row, uint32_t dir, int global, const uint32_t *best) {
 	uint32_t start = arenaTop, cells = row[0] & 255, gaps = row[0] >> 8 & 255;
 	const uint32_t *pat = row + 2; int h = G.hgt, w = G.w, len = (int)cells;
@@ -345,8 +353,8 @@ static uint32_t matchRow(const uint32_t *row, uint32_t dir, int global, const ui
 		for (uint32_t j = 0; j < f[1]; j++) if (cnt[f[2 + j]].n) need[nNeed++] = layer(f[2 + j], (int)f[0] * d);
 		ends[nEnds++] = (uint8_t)nNeed;
 	}
-	int vertical = dir < 4 && len > 1, box = (G.meta[M_LOCAL_RADIUS] != NONE && !global && !gaps) || (vertical && len > 8), first = x0 * h >> 5, next = first, last = (x1 * h - 1) >> 5; // box: too odd a shape to do with masks
-	const uint32_t *fits = vertical && !box ? inside + ((uint32_t)(len - 2) * 2 + dir - 1) * bw : 0; uint32_t head = NONE << (x0 * h & 31), tail = x1 * h & 31 ? (1u << (x1 * h & 31)) - 1 : NONE;
+	int part = y0 > 0 || y1 < h, first = x0 * h >> 5, next = first, last = (x1 * h - 1) >> 5; // part: not all rows
+	const uint32_t *fits = part ? bandOf(y0, y1) : 0; uint32_t head = NONE << (x0 * h & 31), tail = x1 * h & 31 ? (1u << (x1 * h & 31)) - 1 : NONE;
 	for (uint32_t sq = 0; sq < sw && next <= last; sq++) {
 		uint32_t some = best ? 0 : NONE; if (best) for (uint32_t j = 0; j < best[1]; j++) some |= board[best[2 + j] * stride + sq];
 		for (; some; some &= some - 1) {
@@ -368,7 +376,6 @@ static uint32_t matchRow(const uint32_t *row, uint32_t dir, int global, const ui
 				}
 				for (; m; m &= m - 1) {
 					uint32_t i = (uint32_t)z * 32 + (uint32_t)__builtin_ctz(m);
-					if (box) { int x = xOf[i], y = yOf[i]; if (x < x0 || x >= x1 || y < y0 || y >= y1) continue; }
 					if (sure) { pushMatch(i, 0, 0); continue; }
 					if (gaps) { matchGaps(row, i, dir, d); continue; }
 					uint32_t j = 0; for (int c = (int)i; j < cells; j++, c += d) if (!cellMatches(pat[j], (uint32_t)c)) break;
@@ -399,7 +406,7 @@ static __attribute__((noinline)) int idle(const uint32_t *r) {
 		}
 		if (!nAdd && !nDel) continue;
 		for (uint32_t nf = *f++; nf; nf--, f += 2 + f[1]) if (f[0] != NONE && nNeed + f[1] <= MAX_LAYERS) { for (uint32_t j = 0; j < f[1]; j++) if (cnt[f[2 + j]].n) need[nNeed++] = layer(f[2 + j], (int)f[0] * d); ends[nEnds++] = (uint8_t)nNeed; }
-		const uint32_t *fits = dir < 4 && len > 1 ? inside + ((uint32_t)(len - 2) * 2 + dir - 1) * bw : 0;
+		const uint32_t *fits = dir < 4 && len > 1 ? dir == 1 ? bandOf((int)len - 1, G.hgt) : bandOf(0, G.hgt - (int)len + 1) : 0;
 		for (int z = x0 * h >> 5, last = (x1 * h - 1) >> 5; z <= last; z++) {
 			uint32_t m = fits ? fits[z] : NONE, v = 0;
 			for (uint32_t t = 0, j = 0; t < nEnds && m; t++) { v = 0; for (; j < ends[t]; j++) v |= peek(need + j, z); m &= v; }
