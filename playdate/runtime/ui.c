@@ -12,6 +12,7 @@
 #define PAGE 11 // message lines on a page when there are too many for one screen
 enum { S_PLAY, S_TITLE, S_SELECT, S_PAUSE, S_MESSAGE };
 enum { K_UP, K_LEFT, K_DOWN, K_RIGHT, K_A, K_B, NKEYS };
+static int keyRank(int k) { return k == K_B ? 0 : k == K_A ? 1 : k == K_RIGHT ? 2 : k == K_LEFT ? 3 : k == K_UP ? 4 : 5; } // the order pollGamepads looks at them
 
 static int screen, sel, top, page, leaving, resumable, dirty; // dirty: 1 the board may have changed, 2 draw it all
 static int timer, tween, repeatT, throttleT, autoT, lastDir, ignoreHeldA;
@@ -224,7 +225,7 @@ static void drawObjects(uint8_t *fb, int step) { // whatever touches the clip re
 	int nx = i1 - i0, ny = j1 - j0; const uint32_t *g = D + H->groups; uint32_t ng = *g++; setFade(1);
 	for (; ng; ng--, g += 4) {
 		uint32_t a = g[0], b = g[0] + g[1]; if (a >= b) continue;
-		int rowsOut = g[2] >= 2, up = (int)(rowsOut ? g[3] : g[2]) == 1, left = (int)(rowsOut ? g[2] : g[3]) == 3; // "right down" runs along a row, "down right" down a column
+		int rowsOut = g[2] >= 2, up = (int)g[2] == (rowsOut ? 3 : 1), left = (int)g[3] == (rowsOut ? 1 : 3); // "right down" runs along a row, "down right" down a column. In the original "left down" turns the rows round, not the columns, and "right up" the columns
 		uint32_t w0 = a >> 5, w1 = (b - 1) >> 5, m0 = 0xffffffffu << (a & 31), m1 = b & 31 ? (1u << (b & 31)) - 1 : 0xffffffffu;
 		for (int o = 0; o < (rowsOut ? ny : nx); o++) for (int i = 0; i < (rowsOut ? nx : ny); i++) {
 			int cx = rowsOut ? i : o, cy = rowsOut ? o : i; cx = left ? i1 - 1 - cx : i0 + cx; cy = up ? j1 - 1 - cy : j0 + cy;
@@ -354,6 +355,7 @@ static void follow(int keepTimer) { // after anything the engine did: catch up w
 	if (G.turns != seenTurns) { seenTurns = G.turns; tween = 0; }
 	if (G.camJumps != seenJumps) { seenJumps = G.camJumps; autoT = 0; camX = G.camX; camY = G.camY; dirty = 2; }
 	if (G.loads != seenLoads) { // keys still held come back after one repeat
+		for (int i = 1; i < nKeys; i++) for (int k = i; k && keyRank(keys[k]) < keyRank(keys[k - 1]); k--) { int t = keys[k]; keys[k] = keys[k - 1]; keys[k - 1] = t; } // in the order they are looked at
 		seenLoads = G.loads; resumable = 0; ignoreHeldA = 1; repeatT = autoT = 0; mouseDown = 0; dragCell = -1; if (G.cell) { curX = focusX = G.w / 2; curY = focusY = G.hgt / 2; }
 	}
 	keepT = keepTimer; if (!keepTimer && (G.againing || G.winning)) timer = 0;
