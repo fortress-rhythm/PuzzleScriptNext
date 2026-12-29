@@ -150,6 +150,15 @@ static __attribute__((noinline)) void noteLacks(Known *kg, const Known *kr, uint
 	kg->lack = 1;
 }
 static inline int stuck(const Stuck *k) { if (!k->id) return 0; const Count *c = cnt + k->id - 1; return k->cell == NOWHERE ? !c->n : c->at <= k->at && cellAt[k->cell] <= k->at; }
+// What "cell" lacked then: object b - 1 (0: something else), as many cells on from the only one with object id - 1.
+// If that has moved, this tells mostly why it fails now, without a look at the rule.
+typedef struct { uint16_t b; int16_t on; } Lacked; static Lacked *lacked; // for each Stuck
+static inline int failsYet(Stuck *k) {
+	if (stuck(k)) return 1;
+	const Lacked *l = lacked + (k - known[0].gs); if (!k->id || k->cell == NOWHERE || !l->b || cnt[k->id - 1].n != 1) return 0;
+	uint32_t from = cnt[k->id - 1].one, c = from + (uint32_t)(int32_t)l->on, b = l->b - 1u; if (c >= (uint32_t)G.n) c = from; else if (G.cell[c * G.s + (b >> 5)] >> (b & 31) & 1) return 0;
+	k->at = now; k->cell = (uint16_t)c; return 1;
+}
 static inline int wordsUnchanged(const Known *k) { // a quicker, coarser test for groups, which read many things
 	const uint32_t *r = readPool + k->reads; if (!k->still || (k->bound && k->still < forgot)) return 0;
 	for (uint32_t n = *r++; n; n--, r += 2) if (wordAt[r[0]] > k->still) return 0;
@@ -497,6 +506,8 @@ static int findMatches(const uint32_t *r, Matches *m, Known *k, Stuck *s, int li
 			uint32_t from = cnt[b[j]].one; failedAt = from; if ((m->count[i] = matchOne(row, dir, (int)b[0], from))) continue;
 			if (b[1] > 1) return 0;
 			s->at = now; s->id = (uint16_t)(b[2] + 1); s->cell = (uint16_t)failedAt;
+			Lacked *l = lacked + (s - known[0].gs); int on = (int)failedAt - (int)from, d = dir == 1 ? -1 : dir == 2 ? 1 : dir == 4 ? -G.hgt : G.hgt; l->b = 0; l->on = (int16_t)on;
+			{ const uint32_t *f = D + row[1], *c = G.cell + failedAt * G.s; for (uint32_t e = *f++; e; e--, f += 2 + f[1]) if (f[1] == 1 && f[0] != NONE && ((int)f[0] - (int)b[0]) * d == on && !(c[f[2] >> 5] >> (f[2] & 31) & 1)) { l->b = (uint16_t)(f[2] + 1); break; } }
 		} else if ((m->count[i] = list && few[i] > 3 && !(row[0] >> 8 & 255) && G.meta[M_LOCAL_RADIUS] == NONE ? matchListed(r[3 + i], dir, b, m->start + i) : matchRow(row, dir, global, b))) continue;
 		return 0;
 	}
@@ -680,7 +691,7 @@ static int tryApply(const uint32_t *rule, Known *k, Stuck *s) { // Rule.tryApply
 static __attribute__((noinline)) int applyRandomGroup(const uint32_t *rules, uint32_t n, Known *kg, Known *kr, Stuck *hs) { // applyRandomRuleGroup
 	uint32_t total = 0, mark = arenaTop, last = NONE, kept = NONE; Matches both[2], *m = both, *keep = both + 1; // on the arena: for each rule that matches, its number and count, then where the one before it is noted
 	for (uint32_t i = 0; i < n; i++) {
-		if (stuck(hs + i)) continue;
+		if (failsYet(hs + i)) continue;
 		Known *k = kr + i; int why = hs[i].id; if (!why && k->lack && missing(D + k->lack)) continue;
 		if (why || !unchanged(k)) {
 			uint32_t top = arenaTop; k->lack = 0; k->count = 0; k->still = now;
@@ -700,12 +711,12 @@ static __attribute__((noinline)) int applyRandomGroup(const uint32_t *rules, uin
 // match stays one whatever is drawn, only the draws matter: this goes through all the loops at once and
 // puts the last result on the board. Returns how many loops it took, 0 if this is no such rule.
 static __attribute__((noinline)) int spin(const uint32_t *r, int left) {
-	uint32_t pat = D[r[3] + 2], ne, l, made = 0, killed = 0, start = arenaTop; const uint32_t *p = D + D[pat + 1], *ents; uint8_t same[32]; Known k = { 0 }; Stuck s; Matches m;
+	uint32_t pat = D[r[3] + 2], ne, l, made = 0, killed = 0, start = arenaTop; const uint32_t *p = D + D[pat + 1], *ents; uint8_t same[32]; Known k = { 0 }; Matches m;
 	ne = p[1]; if (r[1] || !ne || ne > 32 || p[2] || fxOnMake || G.meta[M_LOCAL_RADIUS] != NONE) return 0;
 	ents = p + 4 + p[0] * 3; l = D[H->objLayer + ents[0]]; const uint32_t *lm = D + H->layerMasks + l * G.so;
 	for (uint32_t e = 0; e < ne; e++) { if (D[H->objLayer + ents[e]] != l) return 0; same[e] = (uint8_t)e; for (uint32_t f = 0; f < e; f++) if (ents[f] == ents[e]) { same[e] = (uint8_t)f; break; } }
 	for (uint32_t t = 0; t < p[0]; t++) if (p[4 + t * 3] < G.so && p[6 + t * 3] & lm[p[4 + t * 3]]) return 0;
-	if (!findMatches(r, &m, &k, &s, 0)) { arenaTop = start; return 0; }
+	if (!findMatches(r, &m, &k, known[0].gs + nStuck, 0)) { arenaTop = start; return 0; }
 	uint32_t n = m.count[0]; const Match *at = arena + m.start[0]; uint16_t *has = near;
 	for (uint32_t q = 0; q < n; q++) { // each cell is as this rule left it, but for the draw
 		const uint32_t *c = G.cell + at[q].i * G.s; uint32_t w[64], e = 0; memcpy(w, c, G.s * 4);
@@ -739,7 +750,7 @@ static int applyGroup(const uint32_t *g, Known *kg, Known *kr, Stuck *gs, Stuck 
 		going = 0;
 		for (uint32_t i = 0; i < n; i++) {
 			int did = 0;
-			if (stuck(hs + i)) ;
+			if (failsYet(hs + i)) ;
 			else if (i && hs[i - 1].id && hs[i - 1].cell == NOWHERE && kr[i].first & ALIKE && !cnt[hs[i - 1].id - 1].n) { hs[i] = hs[i - 1]; kr[i].lack = kr[i - 1].lack; kr[i].count = 0; kr[i].tried = kr[i].still = now; }
 			else did = tryApply(rules + i, kr + i, hs + i);
 			if (did) still = 0; else still++;
@@ -1279,12 +1290,14 @@ static int makeKnown(void) { // which parts of a cell each rule and group depend
 	if (known[0].group) pl_free(known[0].group);
 	if (readPool) pl_free(readPool);
 	if (signPool) pl_free(signPool);
-	signPool = 0;
+	if (lacked) pl_free(lacked);
+	signPool = 0; lacked = 0;
 	if (known[0].gs) pl_free(known[0].gs);
 	nKnown = nStuck = 0; known[0].gs = 0;
 	readPool = 0; nb[0] = ng[0] / BLOCK + 1; nb[1] = ng[1] / BLOCK + 1; nKnown = ng[0] + ng[1] + nr[0] + nr[1] + nb[0] + nb[1]; Known *a = known[0].group = zalloc(nKnown * sizeof(Known)); if (!a) { nKnown = 0; return 0; }
 	known[1].group = a + ng[0]; known[0].rule = known[1].group + ng[1]; known[1].rule = known[0].rule + nr[0]; known[0].block = known[1].rule + nr[1]; known[1].block = known[0].block + nb[0];
-	Stuck *h = known[0].gs = zalloc((ng[0] + ng[1] + nr[0] + nr[1]) * sizeof(Stuck)); if (!h) return 0;
+	Stuck *h = known[0].gs = zalloc((ng[0] + ng[1] + nr[0] + nr[1] + 1) * sizeof(Stuck)); if (!h) return 0; // the last is for spin()
+	if (!(lacked = zalloc((ng[0] + ng[1] + nr[0] + nr[1] + 1) * sizeof(Lacked)))) return 0;
 	nStuck = ng[0] + ng[1] + nr[0] + nr[1]; known[1].gs = h + ng[0]; known[0].rs = known[1].gs + ng[1]; known[1].rs = known[0].rs + nr[0];
 	for (int write = 0; write < 2; write++) {
 		if (write && (!(readPool = pl_alloc(at * 4 + 4)) || !(signPool = pl_alloc(at * 4 + 4)))) return 0;
