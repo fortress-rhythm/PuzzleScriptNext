@@ -478,9 +478,9 @@ static __attribute__((noinline)) uint32_t matchListed(uint32_t q, uint32_t dir, 
 			uint32_t i = (uint32_t)(cell - j * d), e = 0, p = 0, top = n; while (e < len && cellMatches(row[2 + e], (uint32_t)((int)i + (int)e * d))) e++;
 			while (p < top) { uint32_t mid = (p + top) / 2, a = c[mid]; if (wide ? yOf[a] < y || (yOf[a] == y && a < i) : a < i) p = mid + 1; else top = mid; }
 			int in = p < n && c[p] == i; if (in == (e == len)) continue;
-			if (in) { n--; memmove(c + p, c + p + 1, (n - p) * 2); }
+			if (in) { n--; for (; p < n; p++) c[p] = c[p + 1]; } // no memmove: the web build has none
 			else if (n == LISTED) { lists[k].at = 0; return matchRow(row, dir, 1, best); }
-			else { memmove(c + p + 1, c + p, (n - p) * 2); c[p] = (uint16_t)i; n++; }
+			else { for (uint32_t z = n++; z > p; z--) c[z] = c[z - 1]; c[p] = (uint16_t)i; }
 		}
 		lists[k].n = n; lists[k].at = now; *from = IN_LIST | k; return n;
 	}
