@@ -823,6 +823,16 @@ static void pushUndo(const uint32_t *meta, const int *flick) { // addUndoState, 
 	s->prev = undoTop; undoTop = s; undoBytes += s->bytes; G.undoCount++; unmark(&stale); topKnown = 1;
 	if (undoBytes > UNDO_BUDGET) trimUndo();
 }
+// After a restart or a new level nearly every cell is stale, though most came out as they were. Sorting them out
+// now keeps the first move from having to.
+static void calm(void) {
+	beginTurn(); if (!topKnown || !(undoTop || spare)) return;
+	uint32_t *o = undoTop ? undoTop->dat : spare->dat, so = G.so, n = stale.n; stale.n = 0;
+	for (uint32_t q = 0; q < n; q++) {
+		uint32_t i = stale.at[q], same = 1; for (uint32_t w = i * so; w < i * so + so; w++) if (o[w] != turnStart[w]) { if (undoTop) same = 0; else o[w] = turnStart[w]; }
+		if (same) stale.bit[i >> 5] &= ~(1u << (i & 31)); else stale.at[stale.n++] = (uint16_t)i;
+	}
+}
 static void popUndo(void) {
 	Snapshot *s = undoTop, *o = s->prev;
 	if (o && o->nDiff != NONE) { // the next one takes over this one's board
@@ -898,7 +908,7 @@ static void doRestart(int force) { // DoRestart
 	if (G.meta[M_RUN_ON_START] != NONE) procInput(-1, 1, 0);
 	nQueue = 0; restarting = 0;
 }
-void ps_restart(void) { ps_finish(); doRestart(0); }
+void ps_restart(void) { ps_finish(); doRestart(0); if (G.cell) calm(); }
 
 // ---------------------------------------------------------------- camera (smoothscreen)
 static int fdiv(int a, int b) { int q = a / b; return (a % b && (a < 0) != (b < 0)) ? q - 1 : q; }
@@ -987,7 +997,7 @@ static void loadData(int index) { // loadLevelFromLevelDat
 	if (G.meta[M_ALLOW_UNDO_LEVEL] == NONE) clearUndo();
 	setRestartTarget(backupLevel()); beginTurn();
 	if (!undoTop && !topKnown && ready()) { memcpy(spare->dat, turnStart, (size_t)G.n * G.so * 4); unmark(&stale); topKnown = 1; }
-	if (G.meta[M_RUN_ON_START] != NONE && !bare) { runOnStart = 1; procInput(-1, 1, 0); runOnStart = 0; }
+	if (G.meta[M_RUN_ON_START] != NONE && !bare) { runOnStart = 1; procInput(-1, 1, 0); runOnStart = 0; if (G.cell) calm(); }
 }
 void ps_loadLevel(int index) { // loadLevelFromState
 	G.curLevel = index; setCheckpoint(0); resumed = 0;
