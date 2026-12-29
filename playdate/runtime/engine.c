@@ -30,7 +30,7 @@ static uint32_t *board; static uint32_t bw, sw, stride;
 #define BOARD(id) (board + (id) * stride + sw + 1)
 typedef struct { uint16_t n, one; uint32_t at; } Count; static Count *cnt; // for each of those bits: how many cells have it, these cells xored (so with one cell, that one), when it last changed
 static uint32_t *cellAt;                     // when anything in each cell last changed
-static uint32_t *wordAt, *have;              // for each word of a cell: when anything in it last changed, and the bits some cell has
+static uint32_t *wordAt, *have, *made;       // for each word of a cell: when anything in it last changed, the bits some cell has, the bits whose board was cleared for use
 #define LOG 2048
 static struct { uint16_t cell, word; uint32_t bits; } changes[LOG]; // the latest changes, by time
 static uint32_t now = 1, forgot = 1;         // now counts changes; for forgot see Known
@@ -99,7 +99,8 @@ static inline void setWord(uint32_t i, uint32_t w, uint32_t v) {
 	uint32_t *c = &G.cell[i * G.s + w], x = *c ^ v; if (!x) return;
 	uint32_t bit = 1u << (i & 31), wi = i >> 5; *c = v; cellAt[i] = wordAt[w] = ++now; changes[now % LOG].cell = (uint16_t)i; changes[now % LOG].word = (uint16_t)w; changes[now % LOG].bits = x; if (w < G.so) mark(&dirty, i);
 	while (x) {
-		uint32_t b = (uint32_t)__builtin_ctz(x); x &= x - 1; uint32_t id = w * 32 + b, *t = board + id * stride, left = t[sw + 1 + wi] ^= bit;
+		uint32_t b = (uint32_t)__builtin_ctz(x); x &= x - 1; uint32_t id = w * 32 + b, *t = board + id * stride; if (!cnt[id].n && !(made[w] >> b & 1)) { made[w] |= 1u << b; memset(t, 0, stride * 4); }
+		uint32_t left = t[sw + 1 + wi] ^= bit;
 		if (v >> b & 1) { if (!cnt[id].n++) have[w] |= 1u << b; t[wi >> 5] |= 1u << (wi & 31); } else { if (!--cnt[id].n) have[w] &= ~(1u << b); if (!left) t[wi >> 5] &= ~(1u << (wi & 31)); }
 		cnt[id].at = now; cnt[id].one ^= (uint16_t)i;
 	}
@@ -162,9 +163,9 @@ static inline int unchanged(const Known *k) {
 
 static void freeBoard(void) {
 	if (spare) { pl_free(spare); spare = 0; }
-	void *p[] = { G.cell, board, cnt, wordAt, cellAt, have, rigidGI, rigidMA, startMoves, xOf, yOf, turnStart, movers, cand, dirty.bit, dirty.at, stale.bit, stale.at, playersAtStart, near, seen, picked, G.moved, newMoved, colFill, band };
+	void *p[] = { G.cell, board, cnt, wordAt, cellAt, have, made, rigidGI, rigidMA, startMoves, xOf, yOf, turnStart, movers, cand, dirty.bit, dirty.at, stale.bit, stale.at, playersAtStart, near, seen, picked, G.moved, newMoved, colFill, band };
 	for (unsigned i = 0; i < sizeof p / sizeof *p; i++) if (p[i]) pl_free(p[i]);
-	G.cell = 0; board = wordAt = cellAt = have = rigidGI = rigidMA = startMoves = 0; cnt = 0; xOf = yOf = 0; turnStart = band = 0; movers = 0; cand = 0; playersAtStart = near = 0; colFill = seen = picked = 0; memset(&dirty, 0, sizeof dirty); memset(&stale, 0, sizeof stale); topKnown = 0;
+	G.cell = 0; board = wordAt = cellAt = have = made = rigidGI = rigidMA = startMoves = 0; cnt = 0; xOf = yOf = 0; turnStart = band = 0; movers = 0; cand = 0; playersAtStart = near = 0; colFill = seen = picked = 0; memset(&dirty, 0, sizeof dirty); memset(&stale, 0, sizeof stale); topKnown = 0;
 	G.moved = newMoved = 0; G.anyMoved = anyNew = 0; G.nFx = 0; shown->n = fresh->n = 0;
 }
 static int lacking; static void *need(size_t n) { void *p = zalloc(n); if (!p) lacking = 1; return p; }
@@ -173,10 +174,11 @@ static int makeBoard(int w, int h) { // RebuildLevelArrays. 0 if there is no mem
 	freeBoard();
 	G.w = w; G.hgt = h; G.n = w * h; bw = (uint32_t)(G.n + 31) >> 5; sw = (bw + 31) >> 5; stride = sw + bw + 2;
 	size_t n = (size_t)G.n; lacking = 0;
-	G.cell = need(n * G.s * 4); board = need((size_t)G.s * 32 * stride * 4); colFill = need((size_t)h * 4); cnt = need((size_t)G.s * 32 * sizeof(Count)); wordAt = need((size_t)G.s * 4); cellAt = need(n * 4); have = need((size_t)G.s * 4);
+	G.cell = need(n * G.s * 4); if (!(board = pl_alloc((size_t)G.s * 32 * stride * 4))) lacking = 1; made = need((size_t)G.s * 4); colFill = need((size_t)h * 4); cnt = need((size_t)G.s * 32 * sizeof(Count)); wordAt = need((size_t)G.s * 4); cellAt = need(n * 4); have = need((size_t)G.s * 4);
 	if (H->nRigid) { rigidGI = need(n * G.sm * 4); rigidMA = need(n * G.sm * 4); startMoves = need(n * G.sm * 4); }
 	xOf = need(n * 2); yOf = need(n * 2); turnStart = need(n * G.so * 4); band = need(BANDS * bw * 4); memset(bands, 0, sizeof bands);
-	movers = need(n * 4); cand = need(bw * 4); dirty.bit = need(bw * 4); dirty.at = need(n * 2); stale.bit = need(bw * 4); stale.at = need(n * 2); playersAtStart = need(n * 2); near = need(n * 2); seen = need(bw * 4); picked = need(bw * 4); G.moved = need(n * H->nLayers); newMoved = need(n * H->nLayers);
+	movers = need(n * 4); cand = need(bw * 4); dirty.bit = need(bw * 4); dirty.at = need(n * 2); stale.bit = need(bw * 4); stale.at = need(n * 2); playersAtStart = need(n * 2); near = need(n * 2); seen = need(bw * 4); picked = need(bw * 4); 
+	if (D[H->meta + M_TWEEN] != NONE || D[H->meta + M_TWIDDLE] != NONE) { G.moved = need(n * H->nLayers); newMoved = need(n * H->nLayers); } // only for tweening
 	if (lacking) { freeBoard(); G.w = G.hgt = G.n = 0; bw = sw = 0; G.hasBoard = 0; return 0; }
 	for (int i = 0; i < G.n; i++) { xOf[i] = (uint16_t)(i / h); yOf[i] = (uint16_t)(i % h); }
 	forgetAll();
@@ -356,7 +358,7 @@ static uint32_t matchRow(const uint32_t *row, uint32_t dir, int global, const ui
 	int part = y0 > 0 || y1 < h, first = x0 * h >> 5, next = first, last = (x1 * h - 1) >> 5; // part: not all rows
 	const uint32_t *fits = part ? bandOf(y0, y1) : 0; uint32_t head = NONE << (x0 * h & 31), tail = x1 * h & 31 ? (1u << (x1 * h & 31)) - 1 : NONE;
 	for (uint32_t sq = 0; sq < sw && next <= last; sq++) {
-		uint32_t some = best ? 0 : NONE; if (best) for (uint32_t j = 0; j < best[1]; j++) some |= board[best[2 + j] * stride + sq];
+		uint32_t some = best ? 0 : NONE; if (best) for (uint32_t j = 0; j < best[1]; j++) if (cnt[best[2 + j]].n) some |= board[best[2 + j] * stride + sq];
 		for (; some; some &= some - 1) {
 			int hit = (int)(sq * 32) + __builtin_ctz(some) - back, z = hit - 1; // a word of the shifted board draws on two
 			if (z < next) z = next;
@@ -396,15 +398,16 @@ static __attribute__((noinline)) int idle(const uint32_t *r) {
 		const uint32_t *row = D + r[3 + k], *f = D + row[1]; int len = (int)(row[0] & 255), x0 = dir == 4 ? len - 1 : 0, x1 = dir == 8 ? G.w - len + 1 : G.w;
 		if (x0 >= x1) return 1;
 		if (dir < 4 && len > h) return 1;
-		Layer need[MAX_LAYERS], none[MAX_LAYERS], add[MAX_LAYERS], del[MAX_LAYERS]; uint8_t ends[MAX_LAYERS]; uint32_t nNeed = 0, nEnds = 0, nNone = 0, nAdd = 0, nDel = 0;
+		Layer need[MAX_LAYERS], none[MAX_LAYERS], add[MAX_LAYERS], del[MAX_LAYERS]; uint8_t ends[MAX_LAYERS]; uint32_t nNeed = 0, nEnds = 0, nNone = 0, nAdd = 0, nDel = 0, fresh = 0; // fresh: it adds something no cell has
 		for (int j = 0; j < len; j++) {
 			const uint32_t *q = D + row[2 + j], *e = D + q[1]; uint32_t n = q[0] & 255; int off = j * d;
 			if (q[1]) for (uint32_t t = e[0]; t; t--) { const uint32_t *c = e + 1 + t * 3; uint32_t base = c[0] * 32;
-				for (uint32_t x = c[2]; x; x &= x - 1) { if (nAdd == MAX_LAYERS) return 0; add[nAdd++] = layer(base + (uint32_t)__builtin_ctz(x), off); }
+				if (c[2] & ~have[c[0]]) fresh = NONE;
+				for (uint32_t x = c[2] & have[c[0]]; x; x &= x - 1) { if (nAdd == MAX_LAYERS) return 0; add[nAdd++] = layer(base + (uint32_t)__builtin_ctz(x), off); }
 				for (uint32_t x = c[1] & ~c[2]; x; x &= x - 1) { uint32_t id = base + (uint32_t)__builtin_ctz(x); if (!cnt[id].n) continue; if (nDel == MAX_LAYERS) return 0; del[nDel++] = layer(id, off); } }
 			for (q += 2; n; n--, q += 3) for (uint32_t x = q[1] & ~q[2]; x && nNone < MAX_LAYERS; x &= x - 1) { uint32_t id = q[0] * 32 + (uint32_t)__builtin_ctz(x); if (cnt[id].n) none[nNone++] = layer(id, off); }
 		}
-		if (!nAdd && !nDel) continue;
+		if (!nAdd && !nDel && !fresh) continue;
 		for (uint32_t nf = *f++; nf; nf--, f += 2 + f[1]) if (f[0] != NONE && nNeed + f[1] <= MAX_LAYERS) { for (uint32_t j = 0; j < f[1]; j++) if (cnt[f[2 + j]].n) need[nNeed++] = layer(f[2 + j], (int)f[0] * d); ends[nEnds++] = (uint8_t)nNeed; }
 		const uint32_t *fits = dir < 4 && len > 1 ? dir == 1 ? bandOf((int)len - 1, G.hgt) : bandOf(0, G.hgt - (int)len + 1) : 0;
 		for (int z = x0 * h >> 5, last = (x1 * h - 1) >> 5; z <= last; z++) {
@@ -413,7 +416,7 @@ static __attribute__((noinline)) int idle(const uint32_t *r) {
 			if (!m) continue;
 			if (z == last && (x1 * h & 31)) m &= (1u << (x1 * h & 31)) - 1;
 			if (z == x0 * h >> 5) m &= NONE << (x0 * h & 31);
-			v = 0; for (uint32_t j = 0; j < nAdd; j++) v |= ~peek(add + j, z);
+			v = fresh; for (uint32_t j = 0; j < nAdd; j++) v |= ~peek(add + j, z);
 			for (uint32_t j = 0; j < nDel; j++) v |= peek(del + j, z);
 			m &= v; for (uint32_t j = 0; j < nNone && m; j++) m &= ~peek(none + j, z);
 			if (m) return 0;
@@ -617,7 +620,7 @@ static int tryApply(const uint32_t *rule, Known *k, Stuck *s) { // Rule.tryApply
 		}
 	}
 	arenaTop = mark; queueCommands(r); k->tried = then;
-	if (res) return CHANGED;
+	if (res) { if ((k->first & (SINGLE | NOISY)) == SINGLE) k->still = now; return CHANGED; } // doing the same to single cells again changes nothing
 	if (k->first & NOISY) return NOISY;
 	k->still = now; return 0;
 }
@@ -747,7 +750,7 @@ static int resolveMovements(uint8_t *ban, int dry) { // resolveMovements
 					if (movOf(i, l) & fx[2]) { if (fx[3] >> 31) addFx((int)t, fx[0], fx[3], FX_MOVE, dir); else addSeed(seedsMove, &nMove, fx[3]); }
 				}
 				if (t != i) for (uint32_t w = 0; w < so; w++) { uint32_t e = c[w] & lm[w]; if (e) { setWord(i, w, c[w] & ~lm[w]); setWord(t, w, tc[w] | e); } }
-				if (!dry) { newMoved[t * NL + l] = (uint8_t)dir; anyNew = 1; if (fresh->n < 64) fresh->at[fresh->n] = t * NL + l; if (fresh->n < 65) fresh->n++; }
+				if (!dry && newMoved) { newMoved[t * NL + l] = (uint8_t)dir; anyNew = 1; if (fresh->n < 64) fresh->at[fresh->n] = t * NL + l; if (fresh->n < 65) fresh->n++; }
 				mm[l >> 2] &= ~(dir << ((l & 3) * 8)); moved = 1; held = 0;
 			}
 			for (uint32_t w = 0; w < sm; w++) if (mm[w] != c[so + w]) setWord(i, so + w, mm[w]);
