@@ -88,7 +88,7 @@ button,select,input,textarea{font:inherit;color:inherit}
  <li><h3>Draw the sprites</h3><p>The store does not take AI-made art, so every sprite must be yours. Start with the ones on the first level. <a href="#draw">Draw here</a>, and the game above changes as you draw.</p></li>
  <li><h3>Write the words</h3><p>The same rule covers text. Check each title, message and menu line, and rewrite any you did not write yourself. <a href="#write">Words are here</a>.</p></li>
  <li><h3>Tell me who made the original art, sounds and words</h3><p>If AI helped make any sprite, sound or line in Charmroach or SokoBam, the store needs that replaced or left out.</p></li>
- <li><h3>Try it on a real Playdate</h3><p>Speed and sound still need a check on the device. Allow downloads on this page, get the <a href="#files">Playdate file</a>, upload it at play.date, and tell me what feels slow or wrong.</p></li>
+ <li><h3>Find someone with a Playdate</h3><p>The store expects a test on the device, and speed and sound have only been checked on a computer. Allow downloads on this page, get the <a href="#files">Playdate file</a> and pass it to a tester, who uploads it at play.date. Ask them what feels slow or sounds wrong.</p></li>
  <li><h3>Check the things only colour told apart</h3><p>In black and white some objects need a new shape or pattern from you. In Charmroach: the four Dark overlays, and whether the floor should be white, as now, or dark. In SokoBam: Slag and Wood, the three Explosions, the three Relays, and Firework, Player and Wall.</p></li>
  <li><h3>Shorten one menu line</h3><p>The Playdate menu cuts off "exit to title screen". Pick shorter words <a href="#write">here</a>.</p></li>
  <li><h3>Say yes to a new repository</h3><p>The converter should live in its own one so other makers can use it. It is on a branch of PuzzleScriptNext for now. Tell me a name, or let me pick.</p></li>
@@ -109,10 +109,10 @@ button,select,input,textarea{font:inherit;color:inherit}
 <div class="words" id="words"></div></div></section>
 
 <section class="band" id="done"><div class="in"><h2>Where it stands</h2><div class="res" id="res">
-<div><b>123 of 125</b><p>open example games play exactly like the original in tests of up to 2,000 random moves each. So do Charmroach and SokoBam. The other two do not work in PuzzleScript Next itself. The goal is 120 of all 155.</p></div>
-<div><b>20,000 moves</b><p>is the test each game must pass. 72 open games have passed it so far, with no difference found. The rest are running now.</p></div>
-<div><b>30 games</b><p>are sealed away and will be tried once, at the end, as a fair test.</p></div>
-<div><b>1 game too slow</b><p>of the 126 timed: Selene's Labyrinth, at about 80 to 105 ms on every move. The limit is 50 ms. Three more come within 5 ms of it: Color Ban, w3rds and Enigmash. Charmroach's slowest move is about 10 ms and SokoBam's about 4. These are estimates from an emulated Playdate chip, not timings on a real device.</p></div>
+<div><b>153 of 155</b><p>example games convert without hand work and play exactly like the original. The goal was 120. The other two do not work in PuzzleScript Next itself: one has no playable levels and one does not compile.</p></div>
+<div><b>20,000 moves</b><p>Each of the 153 games, Charmroach and SokoBam matched the original after every one of 20,000 random moves. No difference was found.</p></div>
+<div><b>30 sealed games</b><p>were kept back for one final test, and all 30 passed first time. One slip: a text search during the speed work also ran over their files. It showed only a total that left them out, and nothing was built from it.</p></div>
+<div><b>2 games over 50 ms</b><p>Selene's Labyrinth is too slow on every move, at about 80 to 105 ms. Kishoutenketsu went over on one move in 2,000, at about 164 ms. Color Ban, w3rds and Enigmash come within 5 ms of the limit. Charmroach's slowest move is about 10 ms and SokoBam's about 4. These are estimates from an emulated Playdate chip, not timings on a real device.</p></div>
 <div><b>Simulator</b><p>Both your games run in Panic's own Playdate Simulator, with undo, the system menu, and saves that bring back the same board. The crank takes moves back and sound plays.</p></div>
 <div><b>Store check</b><p>Saving, a title screen, a clear start and text at the size the store advises are in place. Still open: your art and words, launcher pictures, and a test on a real Playdate, which the store expects.</p></div>
 </div>

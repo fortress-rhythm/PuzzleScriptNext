@@ -49,4 +49,4 @@ Custom fonts, web pictures, sprites drawn by code, colours changed by rules, `mo
     node tests/check.js --open --moves 20000    # same random moves in the original and here, boards compared after each
     node tests/saves.js; node tests/ui.js; node tests/art.js; node tests/page.js
 
-`tests/holdout.txt` lists 30 example games kept back for one final test. Do not use them while building.
+`tests/holdout.txt` lists 30 example games that were kept back for one final test (`--holdout`). All 30 passed it on 30 December 2026, at commit ed777c2. They have been used now, so a later blind test needs new games.
