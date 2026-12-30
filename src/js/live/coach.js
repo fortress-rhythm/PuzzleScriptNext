@@ -546,7 +546,7 @@ var LiveCoach = (function () {
 			if (stay.length) said.push({ s: list(stay.slice(0, 3).map(the)) + ' can\'t move', n: 1 });
 			turn.groups.filter(g => g.late).forEach(add);
 			// a rule that worked several times: only the first time that did harm
-			for (const l of new Set(said.filter(y => y.bad).map(y => y.line))) { const one = said.find(y => y.bad && y.line === l); if (/in place of/.test(one.s) || said.some(y => y.line === l && y.s !== one.s)) one.n = 1; said = said.filter(y => y.line !== l || y === one); }
+			for (const l of new Set(said.filter(y => y.bad).map(y => y.line))) { const one = said.find(y => y.bad && y.line === l); if (said.find(y => y.line === l) !== one) one.s = one.s.replace(/^(line \d+) /, '$1 works again and '); if (/in place of/.test(one.s) || said.some(y => y.line === l && y.s !== one.s)) one.n = 1; said = said.filter(y => y.line !== l || y === one); }
 			let room = 3 - said.filter(y => y.key || y.bad).slice(0, 3).length; const shown = said.filter(y => y.key || y.bad || room-- > 0).slice(0, 3);
 			const parts = shown.map(y => y.s + (y.n > 1 ? ' (' + y.n + ' times)' : ''));
 			story.push((turn.key ? cap(press(turn.key)) : 'Another turn') + ': ' + (parts.length ? parts.join('; ') + (said.length > 3 ? '; and more' : '') : 'nothing happens') + '.');
@@ -637,22 +637,24 @@ var LiveCoach = (function () {
 			return L(k) + ' doesn\'t ask whether ' + a(x) + ' is in that square. ' + (y === x ? '' : cap(y) + ' and ' + x + ' are on the same line of COLLISIONLAYERS, so when one comes, the other goes. ') + (g ? 'It says "no ' + g.n + '", but ' + x + ' isn\'t in the list ' + g.n + '.' : 'With "no ' + x + '" in that square on the left, the rule leaves it alone.');
 		};
 		const player = lookFor(w.player) || [];
+		// A rule without the word Background. Where it stood on the left, "no" and a thing may be needed: as few as will do.
+		const without = (x, id) => {
+			const out = [], y = copy(x), bg = z => low(z.n) === 'background', spots = x.L.flatMap((p, m) => p.map((cell, n) => cell && cell.some(bg) ? [m, n] : null)).filter(Boolean);
+			for (const side of [y.L, y.R]) for (const p of side) p.forEach((cell, n) => { if (cell) p[n] = cell.filter(z => !bg(z)); });
+			const solid = w.things.filter(n => objOf(n) && layerOf(objOf(n).id) === layerOf(id === undefined ? player[0] : id)), sets = [[]].concat(solid.map(n => [n]), solid.flatMap((n, m) => solid.slice(m + 1).map(o => [n, o])), solid.length > 2 ? [solid] : []);
+			for (const l of sets) { const z = copy(y); for (const [m, n] of spots) for (const o of l) if (!z.L[m][n].some(u => low(u.n) === low(o))) z.L[m][n].push({ m: 'no', n: o }); const code = writeRule(z); if (!out.includes(code)) out.push(code); }
+			return out;
+		};
 		// The two pictures are the same, and still something differs: the Background is gone from a square.
 		const base_ = ids.find(id => low(state.idDict[id]) === 'background');
 		if (want && !off2.length && base_ !== undefined) {
 			const bare_ = [...Array(N).keys()].filter(q => has(want, q, base_) && !has(t.end, q, base_));
 			let k, at = bare_[0]; for (const [n, l] of fired) for (const f of l) for (const x of f.h.was) if (k === undefined && bare_.includes(x.c) && bit(x.o, base_) && !bit(x.o2, base_)) { k = srcOf(n); at = x.c; }
 			if (at !== undefined) {
-				const in_ = inSquare(t.end, at), r = k === undefined ? null : ruleOf(k), back_ = z => low(z.n) === 'background', ways = [];
-				const without = x => { const y = copy(x); for (const side of [y.L, y.R]) for (const p of side) p.forEach((cell, i) => { if (cell) p[i] = cell.filter(z => !back_(z)); }); return y; };
-				if (r) {
-					// where the word stood, "no" and a thing may be needed: as few as will do
-					const plain_ = without(r), spots = r.L.flatMap((p, x) => p.map((cell, y) => cell && cell.some(back_) ? [x, y] : null)).filter(Boolean), solid = [...new Set(w.things.filter(n => objOf(n) && layerOf(objOf(n).id) === layerOf((in_[0] === undefined ? player[0] : in_[0]))))], sets = [[]].concat(solid.map(n => [n]), solid.flatMap((n, i) => solid.slice(i + 1).map(m => [n, m])), solid.length > 2 ? [solid] : []);
-					for (const l of sets) { const y = copy(plain_); for (const [x, z] of spots) for (const n of l) if (!y.L[x][z].some(u => low(u.n) === low(n))) y.L[x][z].push({ m: 'no', n }); ways.push(writeRule(y)); }
-				}
+				const in_ = inSquare(t.end, at), r = k === undefined ? null : ruleOf(k), ways = r ? without(r, in_[0]) : [];
 				const u = tellIt('The two pictures look the same, but ' + (k === undefined ? 'the Background is gone from ' : 'line ' + (k + 1) + ' takes the Background away from ') + (in_.length ? 'the square with ' + list(in_.map(id => the(label(id)))) + '.' : 'the empty square at ' + spot(at) + '.'));
 				mark('got', at); mark('expect', at); for (const m of u.say.marks) if (m.board === 'got') m.what += ', without Background';
-				return Object.assign(u, { line: k === undefined ? null : k + 1, fact: 'picture', ways: [...new Set(ways)], second: 'Background has to stay in every square, or the game shows a hole there. You never have to write it: leave the word out on both sides' + (k === undefined ? ' of your rules' : ' of line ' + (k + 1)) + '. A square with nothing else in it stays blank between the |.' });
+				return Object.assign(u, { line: k === undefined ? null : k + 1, fact: 'picture', ways, second: 'Background has to stay in every square, or the game shows a hole there. You never have to write it: leave the word out on both sides' + (k === undefined ? ' of your rules' : ' of line ' + (k + 1)) + '. A square with nothing else in it stays blank between the |.' });
 			}
 		}
 		// A rule that writes things one square on and leaves a sign in front of them too: they go twice, or the rule fits again on what it made.
@@ -670,7 +672,7 @@ var LiveCoach = (function () {
 			} }));
 			if (!on.length || !on.some(o => pairs.some(([id, p, q]) => id === o.id && over(id, p, q)))) continue;
 			for (const p of back_.R) p.forEach((c, y) => { if (c) p[y] = c.filter(at => at && low(at.n) !== 'background'); });
-			twice = { k, on, again: l.filter(g => g.turn === f.turn).length > 1, ways: [writeRule(bare_), writeRule(back_)] };
+			twice = { k, on, again: l.filter(g => g.turn === f.turn).length > 1, ways: [writeRule(bare_), writeRule(back_)].concat(/\bbackground\b/i.test(lines[k].code) ? without(bare_, on[0].id) : []) };
 		}
 		// ---- a rule that spoils it ----
 		const named = (n, q, O) => { const id = objOf(n) || !w.props.has(low(n)) || !(q >= 0) ? undefined : (lookFor(n) || []).find(z => has(O, q, z)); return id === undefined || player.includes(id) && low(label(id)) === low(n) ? 'the ' + n : 'the ' + label(id) + ' (' + a(n) + ')'; };
