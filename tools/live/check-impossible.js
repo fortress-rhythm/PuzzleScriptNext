@@ -1,6 +1,8 @@
 // Looks for the worst mistake the solver can make: calling a level impossible that can be won.
 //   node tools/live/check-impossible.js [--minutes 5 | --cases 2000] [--seed 1] [--solver file] [--kind made|used|shortcuts|lucky|small|dev] [--save dir]
 //   node tools/live/check-impossible.js --files a.txt b.txt ...      only the levels of these games
+//   Every run first checks the games in impossible-cases/: each once got a wrong answer from some version.
+//   node tools/live/check-impossible.js --one-key [--minutes 2]      boards without a player: does every key do the same?
 //   node tools/live/check-impossible.js --self-test                  puts known mistakes into the solver, one at a time: is each found? [--fault text]
 //
 // It makes many small levels: made-up games with random rules, small hand-written games, and
@@ -565,12 +567,13 @@ function plantSupply(s) {
 const swap = (s, [a, b]) => { if (s.split(a).length !== 2) throw new Error('the solver has changed: can\'t find once: ' + a.trim().slice(0, 70)); return s.replace(a, () => b); };
 const FAULTS = {
 	'counting pieces, as first written': plantSupply,
-	'too few targets, though more can be made': s => swap(s, ['!gainsClass(info, w.b) && nA > count(w.b)', 'nA > count(w.b)']),
+	'too few targets, though more can be made': s => swap(s, ['!gainsClass(info, w.b, g) && nA > bits(w.b)', 'nA > bits(w.b)']),
 	'goal pieces that go away are not noticed': s => swap(s, ['function losesClass(info, mask) {', 'function losesClass(info, mask) { return false;']),
 	'what a rule forbids seems not to matter': s => swap(s, ['orInto(matter, c.missing);', '']),
 	'marks nothing reads never keep a turn going': s => swap(s, ['|| !(again || g.once), commands', '|| true, commands']),
-	'luck is not noticed': s => swap(s, ['return !this.avoid && this.info.exact && !(this.random.draws && this.info.chancy)', 'return !this.avoid && this.info.exact']),
+	'luck is not noticed': s => swap(s, ['&& this.info.exact && !(this.random.draws && this.info.chancy)', '&& this.info.exact']),
 	'the last input is never tried': s => swap(s, ['for (let m = first; m < inputs.length; m++) {', 'for (let m = first; m < inputs.length - 1; m++) {']),
+	'a joined piece seems never to change': s => swap(s, ['if (meets(k.mask, varying)) add(varying, k.to);', ';']),
 	'every win is called the shortest': s => swap(s, ['shortest: !!this.shortest', 'shortest: true']),
 	'some clicks left out for good': s => swap(s, ['return tests.some(t => {', 'return i % 3 !== 1 && tests.some(t => {']),
 };
@@ -600,21 +603,64 @@ if (flag('self-test')) {
 			const f = failures[0]; seed = at; failures = []; hunt(honest, { cases: f.case + 1, quiet: true, stopAt: 1, kind: arg('kind') });
 			if (!failures.length || failures[0].case !== f.case) found = f;
 		}
+		if (!found) {
+			// The hunt can miss a rare one that a saved game shows every time.
+			const f = fs.readdirSync(path.join(__dirname, 'impossible-cases')).find(f => { const g = load(fs.readFileSync(path.join(__dirname, 'impossible-cases', f), 'utf8')), p = FastEngine.compile(g.state), ask = L => g.levels.some(l => check(L, g, p, l, 3, true)); return ask(LiveSolver) && !ask(honest); });
+			if (f) { console.log('found       ', name, '- not by the hunt, but by the saved game', f); continue; }
+		}
 		console.log(found ? 'found       ' : 'MISSED      ', name, '-', found ? `after ${tally.games} games, ${((Date.now() - t) / 1000).toFixed(0)} s: ${found.bad.kind} (${found.from})` : `${tally.games} games`);
 		if (!found) missed++;
 	}
 	process.exit(missed ? 1 : 0);
 }
 const LiveSolver = build(source, file);
-if (flag('files')) {
-	for (const f of process.argv.slice(process.argv.indexOf('--files') + 1).filter(a => a.endsWith('.txt'))) {
+function checkFiles(files) {
+	for (const f of files) {
 		const g = load(fs.readFileSync(f, 'utf8'));
 		if (!g) { console.log(path.basename(f), 'does not compile'); process.exitCode = 1; continue; }
 		const p = FastEngine.compile(g.state), bad = g.levels.map(l => check(LiveSolver, g, p, l, 3)).filter(Boolean);
 		console.log(path.basename(f), bad.length ? 'WRONG ' + bad.map(b => b.kind + ': ' + b.text).join('; ') : 'right');
 		failures.push(...bad);
 	}
-} else {
+}
+const CASES = path.join(__dirname, 'impossible-cases');
+checkFiles(fs.readdirSync(CASES).filter(f => f.endsWith('.txt')).sort().map(f => path.join(CASES, f)));
+if (flag('one-key')) {
+	// The solver tries only one key when no player is on the board. Is it so, on the original engine, that every key does the same then?
+	seed = +arg('seed', 1) | 0;
+	const end = Date.now() + +arg('minutes', 2) * 60000;
+	let boards = 0, acted = 0, changed = 0, wrong = 0;
+	while (Date.now() < end) {
+		const kind = pick(['made', 'used', 'shortcuts', 'lucky', 'dev', 'dev']);
+		let spec = null, g;
+		if (kind === 'dev') { const G = devGame(); if (!G) continue; g = G.g; } else {
+			spec = kind === 'made' ? madeUp() : kind === 'used' ? usedUp() : kind === 'shortcuts' ? shortcuts() : lucky();
+			g = load(text(spec));
+			if (!g) continue;
+		}
+		const player = LiveSolver.readGame(g.state).player, S = player.length, keys = g.program.inputs;
+		for (let k = 0; k < 8; k++) {
+			const l = spec ? throwBoard(g, spec) : devBoard(g), b = g.program.board(l.width, l.height), from = l.objects.map((v, i) => v & ~player[i % S]), seen = new Set(), s0 = rnd(1e9);
+			for (const d of keys) {
+				let x = s0 | 1;
+				b.setRandom(() => { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; return (x >>> 0) / 4294967296; });
+				b.load(from);
+				const f1 = b.turn(d), o1 = b.objects.join();
+				b.load(from);
+				const f2 = b.move(d);
+				seen.add([f1, o1, f2, b.objects.join()].join('|'));
+				if (o1 !== from.join()) changed++;
+				acted++;
+			}
+			boards++;
+			if (seen.size > 1) { wrong++; if (wrong < 4) console.log('KEYS DIFFER', spec ? 'made up: ' + spec.rules.join(' ; ') : 'dev game'); }
+		}
+	}
+	console.log(`${boards} boards without a player, ${acted} keys pressed, ${changed} of them changed the board; keys that differ: ${wrong} boards`);
+	process.exit(wrong || failures.length ? 1 : 0);
+}
+if (flag('files')) checkFiles(process.argv.slice(process.argv.indexOf('--files') + 1).filter(a => a.endsWith('.txt')));
+else {
 	seed = +arg('seed', 1) | 0;
 	const minutes = arg('minutes'), cases = arg('cases');
 	hunt(LiveSolver, { minutes: minutes ? +minutes : Infinity, cases: cases ? +cases : minutes ? Infinity : 2000, kind: arg('kind'), stopAt: +arg('stop-at', 40) });

@@ -1,0 +1,69 @@
+title t
+
+========
+OBJECTS
+========
+
+Background .
+Black
+
+Wall #
+Brown
+
+Player P
+White
+
+O o
+Red
+
+U u
+Blue
+
+W w
+Green
+
+X x
+Pink
+
+Y y
+Yellow
+
+ClickDrop
+Gray
+
+=======
+LEGEND
+=======
+Pc = O or U
+
+=======
+SOUNDS
+=======
+
+================
+COLLISIONLAYERS
+================
+
+Background
+X, Y
+Player, Wall, O, U, W, ClickDrop
+
+======
+RULES
+======
+
+[ > Player | O ] -> [ Player | random Pc ]
+
+==============
+WINCONDITIONS
+==============
+
+All O on X
+
+=======
+LEVELS
+=======
+
+####
+#Po#
+####

@@ -1,0 +1,91 @@
+title made
+
+========
+OBJECTS
+========
+
+Background .
+Black
+
+Player p
+White
+
+Hero h
+Orange
+
+Wall w
+Brown
+
+A a
+Red
+
+B b
+Blue
+
+C c
+Pink
+
+T t
+Green
+
+U u
+Yellow
+
+M m
+Gray
+
+N n
+Purple
+
+Tap x
+DarkBlue
+
+Lift y
+DarkRed
+
+Pull z
+DarkGreen
+
+
+========
+LEGEND
+========
+
+You = Player or Hero
+Piece = A or B
+Loose = A or B or C
+Spot = T or U
+
+========
+SOUNDS
+========
+
+
+========
+COLLISIONLAYERS
+========
+
+Background
+T, U
+Player, Hero, Wall, A, B, C
+M, N
+Tap, Lift, Pull
+
+========
+RULES
+========
+
+[ action You | no Loose no Wall no You ] -> [ You | C ]
+
+========
+WINCONDITIONS
+========
+
+All U on Loose
+
+========
+LEVELS
+========
+
+b.
+up

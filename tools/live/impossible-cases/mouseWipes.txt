@@ -1,0 +1,69 @@
+title t
+mouse_left ClickDrop
+========
+OBJECTS
+========
+
+Background .
+Black
+
+Wall #
+Brown
+
+Player P
+White
+
+O o
+Red
+
+U u
+Blue
+
+W w
+Green
+
+X x
+Pink
+
+Y y
+Yellow
+
+ClickDrop
+Gray
+
+=======
+LEGEND
+=======
+
+=======
+SOUNDS
+=======
+
+================
+COLLISIONLAYERS
+================
+
+Background
+X, Y
+Player, Wall, O, U, W, ClickDrop
+
+======
+RULES
+======
+
+[ ClickDrop ] -> [ ]
+
+==============
+WINCONDITIONS
+==============
+
+All O on X
+
+=======
+LEVELS
+=======
+
+#####
+#Pox#
+#.o.#
+#####

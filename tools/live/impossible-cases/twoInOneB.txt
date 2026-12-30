@@ -1,0 +1,71 @@
+title t
+
+========
+OBJECTS
+========
+
+Background .
+Black
+
+Wall #
+Brown
+
+Player P
+White
+
+O o
+Red
+
+U u
+Blue
+
+W w
+Green
+
+X x
+Pink
+
+Y y
+Yellow
+
+ClickDrop
+Gray
+
+=======
+LEGEND
+=======
+T = U or W
+Q = U and W and X
+
+=======
+SOUNDS
+=======
+
+================
+COLLISIONLAYERS
+================
+
+Background
+X, Y
+Player, Wall, U, O, ClickDrop
+W
+
+======
+RULES
+======
+
+[ > Player | U ] -> [ > Player | > U ]
+
+==============
+WINCONDITIONS
+==============
+
+All X on T
+
+=======
+LEVELS
+=======
+
+#######
+#PQx..#
+#######
