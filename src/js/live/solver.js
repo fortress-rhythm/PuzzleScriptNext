@@ -94,6 +94,8 @@ var LiveSolver = (function () {
 				up: 'mouse_up' in meta ? state.lmbupID : undefined, rup: 'mouse_rup' in meta ? state.rmbupID : undefined,
 				drag: 'mouse_drag' in meta ? state.dragID : undefined, rdrag: 'mouse_rdrag' in meta ? state.rdragID : undefined, clicks: !!meta.mouse_clicks },
 		};
+		g.anyMouse = g.mouse.clicks || Object.values(g.mouse).some(v => typeof v === 'number');
+		g.loops = [state.loopPoint, state.lateLoopPoint].some(l => l && Object.keys(l).some(k => l[k] >= 0));
 		gameCache.set(state, g);
 		return g;
 	}
@@ -269,7 +271,7 @@ var LiveSolver = (function () {
 		for (const k of kinds.values()) if (meets(k.mask, varying)) add(varying, k.to);
 		const dropped = minus(and(varying, possible), matter);
 		return { possible, varying, movers, gone, made, matter, live: live1, used: [...used], again, alike: [...kinds.values()], chancy, swaps: swaps.size,
-			exact: (isEmpty(dropped) && ![...kinds.values()].some(k => meets(k.mask, varying) || has(varying, k.to))) || !(again || g.once), commands: new Set([].concat(...live1.map(r => r.commands))) };
+			exact: ((isEmpty(dropped) && ![...kinds.values()].some(k => meets(k.mask, varying) || has(varying, k.to))) || !(again || g.once)) && !(g.loops && live1.some(r => !used.has(r) && r.cells.some(c => c.writes))), commands: new Set([].concat(...live1.map(r => r.commands))) };
 	}
 
 	// The game with only the rules that can matter in this level: the same
@@ -1574,7 +1576,9 @@ var LiveSolver = (function () {
 				}
 				this.first = new Int32Array(this.board.objects);
 				info = this.info = readLevel(g, this.first, program.inputs, plain);
-				no = quickNo(g, info, this.first);
+				// Another draw at the start, or R from a checkpoint, may begin elsewhere.
+				this.unsure = this.random.draws > 0;
+				no = this.unsure ? null : quickNo(g, info, this.first);
 				if (no) { this.finish('impossible', no); return; }
 			}
 			if (!this.inputs.length) { this.finish('impossible', 'no-moves'); return; }
@@ -1585,6 +1589,7 @@ var LiveSolver = (function () {
 			if (this.normal) this.normal(this.start);
 			const base = this.start.map((v, i) => v & ~info.varying[i % S]);
 			this.packer = makePacker(g, info, base, this.start);
+			this.clock = 'runtime_metadata_twiddling' in g.meta && info.commands.has('realtime_interval');
 			this.guide = makeGuide(g, info, base, this.start, level.width, level.height);
 			this.changing = info.varying.slice();
 			for (const k in g.mouse) if (typeof g.mouse[k] === 'number') this.changing[g.mouse[k] >> 5] &= ~(1 << (g.mouse[k] & 31));
@@ -1716,7 +1721,7 @@ var LiveSolver = (function () {
 		// Has every outcome of every move been looked at, with nothing guessed?
 		// Not with the mouse: clicks can do things the shortcuts taken here do not know of.
 		exact() {
-			return !this.hasMouse && !this.avoid && this.info.exact && !(this.random.draws && this.info.chancy) && !(this.seen & (F.GOTO | F.LINK | F.LOOPED))
+			return !this.hasMouse && !this.unsure && !this.clock && !this.g.anyMouse && !(this.g.startTick && (this.seen & F.CHECKPOINT)) && !this.avoid && this.info.exact && !(this.random.draws && this.info.chancy) && !(this.seen & (F.GOTO | F.LINK | F.LOOPED))
 				&& !((this.seen & F.RESTART) && (this.seen & F.CHECKPOINT));
 		}
 		finish(status, reason, shortest) { this.finished = true; this.status = status; this.reason = reason || undefined; this.shortest = !!shortest; }
