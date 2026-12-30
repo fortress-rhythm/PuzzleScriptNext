@@ -21,6 +21,8 @@
 //   marks: the one or two things or squares the lead speaks of, on each board where they are. None when there is no such square.
 //   row and col count from 1 in the check's map. what: a thing's name, or what is in that square.
 //   'got' is the board as the student's rules leave it. hints[0] says the same in one piece of plain text.
+// why 'picture': the board looks right, and still the rule took the Background out of a square. why 'twice': it writes things in
+//   their new squares and leaves a sign in front of them as well.
 // hints has only one when there is nothing useful to add.
 // about: { name, map, keys, expect }: the check it talks about, always the first one that fails (own checks, then extra).
 // null: nothing to say (not an exercise, all done, or doesn't compile).
@@ -578,8 +580,11 @@ var LiveCoach = (function () {
 			if (all.length) { off_ = all[0]; wrong.push(spot(off_) + ' has ' + things(inSquare(t.end, off_)) + ', and should have ' + things(inSquare(want, off_))); }
 		}
 		const ending = wrong.length ? 'At the end ' + list(wrong) + '.' : '';
+		// a ? in the picture: something that has no letter, or things that have none together. Say what it is.
+		const letters = new Set(); for (const g in state.glyphDict) if (g.length === 1) letters.add(ids.filter(id => state.glyphDict[g].includes(id) && low(state.idDict[id]) !== 'background').join());
+		const odd = [...new Set(off2.map(e => e[1]))].find(q => !letters.has(ids.filter(id => has(t.end, q, id) && low(state.idDict[id]) !== 'background').join())), query = odd === undefined ? '' : 'The ? at ' + spot(odd) + ' is ' + things(inSquare(t.end, odd)) + (inSquare(t.end, odd).length > 1 ? ' in one square.' : '.');
 		// the first hint, in one piece and in parts
-		const tellIt = (lead, more) => { const steps = stepsOf().slice(more ? -3 : 0).concat(more || []); return { say: { lead, steps, marks }, first: about + ': ' + lead + ' ' + steps.join(' ') + (ending ? ' ' + ending : '') }; };
+		const tellIt = (lead, more) => { const steps = stepsOf().slice(more ? -3 : 0).concat(more || []); if (query && steps.length < 4) steps.push(query); return { say: { lead, steps, marks }, first: about + ': ' + lead + ' ' + steps.join(' ') + (ending ? ' ' + ending : '') }; };
 		// too much or too little? -1: something should have moved and didn't, 1: something moved and shouldn't have
 		const much = pairs.some(([id, p, q]) => has(cells, q, id)) ? 1 : pairs.some(([id, p]) => has(cells, p, id)) ? -1 : 0;
 		// it went the right way, but too far: [how far it went, how far it should go]
@@ -632,6 +637,24 @@ var LiveCoach = (function () {
 			return L(k) + ' doesn\'t ask whether ' + a(x) + ' is in that square. ' + (y === x ? '' : cap(y) + ' and ' + x + ' are on the same line of COLLISIONLAYERS, so when one comes, the other goes. ') + (g ? 'It says "no ' + g.n + '", but ' + x + ' isn\'t in the list ' + g.n + '.' : 'With "no ' + x + '" in that square on the left, the rule leaves it alone.');
 		};
 		const player = lookFor(w.player) || [];
+		// The two pictures are the same, and still something differs: the Background is gone from a square.
+		const base_ = ids.find(id => low(state.idDict[id]) === 'background');
+		if (want && !off2.length && base_ !== undefined) {
+			const bare_ = [...Array(N).keys()].filter(q => has(want, q, base_) && !has(t.end, q, base_));
+			let k, at = bare_[0]; for (const [n, l] of fired) for (const f of l) for (const x of f.h.was) if (k === undefined && bare_.includes(x.c) && bit(x.o, base_) && !bit(x.o2, base_)) { k = srcOf(n); at = x.c; }
+			if (at !== undefined) {
+				const in_ = inSquare(t.end, at), r = k === undefined ? null : ruleOf(k), back_ = z => low(z.n) === 'background', ways = [];
+				const without = x => { const y = copy(x); for (const side of [y.L, y.R]) for (const p of side) p.forEach((cell, i) => { if (cell) p[i] = cell.filter(z => !back_(z)); }); return y; };
+				if (r) {
+					// where the word stood, "no" and a thing may be needed: as few as will do
+					const plain_ = without(r), spots = r.L.flatMap((p, x) => p.map((cell, y) => cell && cell.some(back_) ? [x, y] : null)).filter(Boolean), solid = [...new Set(w.things.filter(n => objOf(n) && layerOf(objOf(n).id) === layerOf((in_[0] === undefined ? player[0] : in_[0]))))], sets = [[]].concat(solid.map(n => [n]), solid.flatMap((n, i) => solid.slice(i + 1).map(m => [n, m])), solid.length > 2 ? [solid] : []);
+					for (const l of sets) { const y = copy(plain_); for (const [x, z] of spots) for (const n of l) if (!y.L[x][z].some(u => low(u.n) === low(n))) y.L[x][z].push({ m: 'no', n }); ways.push(writeRule(y)); }
+				}
+				const u = tellIt('The two pictures look the same, but ' + (k === undefined ? 'the Background is gone from ' : 'line ' + (k + 1) + ' takes the Background away from ') + (in_.length ? 'the square with ' + list(in_.map(id => the(label(id)))) + '.' : 'the empty square at ' + spot(at) + '.'));
+				mark('got', at); mark('expect', at); for (const m of u.say.marks) if (m.board === 'got') m.what += ', without Background';
+				return Object.assign(u, { line: k === undefined ? null : k + 1, fact: 'picture', ways: [...new Set(ways)], second: 'Background has to stay in every square, or the game shows a hole there. You never have to write it: leave the word out on both sides' + (k === undefined ? ' of your rules' : ' of line ' + (k + 1)) + '. A square with nothing else in it stays blank between the |.' });
+			}
+		}
 		// A rule that writes things one square on and leaves a sign in front of them too: they go twice, or the rule fits again on what it made.
 		let twice = null;
 		for (const [n, l] of fired) for (const f of l) {
@@ -1183,7 +1206,12 @@ var LiveCoach = (function () {
 	function* steps(source, options) {
 		const seen = {}, r = yield* judge(source, options, seen);
 		// what was worked out for the student's own lines may only be so because that one is gone
-		if (r && seen.gone && r.why !== 'given' && r.why !== 'twice') r.hints = [r.hints[0], seen.gone];
+		if (r && seen.gone && !/^(given|twice|picture)$/.test(r.why)) r.hints = [r.hints[0], seen.gone];
+		// Background on its own in a square on the left side: meant as an empty square, and it isn't
+		if (r && r.line && r.hints[1] && !/Background/.test(r.hints[1]) && r.why !== 'given') {
+			const x = readRule(seen.all.lines[r.line - 1].code);
+			if (seen.all.lines[r.line - 1].section === 'rules' && x && x.L.flat().some(c => c && c.length === 1 && c[0].m !== 'no' && low(c[0].n) === 'background')) r.hints[1] = 'Background is in every square, also under a ' + (seen.all.k.w.wall || seen.all.k.w.player) + ', so it doesn\'t ask for an empty one. For that, write "no" and what mustn\'t be there. ' + r.hints[1];
+		}
 		return r;
 	}
 	function* judge(source, options, seen) {
@@ -1212,7 +1240,7 @@ var LiveCoach = (function () {
 		}
 		yield;
 		// what is known for sure beats a guess of another kind
-		const KIN = { twice: /^$/, late: /^late/, swap: /^(order|swap|plus)/, again: /^cmd/, crowd: /^(atom\+|group)/, floor: /^(atom\+|group)/, erased: /^(atom|name|move|place|group|flip)/, stuck: /^(name|group|cell)/, halted: /^(move|name|atom|group|way)/, later: /^(order|swap|name|drop)/, taken: /^(move|atom|order|swap|drop)/, behind: /^(late|move|atom|place|name)/, loop: /./ };
+		const KIN = { twice: /^$/, picture: /^$/, late: /^late/, swap: /^(order|swap|plus)/, again: /^cmd/, crowd: /^(atom\+|group)/, floor: /^(atom\+|group)/, erased: /^(atom|name|move|place|group|flip)/, stuck: /^(name|group|cell)/, halted: /^(move|name|atom|group|way)/, later: /^(order|swap|name|drop)/, taken: /^(move|atom|order|swap|drop)/, behind: /^(late|move|atom|place|name)/, loop: /./ };
 		const odds = seen.odds, clash = !!t && !!t.fact && !!odds && !KIN[t.fact].test(odds.change) || !!t && !!odds && odds.change === 'atom+' && /have to be there|has to be there/.test(r ? r.hints[1] : ''), acts = l => !!t && t.acts.includes(l - 1);
 		// the first hint in parts, for the kinds that aren't a trace
 		const dress = r => {
@@ -1236,11 +1264,14 @@ var LiveCoach = (function () {
 			else r.say = { lead: 'A rule is still missing for this.', steps: [], marks: [] };
 			r.hints[0] = 'In the check "' + c.name + '": ' + [r.say.lead].concat(r.say.steps).join(' ');
 		};
-		if (t && t.fact === 'twice') {
-			const i = t.line - 1, good = t.ways.find(x => { b.tried++; const v = b.run(apply(lines, { set: [[i, x]] })); return v && v.passed === drill.cases.length; });
-			if (good) return { id: drill.id, kind: 'line', line: t.line, about, say: t.say, hints: [t.first, t.second], before: lines[i].text.trim(), after: good, afterKind: 'line', all: true, why: 'twice', sure: 1, begun: k.begun, work: b.tried };
+		const firm = !!t && (t.fact === 'twice' || t.fact === 'picture');
+		if (firm && t.line) {
+			const i = t.line - 1, runs = t.ways.map(x => { b.tried++; return [x, b.run(apply(lines, { set: [[i, x]] }))]; }).filter(x => x[1]), good = runs.find(([, v]) => v.passed === drill.cases.length), some = runs.find(([, v]) => v.pass[at] && v.pass.every((p, n) => p || !base.pass[n]));
+			const no_ = t.fact === 'picture' && (good || some) && (good || some)[0] !== t.ways[0]; if (no_) t.second += ' Then say with "no" what mustn\'t be there already.';
+			if (good) return { id: drill.id, kind: 'line', line: t.line, about, say: t.say, hints: [t.first, t.second], before: lines[i].text.trim(), after: good[0], afterKind: 'line', all: true, why: t.fact, sure: 1, begun: k.begun, work: b.tried };
+			if (some) t.second += ' Line ' + t.line + ' could be: ' + some[0];
 		}
-		if (r) {
+		if (r && !firm) {
 			let keep;
 			if (r.kind === 'missing') keep = r.why === 'direction' ? r.sure === 1 : !t || t.none || r.why !== 'spoilt' && !t.acts.length && r.about.name === c.name && !t.fact && !t.near;
 			else if (r.why === 'undo') { const m = /line (\d+)/.exec(r.hints[0].split(':')[1]); keep = !t || acts(r.line) && acts(+m[1]); }

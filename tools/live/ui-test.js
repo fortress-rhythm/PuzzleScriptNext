@@ -505,13 +505,12 @@ async function exercises() {
 			set.call(this, e => {
 				if (!window.slowly || !/^(found|result)$/.test(e.data.type)) return f(e);
 				if (e.data.type === 'found') return;
-				setTimeout(() => f({ data: Object.assign({}, e.data, { finished: true, result: { status: 'unknown', reason: 'memory', positions: 5 } }) }), 1500);
+				setTimeout(() => f({ data: Object.assign({}, e.data, { finished: false, stopped: false, spent: 3000, result: { status: 'unknown', reason: 'time', positions: 5 } }) }), 700);
 			});
 		} });
 	} });
 	await page.evaluate(x => { window.slowly = true; loadGame(x); }, push.replace(/^RULES\n=+\n/m, m => m + '\n[ > Player | Crate ] -> [ > Player | > Crate ]\n'));
-	await page.waitForFunction(() => /Checking the level/.test(document.querySelector('.live-body').innerText), null, { timeout: 8000 }).catch(() => {});
-	said = await text();
+	said = await page.waitForFunction(() => { const t = document.querySelector('.live-body').innerText; return /Checking the level|is done/.test(t) && t; }, null, { timeout: 15000 }).then(h => h.jsonValue(), () => 'nothing');
 	check('while the level is still looked at: says so, not done yet', /Everything it asks for works\. Checking the level\u2026/.test(said) && !/is done/.test(said), said.replace(/\n+/g, ' / '));
 	await until(page, s => s.levels.length && s.levels.every(l => l.sign === 'unknown'), 30000);
 	await page.waitForTimeout(600);

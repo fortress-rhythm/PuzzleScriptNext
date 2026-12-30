@@ -2,9 +2,35 @@
 // Those let some wrong rules through (a rule that pushes crates from across the room, say). Each of these
 // is something the TASK in the drill's starter says, quoted in `says`. What the TASK leaves open is left out.
 // build-exercises.js puts them into src/js/live/exercises.js as `extra`; check.js in drills/ doesn't use them.
+// The last ones of each drill are about what already works in the starter: it has to go on working. Without them a
+// rule of the student's own in place of the given one could move a crate two squares, or through a wall, and pass.
+// How well they do that: node tools/live/coach/gaps.js --starter
 // Tried on every solution in solutions.js and on drills/answers by: node tools/live/coach/gaps.js --extras
 'use strict';
 const c = (says, name, map, keys, expect) => ({ says, name, map: map.split('/'), keys, expect: /win/.test(expect) ? expect : expect.split('/') });
+const GIVEN = 'what the exercise came with still works';
+// the player's own steps, and walls
+const walk = c(GIVEN, 'each key press is one step, and walls stop you', '#####/#...#/#.P.#/#...#/#####', 'RULLDDL', '#####/#...#/#...#/#P..#/#####');
+// the given rule that pushes: one cell at a time, not through anything, and only what is right in front of you
+const pushes = (thing, upToo) => [
+	c(GIVEN, `push a ${thing} right, one cell for each step`, '#######/#P*...#/#######', 'RR', '#######/#..P*.#/#######'),
+	c(GIVEN, `push a ${thing} left, one cell for each step`, '#######/#...*P#/#######', 'LL', '#######/#.*P..#/#######'),
+	upToo && c(GIVEN, `push a ${thing} up`, '###/#.#/#.#/#*#/#P#/###', 'U', '###/#.#/#*#/#P#/#.#/###'),
+	upToo && c(GIVEN, `push a ${thing} down`, '###/#P#/#*#/#.#/#.#/###', 'D', '###/#.#/#P#/#*#/#.#/###'),
+	c(GIVEN, `a ${thing} against a wall stays, and so does the wall`, '######/#P*#.#/######', 'R', '######/#P*#.#/######'),
+	upToo && c(GIVEN, `a ${thing} with a wall below it stays`, '###/#P#/#*#/###/#.#/###', 'D', '###/#P#/#*#/###/#.#/###'),
+	c(GIVEN, `a ${thing} against another ${thing} stays`, '######/#P**.#/######', 'R', '######/#P**.#/######'),
+	c(GIVEN, `a ${thing} you are not touching stays`, '#######/#P.*..#/#..*..#/#######', 'R', '#######/#.P*..#/#..*..#/#######'),
+	c(GIVEN, `walking up between two ${thing}s leaves them alone`, '#######/#.....#/#.*P*.#/#######', 'U', '#######/#..P..#/#.*.*.#/#######'),
+	upToo && c(GIVEN, `walking right between two ${thing}s leaves them alone`, '####/#*.#/#P.#/#*.#/####', 'R', '####/#*.#/#.P#/#*.#/####'),
+	c(GIVEN, `walking away from a ${thing} leaves it alone`, '######/#.P*.#/######', 'L', '######/#P.*.#/######'),
+	c(GIVEN, 'you cannot push a wall', '######/#P#..#/#...*#/######', 'R', '######/#P#..#/#...*#/######'),
+].filter(Boolean);
+// the given win condition "All Target on Crate"
+const targets = [
+	c(GIVEN, 'one target still without a crate: not won', '######/#P..@#/#O...#/######', 'R', 'no win'),
+	c(GIVEN, 'every target has a crate, and one crate is left over: won', '######/#.P..#/#@..*#/######', 'R', 'win'),
+];
 module.exports = {
 	'01': [
 		c('Walking into a crate moves it one cell the same way', 'push a crate left', '######/#..*P#/######', 'L', '######/#.*P.#/######'),
@@ -17,6 +43,8 @@ module.exports = {
 		c('Walking into a crate moves it', 'walking down between two crates leaves them alone', '#######/#.*P*.#/#.....#/#######', 'D', '#######/#.*.*.#/#..P..#/#######'),
 		c('Walking into a crate moves it', 'walking right between two crates leaves them alone', '####/#..#/#*.#/#P.#/#*.#/#..#/####', 'R', '####/#..#/#*.#/#.P#/#*.#/#..#/####'),
 		c('Walking into a crate moves it', 'walking left between two crates leaves them alone', '####/#..#/#.*#/#.P#/#.*#/#..#/####', 'L', '####/#..#/#.*#/#P.#/#.*#/#..#/####'),
+		walk,
+		...targets,
 	],
 	'02': [
 		c('When the player steps away from a crate it is touching, the crate follows', 'pull a crate right', '######/#.*P.#/######', 'R', '######/#..*P#/######'),
@@ -24,6 +52,9 @@ module.exports = {
 		c('a crate it is touching', 'a crate you are not touching stays', '######/#.P.*#/######', 'L', '######/#P..*#/######'),
 		c('a crate it is touching', 'only the crate you touch follows', '######/#.P**#/######', 'L', '######/#P*.*#/######'),
 		c('walking into a crate does nothing', 'walking into a crate does nothing, even with another crate behind you', '######/#.*P*#/######', 'R', '######/#.*P*#/######'),
+		c('the crate follows', 'pull a crate along, one cell for each step', '#######/#...P*#/#######', 'LL', '#######/#.P*..#/#######'),
+		walk,
+		...targets,
 	],
 	'03': [
 		c('Anything being pushed also pushes the crate or barrel in front of it', 'push a row: crate, crate', '######/#P**.#/######', 'R', '######/#.P**#/######'),
@@ -42,6 +73,8 @@ module.exports = {
 		c('The player pushes crates and barrels', 'push a crate up', '###/#.#/#*#/#P#/###', 'U', '###/#*#/#P#/#.#/###'),
 		c('The player pushes', 'walking between a crate and a barrel leaves them alone', '#######/#.....#/#.*PB.#/#######', 'U', '#######/#..P..#/#.*.B.#/#######'),
 		c('in front of it', 'crates and barrels that nobody pushes stay together', '######/#P...#/#.*B.#/#.B*.#/######', 'R', '######/#.P..#/#.*B.#/#.B*.#/######'),
+		walk,
+		...targets,
 	],
 	'04': [
 		c('N tiles can only be entered by moving north', 'an N tile blocks you moving left', '#####/#.NP#/#####', 'L', '#####/#.NP#/#####'),
@@ -63,6 +96,9 @@ module.exports = {
 		c('E tiles can only be entered', 'walk away from an E tile on your left', '#####/#EP.#/#####', 'R', '#####/#E.P#/#####'),
 		c('E tiles can only be entered', 'walk past an E tile below you', '####/#P.#/#E.#/####', 'R', '####/#.P#/#E.#/####'),
 		c('E tiles can only be entered', 'walk past an E tile above you', '####/#E.#/#P.#/####', 'R', '####/#E.#/#.P#/####'),
+		walk,
+		c(GIVEN, 'not on the goal: not won', '######/#PEG.#/#N...#/######', 'R', 'no win'),
+		c(GIVEN, 'standing on a goal: won', '#######/#EPG.N#/#...G.#/#######', 'R', 'win'),
 	],
 	'05': [
 		c('A crate pushed into a hole fills it', 'fill a hole upwards', '###/#.#/#H#/#*#/#P#/###', 'U', '###/#.#/#.#/#P#/#.#/###'),
@@ -73,6 +109,12 @@ module.exports = {
 		c('The player cannot walk into an open hole', 'a hole stops you where you are', '#####/#...#/#.PH#/#...#/#####', 'R', '#####/#...#/#.PH#/#...#/#####'),
 		c('The player cannot walk into an open hole', 'two holes in a row stop you too', '#####/#PHH#/#####', 'R', '#####/#PHH#/#####'),
 		c('A crate pushed into a hole fills it', 'walking past a crate and a hole leaves them alone', '#####/#P*H#/#...#/#####', 'D', '#####/#.*H#/#P..#/#####'),
+		...pushes('crate', true),
+		c(GIVEN, 'push a crate onto a target', '######/#P*O.#/######', 'R', '######/#.P@.#/######'),
+		c(GIVEN, 'push a crate off a target again', '######/#P@..#/######', 'RR', '######/#.OP*#/######'),
+		walk,
+		...targets,
+		c(GIVEN, 'the crate lands on the target, with an open hole left: won', '#######/#P*O.H#/#######', 'R', 'win'),
 	],
 	'06': [
 		c('Walking over a coin collects it', 'a coin you haven\'t reached stays', '#####/#P.$#/#####', 'R', '#####/#.P$#/#####'),
@@ -81,6 +123,11 @@ module.exports = {
 		c('every gem is on a pedestal', 'one of two gems off its pedestal: not won', '#######/#P$.*@#/#######', 'R', 'no win'),
 		c('every gem is on a pedestal', 'win with a pedestal to spare', '#######/#P$@._#/#######', 'R', 'win'),
 		c('Walking over a coin collects it', 'walking past a coin leaves it', '####/#P.#/#$.#/####', 'R', '####/#.P#/#$.#/####'),
+		...pushes('gem', true),
+		c(GIVEN, 'push a gem onto a pedestal', '######/#P*_.#/######', 'R', '######/#.P@.#/######'),
+		c(GIVEN, 'push a gem off a pedestal again', '######/#P@..#/######', 'RR', '######/#._P*#/######'),
+		c(GIVEN, 'push a gem over a coin', '#######/#P*$..#/#######', 'RR', '#######/#..P*.#/#######'),
+		walk,
 	],
 	'07': [
 		c('the player gets a HasKey', 'pick up a key downwards', '###/#P#/#k#/###', 'D', '###/#.#/#Q#/###'),
@@ -91,6 +138,9 @@ module.exports = {
 		c('Walking into a door D', 'walking past a door with a key leaves it shut', '####/#Q.#/#D.#/####', 'R', '####/#.Q#/#D.#/####'),
 		c('Walk over a key k to pick it up', 'walking past a key leaves it', '####/#P.#/#k.#/####', 'R', '####/#.P#/#k.#/####'),
 		c('Without a key, doors are walls', 'walking past a door without a key is fine', '####/#P.#/#D.#/####', 'R', '####/#.P#/#D.#/####'),
+		walk,
+		c(GIVEN, 'not on the goal: not won', '#####/#P.G#/#####', 'R', 'no win'),
+		c(GIVEN, 'standing on a goal: won', '######/#PG.G#/#k.D.#/######', 'R', 'win'),
 	],
 	'08': [
 		c('Pressing X flips every gate', 'walking doesn\'t flip gates', '######/#P.GO#/######', 'R', '######/#.PGO#/######'),
@@ -100,18 +150,24 @@ module.exports = {
 		c('Pressing X flips every gate', 'an open gate shuts where it is', '#####/#...#/#.O.#/#P..#/#####', 'X', '#####/#...#/#.G.#/#P..#/#####'),
 		c('Pressing X flips every gate', 'a shut gate opens where it is', '#####/#...#/#.G.#/#P..#/#####', 'X', '#####/#...#/#.O.#/#P..#/#####'),
 		c('Pressing X flips every gate', 'X flips gates far from you, not in line with you', '######/#P..O#/#...G#/#.GO.#/######', 'X', '######/#P..G#/#...O#/#.OG.#/######'),
+		walk,
 	],
 	'09': [
 		c('each crate in a straight line with a magnet M (up, down, left or right of it, any distance) slides', 'a crate to the left of the magnet', '#######/#.*..M#/#P....#/#######', 'R', '#######/#..*.M#/#.P...#/#######'),
 		c('each crate in a straight line with a magnet M (up, down, left or right of it, any distance) slides', 'a crate above the magnet', '####/#*.#/#..#/#..#/#MP#/####', 'U', '####/#..#/#*.#/#.P#/#M.#/####'),
 		c('every turn', 'a crate slides again on the next turn', '#######/#M...*#/#P....#/#######', 'RR', '#######/#M.*..#/#..P..#/#######'),
 		c('Crates are too heavy to push', 'you cannot push a crate', '#####/#P*.#/#####', 'R', '#####/#P*.#/#####'),
+		walk,
+		c(GIVEN, 'one target still without a crate: not won', '#######/#MO*.O#/#P....#/#######', 'R', 'no win'),
+		c(GIVEN, 'every target has a crate, and one crate is left over: won', '#######/#MO*.*#/#P....#/#######', 'R', 'win'),
 	],
 	'10': [
 		c('falls until it lands on a wall', 'a boulder in the air falls to the floor', '#####/#*..#/#...#/#..P#/#####', 'L', '#####/#...#/#...#/#*P.#/#####'),
 		c('lands on ... the player', 'a boulder lands on the player', '####/#*.#/#..#/#P.#/####', 'L', '####/#..#/#*.#/#P.#/####'),
 		c('The player can push boulders sideways', 'push a boulder to the left', '######/#..*P#/######', 'L', '######/#.*P.#/######'),
 		c('A boulder with nothing under it falls', 'a boulder on the floor stays when you walk elsewhere', '######/#P..*#/######', 'R', '######/#.P.*#/######'),
+		...pushes('boulder', false),
+		walk,
 	],
 	'11': [
 		c('Stepping onto portal A should send you to portal B', 'step onto A from below', '#####/#A.B#/#P..#/#####', 'U', '#####/#A.Z#/#...#/#####'),
@@ -123,6 +179,7 @@ module.exports = {
 		c('stepping onto B should send you to A', 'step onto B when the portals are not in one line', '#####/#PB.#/#..A#/#####', 'R', '#####/#.B.#/#..Y#/#####'),
 		c('Stepping onto portal A should send you', 'walking past portal A does nothing', '######/#P..B#/#A...#/######', 'R', '######/#.P.B#/#A...#/######'),
 		c('stepping onto B should send you', 'walking past portal B does nothing', '######/#P..A#/#B...#/######', 'R', '######/#.P.A#/#B...#/######'),
+		walk,
 	],
 	'12': [
 		c('The player pushes crates', 'push a crate left', '######/#..*P#/######', 'L', '######/#.*P.#/######'),
@@ -138,5 +195,6 @@ module.exports = {
 		c('The player pushes crates', 'walking between two crates leaves them alone', '#######/#.....#/#.*P*.#/#######', 'U', '#######/#..P..#/#.*.*.#/#######'),
 		c('Water W blocks the player', 'water stops you where you are', '#####/#...#/#.PW#/#...#/#####', 'R', '#####/#...#/#.PW#/#...#/#####'),
 		c('Water W blocks the player', 'walking past water is fine', '####/#P.#/#W.#/####', 'R', '####/#.P#/#W.#/####'),
+		walk,
 	],
 };

@@ -4,9 +4,9 @@
 //   node tools/live/coach/gaps.js [--old] [--drill 04] [-v]
 //        small changes to working solutions that pass every check and yet, on random boards, play differently from
 //        every working solution where those all agree. --old: with the checks of drills/ alone.
-//   node tools/live/coach/gaps.js --starter [--old] [-v]
+//   node tools/live/coach/gaps.js --starter [--old] [--without other-checks.js] [-v]
 //        wrong versions of the rules and win conditions that the exercises come with (not 08 and 11, those are to be mended):
-//        how many pass every check? --without: with extra-checks.js as it is in the file that follows.
+//        how many pass every check? --without: with the checks in that file in place of extra-checks.js.
 'use strict';
 const fs = require('fs'), path = require('path'), ROOT = path.join(__dirname, '../../..'), { build, options } = require('./check.js'), C = require(ROOT + '/src/js/live/coach.js'), EXTRA = require('./extra-checks.js'), GOOD = require('./solutions.js');
 const argv = process.argv.slice(2), val = f => argv.includes(f) ? argv[argv.indexOf(f) + 1] : null, base = src => { const d = options.exercises.find(src); return { id: d.id, start: d.start, title: d.title, cases: d.cases.slice() }; };
@@ -32,7 +32,7 @@ if (argv.includes('--starter')) {
 		const mine = GOOD.filter(g => g.d === id && !g.quirk), first = build(mine[0]), d = base(first), start = new Set(d.start.split('\n').filter(Boolean)); if (!start.size) { sum[id] = 'comes without rules'; continue; }
 		const all = C.bench(d, options), l0 = C.readLines(first); all.run(l0); const dict = all.state.glyphDict, glyphs = Object.keys(dict).filter(g => g.length === 1 && !/[#.pqyz%]/i.test(g)), boards = [];
 		let s = 23; const rnd = n => { s = Math.imul(s ^ (s >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0; return ((s ^ (s >>> 13)) >>> 0) % n; };
-		for (let k = 0; k < 160; k++) { const some = [glyphs[rnd(glyphs.length)], glyphs[rnd(glyphs.length)]], rows = Array.from({ length: 4 }, () => Array.from({ length: 5 }, () => { const x = rnd(20); return x < 12 ? '.' : x < 14 ? '#' : some[rnd(2)]; })); rows[rnd(4)][rnd(5)] = 'P';
+		for (let k = 0; k < 160; k++) { const some = [glyphs[rnd(glyphs.length)], glyphs[rnd(glyphs.length)]], rows = Array.from({ length: 4 }, () => Array.from({ length: 5 }, () => { const x = rnd(20); return x < 12 ? '.' : x < 14 ? '#' : some[rnd(2)]; })); if (id === '09') { let m = 0; for (const r of rows) r.forEach((x, i) => { if (/m/i.test(x) && m++) r[i] = '.'; }); } rows[rnd(4)][rnd(5)] = 'P';
 			boards.push({ name: 'b' + k, map: ['#######', ...rows.map(r => '#' + r.join('') + '#'), '#######'], keys: Array.from({ length: 1 + rnd(3) }, () => 'UDLR'[rnd(4)]).join(''), expect: 'win' }); }
 		const look = C.bench({ cases: boards }, options), check = C.bench({ cases: d.cases.concat(argv.includes('--old') ? [] : X[id]) }, options), ends = mine.map(g => look.run(C.readLines(build(g)))), agree = boards.map((b, i) => ends.every(e => e && e.ends[i] === ends[0].ends[i]) ? i : -1).filter(i => i >= 0), seen = new Set();
 		let wrong = 0, pass = 0; const through = [];
