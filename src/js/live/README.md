@@ -82,8 +82,10 @@ The code runs as WebAssembly, or as plain JS where that is missing.
       reason,                    // for impossible: 'no-win-condition', 'all-positions-tried', 'no-player', ... ; for unknown: 'time', 'memory', 'random', ...
       luck: true|false }         // the answer depends on random rules
 
-'impossible' is only ever said when it is proven. A won answer is only given
-after replaying it from the start.
+'impossible' is only said when the solver has a proof. The proofs rest on reasoning
+about the rules that has been wrong before, so they are tested (below), not guaranteed.
+A won answer is only given after replaying it from the start. With the mouse,
+'impossible' is said only when there is no win condition, and `shortest` is never true.
 
 `level.objects` is the level as drawn: the solver plays a `run_rules_on_level_start`
 turn itself. The solver reads the rules, so it needs the compiled game:
@@ -115,7 +117,12 @@ it is given. For 'impossible' only a search that tried every input in every posi
 counts, in a game made smaller in ways that are proven from its rules: rules whose
 effect nothing reads are left out, and objects nothing tells apart count as one.
 `node tools/live/check-reduce.js` compares that smaller game with the original engine
-move by move. `node tools/live/bench-solve.js` measures the solver; `--check` replays
+move by move. `node tools/live/check-impossible.js` makes small games, tries everything in
+them on the original engine and looks for a wrong 'impossible', 'won' or `shortest`. It
+starts with `tools/live/impossible-cases/`, games that some version got wrong. Run it with
+several seeds, also with `--kind used`, after any change to what is proven or left out: short
+runs have missed real mistakes. `--one-key` tests the rule that one key is enough while no
+player is on the board. `node tools/live/bench-solve.js` measures the solver; `--check` replays
 every answer on the original engine, and `--lessons` must always pass.
 
 ## LiveInsight

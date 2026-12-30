@@ -416,7 +416,7 @@ async function exercises() {
 		await askWhere();
 		await page.keyboard.press('Enter');
 		said = await coach();
-		check('a rule that isn\'t there yet: no line and no change to show', /None of your rules does this yet/.test(said) && /Write one more rule/.test(said) && /Hide this/.test(said) && !await page.$('[data-act=coachline]'), said);
+		check('a rule that isn\'t there yet: no line and no change to show', /in front of it stays/.test(said) && !/None of your rules/.test(said) && /Write one more rule/.test(said) && /Hide this/.test(said) && !await page.$('[data-act=coachline]'), said);
 		await shot(page, 'coach-missing');
 		// The levels are given: no word on shortcuts, and a level that can be won doesn't look like a finished drill.
 		const pushed = withRules('02-pull', ['[ > Player | Crate ] -> [ > Player | > Crate ]']);
