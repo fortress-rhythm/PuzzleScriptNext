@@ -558,7 +558,7 @@ var LiveCoach = (function () {
 		// Squares to point at: rows and columns from 1, only those the check's own map has.
 		// They follow what the first sentence speaks of, the same thing on each board.
 		let marks = [];
-		const mark = (board, q) => { const row = q % high + 1, col = Math.floor(q / high) + 1; if (q >= 0 && (board !== 'expect' || want) && row <= c.map.length && col <= c.map[0].length && !marks.some(m => m.board === board && m.row === row && m.col === col)) { const O = board === 'start' ? cells : board === 'got' ? t.end : want, l = inSquare(O, q), seen = l.filter(id => drawn.has(id)); marks.push({ board, row, col, what: (seen.length ? seen : l).map(label).join(' and ') || 'nothing' }); } };
+		const mark = (board, q) => { const row = q % high + 1, col = Math.floor(q / high) + 1; if (q >= 0 && (board !== 'expect' || want) && row <= c.map.length && col <= c.map[0].length && !marks.some(m => m.board === board && m.row === row && m.col === col)) { const O = board === 'start' ? cells : board === 'got' ? t.end : want, l = ids.filter(id => has(O, q, id) && low(state.idDict[id]) !== 'background'); marks.push({ board, row, col, what: l.map(label).join(' and ') || 'nothing' }); } };
 		const where = (O, id) => { const l = []; if (O) for (let q = 0; q < N; q++) if (has(O, q, id)) l.push(q); return l; }, only = l => l.length === 1 ? l[0] : -1;
 		// a thing: where it is at the end (at), where it was at the start, and where it should be
 		const point = (id, at, to) => {
@@ -603,7 +603,7 @@ var LiveCoach = (function () {
 
 		const play = l => { const r = b.run(l); return r && r.pass[i]; }, off = k => apply(lines, { set: [[k, null]] }), ruleOf = k => readRule(lines[k].code);
 		// a rule that found Background in a square with something else in it, or that pushed something out of its square
-		let floor = null, crowd = null, waits = null, swap = null, stuck = null;
+		let floor = null, crowd = null, erased = null, waits = null, swap = null, stuck = null;
 		for (const [n, l] of fired) for (const f of l) {
 			const k = srcOf(n), r = k !== undefined && ruleOf(k); if (!r) continue;
 			r.L.forEach((p, x) => p.forEach((cell, y) => {
@@ -612,6 +612,9 @@ var LiveCoach = (function () {
 				const there = ids.filter(id => bit(w0.o, id) && !ground(id) && !said.includes(id));
 				if (cell.some(at => low(at.n) === 'background') && there.length && !floor && off2.some(e => e[1] === q)) floor = [k, there[0], q];
 				const out_ = there.find(id => !(bit(w0.o2, id))), by = ids.find(id => out_ !== undefined && bit(w0.o2, id) && layerOf(id) === layerOf(out_));
+				// it is on the left side, and the right side doesn't have it in that square any more
+				const lost = ids.find(id => bit(w0.o, id) && !bit(w0.o2, id) && !ground(id) && said.includes(id) && lack.some(e => e[0] === id && e[1] === q) && !f.h.was.some(u => bit(u.o2, id) && !bit(u.o, id)));
+				if (lost !== undefined && !erased) erased = [k, lost, ids.find(id => bit(w0.o2, id) && !bit(w0.o, id) && layerOf(id) === layerOf(lost)), q];
 				if (out_ !== undefined && by !== undefined && !crowd && (off2.some(e => e[1] === q))) { crowd = [k, out_, by]; crowd.at = q; }
 			}));
 		}
@@ -649,7 +652,13 @@ var LiveCoach = (function () {
 		// A line that a change can make this check pass on, and nothing more is known than that.
 		const byChange = () => {
 			const l = [...fix].filter(([k, v]) => v && !v.pair && !v.loss && !given.has(k) && lines[k].section === 'rules').sort((x, y) => x[1].cost - y[1].cost);
-			if (!l.length) return '';
+			if (!l.length) {
+				// the changes that were tried break something else: then only say which rule it is
+				const l2 = [...fix].filter(([k, v]) => v && !v.pair && !given.has(k) && lines[k].section === 'rules' && acts.includes(k)), hits = l2.filter(([k]) => (fired.get(b.at.indexOf(k)) || []).some(f => harm(f.h) || f.h.was.some(x => off2.some(e => e[1] === x.c)))), m = hits.length ? hits : l2;
+				if (m.length !== 1) return '';
+				byLine = m[0][0];
+				return L(byLine) + ' works in this check. Left of the -> is what it looks for, right of it is what it makes of that. Compare both sides with the boards, square by square.';
+			}
 			const hit = l.find(([k]) => (fired.get(b.at.indexOf(k)) || []).some(f => f.h.was.some(x => off2.some(e => e[1] === x.c)))), k = (hit || l[0])[0]; byLine = k; sureLine = !!hit;
 			return 'A change to line ' + (k + 1) + ' can make this check come out right. ' + (acts.includes(k) ? 'Left of the -> is what it looks for, right of it is what it makes of that. Which of the two doesn\'t fit here?' : 'It does nothing here now. What does its left side ask for that isn\'t so in this check?');
 		};
@@ -794,7 +803,7 @@ var LiveCoach = (function () {
 		const ruled = [...fired].filter(([k, l]) => l.some(x => x.d.length)), wrongAt = new Set(off2.map(e => e[1]));
 		const loop = circle && circle.hits.some(h => h.was.some(x => wrongAt.has(x.c))) && can(srcOf(circle.lines[0]));
 		const blocked = stuck && !halted && !(pick && pick.same);
-		const fact = swap ? 'swap' : waits !== null ? 'late' : floor ? 'floor' : crowd ? 'crowd' : halted ? 'halted' : blocked ? 'stuck' : later ? 'later' : taken ? 'taken' : timing && !ruled.length ? 'late' : wait && !behind ? 'again' : behind ? 'behind' : loop ? 'loop' : '';
+		const fact = swap ? 'swap' : waits !== null ? 'late' : floor ? 'floor' : crowd ? 'crowd' : erased ? 'erased' : halted ? 'halted' : blocked ? 'stuck' : later ? 'later' : taken ? 'taken' : timing && !ruled.length ? 'late' : wait && !behind ? 'again' : behind ? 'behind' : loop ? 'loop' : '';
 		const stopIt = () => {
 			const r = pick.r, y = pairs.find(([id, p, q]) => has(cells, q, id)), of = side => side.flat().filter(Boolean).flat().filter(at => at.m !== 'no' && (lookFor(at.n) || []).includes(y[0])), l = of(r.L), q = of(r.R), sign = z => z.some(at => GOES.has(at.m)), n = (l[0] || {}).n;
 			return !l.length ? 'Its left side has to ask for the ' + label(y[0]) + ' too.' : !sign(l) ? 'To stop the ' + n + ', the left side has to say that it is moving, with a sign in front of it like >. The right side then has the ' + n + ' without a sign.' : sign(q) ? 'To stop the ' + n + ', leave out the sign in front of it on the right side.' : '';
@@ -805,6 +814,7 @@ var LiveCoach = (function () {
 			late: () => waits !== null ? L(waits) + ' looks at the board before anything has moved. With the word "late" in front it looks after the move, and then this check would come out right.' : timing,
 			floor: () => 'Background is in every square, also under ' + a(label((crowd || floor)[1])) + '. So line ' + (floor[0] + 1) + ' works there too. To ask for a free square, write "no" and the thing that mustn\'t be there, like [ no ' + label((crowd || floor)[1]) + ' ].',
 			crowd: crowded,
+			erased: () => 'On its left side there is ' + a(label(erased[1])) + ' in that square, and on its right side there is none in the same square. What isn\'t on the right side any more goes away. Write it there too, to keep it.',
 			halted: () => 'On the right side of a rule, a thing without a sign in front of it stands still if it had one on the left. To let it go on, keep the sign.' + (can(halted.stop) ? ' Should line ' + (halted.stop + 1) + ' do that here?' : ''),
 			stuck: () => (pushed ? '' : 'No rule makes that ' + label(stuck[1]) + ' move here. ') + (pick && pick.word && pick.can ? L(pick.k) + ' ' + pick.text + '.' : player.includes(stuck[0]) ? 'Which rule should move it when the ' + w.player + ' pushes?' : 'A rule only sees the squares it names. Which rule passes the push on to the next one?'),
 			later: () => L(later[0].k) + ' does nothing here: it needs ' + a(later[0].m.at.n) + ', and line ' + (srcOf(later[1].line) + 1) + ' makes one only after that. Rules run from top to bottom.',
@@ -817,7 +827,10 @@ var LiveCoach = (function () {
 		const asks = x => {
 			const m = x.m, n = 'line ' + (x.k + 1), keep = !!x.can && !x.can.pair && x.can.loss > 0, more = keep ? 'Changing ' + n + ' would break something that works now, so write one more rule for this.' : '';
 			if (x.shape) return 'A | in a rule means "in the next square". Things that share a square are written together, without a | between them.';
-			if (x.word) return 'The word "' + x.s.word + '" in front keeps ' + n + ' to one way. The same rule is needed for ' + DIRS[x.s.other] + ' too, with the word for that way in front.';
+			if (x.word) {
+				const free = lines[x.k].code.replace(new RegExp('^((?:[+\\w]+ +)*?)' + x.s.word + '\\s+', 'i'), '$1');
+				return 'The word "' + x.s.word + '" in front only lets ' + n + ' work ' + RULE_WAYS[x.s.word] + '. ' + (better(apply(lines, { set: [[x.k, free]] })) ? 'Take that word out: without it, a rule is tried in all four directions.' : 'The same rule is needed for ' + DIRS[x.s.other] + ' too, with the word for that way in front.');
+			}
 			if (m.why === 'way') {
 				const z = PIC[m.at.m] && turned_(x.r, x.s.d); if (z) return cap(n) + ' comes closest going ' + DIRS[x.s.d] + ', and then ' + z + ' > always means towards the next square of the rule. For one fixed direction, write up, down, left or right.';
 				if (PIC[m.at.m]) return (m.at.m === '>' ? '> means towards the next square of the rule' : m.at.m === '<' ? '< means back, away from the next square of the rule' : m.at.m + ' means sideways, across the row of squares in the rule') + '. Here the ' + label(m.id) + ' is ' + going(m.m) + '.';
@@ -843,15 +856,16 @@ var LiveCoach = (function () {
 			if (use.id !== undefined) point(use.id); else if (use.at !== undefined && board) { for (const q of [use.at, use.seatAt]) if (q >= 0) mark(board, q); } else if (pairs.length) point(...pairs[0]);
 			return Object.assign(tellIt(L(use.k) + ' comes closest: it ' + use.text + '.'), { line: use.k + 1, near: true, fact: fact === 'stuck' ? '' : fact, second: next || (use.same ? same_().replace(/^[^.]*\. /, '') : asks(use)) });
 		}
-		if (crowd) pointAt(crowd.at); else if (floor) pointAt(floor[2]); else if (halted) { const y = pairs.find(y => y[0] === halted.id); point(halted.id, ...(y ? y.slice(1) : stuck ? [stuck[4]] : [])); }
+		if (crowd) pointAt(crowd.at); else if (erased && !floor) pointAt(erased[3]); else if (floor) pointAt(floor[2]); else if (halted) { const y = pairs.find(y => y[0] === halted.id); point(halted.id, ...(y ? y.slice(1) : stuck ? [stuck[4]] : [])); }
 		else if (blocked) { const d = STEP[stuck[2]], q = stuck[4], to = (id, p) => { const y = pairs.find(y => y[0] === id && y[1] === p); return y ? y[2] : want && has(want, p + d, id) ? p + d : undefined; }; point(stuck[0], q - d, to(stuck[0], q - d)); point(stuck[1], q, to(stuck[1], q)); }
 		else if (behind) { const y = pairs.find(y => y[0] === behind[0]); point(behind[0], behind[2], y ? y[2] : undefined); }
 		const pushes = blocked && events.filter(e => e.id === stuck[0] && e.n === stuck[3] && e.to === stuck[2]).pop();
 		const lead = crowd ? L(crowd[0]) + ' puts ' + a(label(crowd[2])) + ' where ' + a(label(crowd[1])) + ' is, and the ' + label(crowd[1]) + ' is gone.' : floor ? L(floor[0]) + ' also works on a square with ' + a(label(floor[1])) + ' in it.'
+			: erased ? L(erased[0]) + (erased[2] === undefined ? ' takes away ' + the(label(erased[1])) + ', and it should still be there.' : ' puts ' + a(label(erased[2])) + ' where ' + a(label(erased[1])) + ' is, and the ' + label(erased[1]) + ' is gone.')
 			: halted ? L(halted.stop) + ' stops the ' + label(halted.id) + (halted.by >= 0 && halted.by !== halted.stop ? ' that line ' + (halted.by + 1) + ' has made move.' : ', and here it should move.')
 			: pushes ? L(pushes.line) + ' pushes the ' + label(stuck[0]) + ', but the ' + label(stuck[1]) + ' in front of it stays.' : blocked ? 'The ' + label(stuck[0]) + ' can\'t move ' + DIRS[stuck[2]] + ': there is ' + a(label(stuck[1])) + ' in the way.' : behind ? 'The ' + label(behind[1]) + ' moves on, and the ' + label(behind[0]) + ' stays behind.' : outcome();
 		const own2 = fact ? second[fact]() : use ? use.same ? same_() : L(use.k) + ' does nothing here: it ' + use.text + '.' + (use.m && use.m.why === 'way' && PIC[use.m.at.m] && turned_(use.r, use.s.d) ? ' It is tried going ' + DIRS[use.s.d] + ', and then ' + turned_(use.r, use.s.d) : '') : byChange();
-		const at_ = { swap: () => swap[0], late: () => waits, floor: () => floor[0], crowd: () => crowd[0], halted: () => halted.stop, later: () => later[0].k, taken: () => taken[1], loop: () => srcOf(circle.lines[0]) };
+		const at_ = { swap: () => swap[0], late: () => waits, floor: () => floor[0], crowd: () => crowd[0], erased: () => erased[0], halted: () => halted.stop, later: () => later[0].k, taken: () => taken[1], loop: () => srcOf(circle.lines[0]) };
 		const m = /^Line (\d+)/.exec(lead), k = at_[fact] ? at_[fact]() : !fact && use ? use.k : !fact && byLine >= 0 ? byLine : m ? +m[1] - 1 : null;
 		return Object.assign(tellIt(lead), { stays: blocked, word: !!pick && !!pick.word && !!pick.can, line: k === null ? null : k + 1, loose: !fact && !use && !sureLine, fact, second: own2 });
 	}
@@ -899,17 +913,17 @@ var LiveCoach = (function () {
 		seen.all = { drill, lines, b, base, k: known(lines, drill, b.state) };
 		const state = b.state, { w, name, start, asGiven, squash, begun } = seen.all.k, { things, props, given } = w;
 		// lines that came with the exercise and were changed: how about putting them back?
+		const far = (x, y) => { const p = low(x).split(/\s+/), q = low(y).split(/\s+/); let row = q.map((_, k) => k + 1); row.unshift(0); p.forEach((c, i) => { const next = [i + 1]; q.forEach((d, k) => next.push(Math.min(next[k] + 1, row[k + 1] + 1, row[k] + (c === d ? 0 : 1)))); row = next; }); return row[q.length]; };
 		const back = [], lost = [];
 		if (!TO_MEND.has(drill.id)) {
 			const spaced = t => { let x = t.slice(1); if (t[0] === 'w') { const m = /^(all|some|no|any)(.+)$/.exec(x); if (!m) return null; for (const a of things) { const g = low(a); if (m[2] === g) return cap(m[1]) + ' ' + a; for (const c of things) if (m[2] === g + 'on' + low(c)) return cap(m[1]) + ' ' + a + ' on ' + c; } return null; } const r = readRule(x.replace(/([<>])(?=[a-z])/g, '$1 ')); if (!r) return null; for (const c of r.L.concat(r.R).flat()) if (c) for (const a of c) a.n = name(a.n); return writeRule(r); };
 			const cap = x => x[0].toUpperCase() + x.slice(1), has = new Set(lines.map(l => (l.section === 'rules' ? 'r' : l.section === 'winconditions' ? 'w' : '-') + squash(l.code)));
-			for (const t of start) { if (!t || has.has(t)) continue; const code = spaced(t), sec = t[0] === 'r' ? 'rules' : 'winconditions'; if (code) lost.push({ code, sec }); if (code) lines.forEach((l, i) => { if (l.section === sec && l.code && !given.has(i) && !l.broken) back.push({ line: i, cost: 0.2 + (sec === 'rules' ? 0.6 : 0), what: { t: 'given' }, set: [[i, code]] }); }); }
+			for (const t of start) { if (!t || has.has(t)) continue; const code = spaced(t), sec = t[0] === 'r' ? 'rules' : 'winconditions'; if (code) lost.push({ code, sec }); if (code) lines.forEach((l, i) => { if (l.section === sec && l.code && !given.has(i) && !l.broken && far(l.code, code) <= 3) back.push({ line: i, cost: 0.2 + (sec === 'rules' ? 0.6 : 0), what: { t: 'given' }, set: [[i, code]] }); }); }
 			for (const t of asGiven) if (!lines.some(l => l.section === 'collisionlayers' && squash(l.code) === t)) lines.forEach((l, i) => { if (l.section === 'collisionlayers' && l.code && !given.has(i) && !l.broken) back.push({ line: i, cost: 0.6, what: { t: 'given' }, set: [[i, t.split(',').map(name).join(', ')]] }); });
 		}
 		const failing = base.pass.map((p, i) => p ? -1 : i).filter(i => i >= 0);
 		// First of all: is a line that came with the exercise gone or changed, and does it help to have it back?
 		if (lost.length) {
-			const far = (x, y) => { const p = low(x).split(/\s+/), q = low(y).split(/\s+/); let row = q.map((_, k) => k + 1); row.unshift(0); p.forEach((c, i) => { const next = [i + 1]; q.forEach((d, k) => next.push(Math.min(next[k] + 1, row[k + 1] + 1, row[k] + (c === d ? 0 : 1)))); row = next; }); return row[q.length]; };
 			const test = (z, e, l) => { const r = b.run(apply(lines, e)); return r && r.pass.every((p, k) => p || !base.pass[k]) && r.passed > base.passed ? Object.assign({ r, e, at: l }, z) : null; };
 			const ways = lost.flatMap(z => {
 				const head = lines.findIndex(l => l.head === z.sec), first = lines.findIndex(l => l.section === z.sec && l.code && !l.head), at = first >= 0 ? first : head; if (at < 0) return [];
@@ -925,6 +939,18 @@ var LiveCoach = (function () {
 					hints: [lead, hit.both ? 'Put it back, and the ' + (lost[1].sec === 'rules' ? 'rule ' : 'win condition ') + lost[1].code + ' too.' : 'It was right as it was. With it back ' + (e.add ? 'on a line of its own' : 'on that line') + ', the check "' + drill.cases[good].name + '" comes out right. What you add yourself goes on other lines.'],
 					before: own.text.trim(), after: !all ? null : e.add ? 'put "' + code + '" back on a line of its own, ' + (own.head ? 'under this one.' : 'above this one.') : code, afterKind: !all ? null : e.add ? 'advice' : 'line', all, why: 'given', sure: 1, begun, work: b.tried, back: true };
 			}
+			// It helps nothing by itself, because something else is wrong too. Say so all the same, unless the rules that are there do its work.
+			const wild = bench({ cases: anyBoards(drill) }, o), was = wild.run(lines), z = lost.find(z => {
+				if (!z.add) return false;
+				const l = apply(lines, z.add), r = b.run(l), q = wild.run(l), mine = l => l.section === z.sec && !!l.code && !l.head, none = keep => lines.map((l, i) => mine(l) && i !== keep ? Object.assign({}, l, { code: '', text: '' }) : l);
+				// on boards of all kinds where it does something by itself: does one of the student's lines do the same there?
+				const p0 = wild.run(none(-1)), p1 = wild.run(apply(none(-1), z.add)), on = p0 && p1 ? p1.ends.map((h, k) => h !== p0.ends[k] ? k : -1).filter(k => k >= 0) : [];
+				const each = lines.map((l, i) => mine(l) ? wild.run(none(i)) : null).filter(Boolean); b.tried += 4 + each.length;
+				if (!on.length) return !!r && r.pass.every((p, k) => p || !base.pass[k]) && r.ends.some((h, k) => h !== base.ends[k]);
+				if (on.filter(k => each.some(x => x.ends[k] === p1.ends[k])).length >= on.length / 2) return false;
+				return !r || !q || !was || r.ends.some((h, k) => h !== base.ends[k]) || on.some(k => q.ends[k] !== was.ends[k]) || on.filter(k => was.ends[k] === p0.ends[k]).length >= on.length / 2;
+			});
+			if (z) seen.gone = 'The exercise came with a ' + (z.sec === 'rules' ? 'rule' : 'win condition') + ' that is gone now: ' + z.code + '. Put it back first.';
 		}
 
 		// which things no rule (or win condition) speaks of yet
@@ -1083,8 +1109,8 @@ var LiveCoach = (function () {
 		seen.odds = { change: e.what.t, two: !!x.two, gain: x.t.gain, rivals: found.filter(f => !f.two && f !== x && f.cost <= x.cost + 0.3 && (f.line !== at || family(f.e) !== family(e))).length };
 		out.kind = 'line'; out.line = at + 1; out.hints = said; out.all = x.t.all; out.about = tell(x.t.gain[0]); out.why = e.what.t;
 		out.before = code(lines[at]);
-		// only when that change by itself breaks nothing that works
-		if (e.what.t === 'cell+' && x.two) { const v = x.t.e.add || x.other.add || x.other.swap ? null : b.run(apply(lines, e)); if (!v || v.pass.some((p, k) => !p && base.pass[k])) said[1] = ''; }
+		// only when that change by itself puts everything right
+		if (e.what.t === 'cell+' && (x.two || !x.t.all)) said[1] = '';
 		if (e.what.t === 'undo' || e.what.t === 'left') return out;
 		if (x.two && x.other.line !== at) out.hints = [said[0], (said[1] && said[1] + ' ') + 'There is something on line ' + (x.other.line + 1) + ' to look at too.'];
 		// Different ideas that do equally well: say why only when that is true whichever of them is right. Else only where.
@@ -1111,7 +1137,7 @@ var LiveCoach = (function () {
 		const COVERS = { '': WAYS, horizontal: ['left', 'right'], vertical: ['up', 'down'] };
 		if (x.t.all && e.what.t === 'way' && !e.off && !e.idle && (COVERS[e.what.to] || []).includes(e.what.from) && needed(at)) {
 			out.why = 'wider';
-			out.hints = ['Look at line ' + (at + 1) + ': this rule only works ' + RULE_WAYS[e.what.from] + '. Which rule takes care of the other directions?', 'The word "' + e.what.from + '" at the start keeps this rule to one way. Either that word should let in more directions, or the same rule is needed once more for the others.'];
+			out.hints = ['Look at line ' + (at + 1) + ': this rule only works ' + RULE_WAYS[e.what.from] + '. Which rule takes care of the other directions?', 'The word "' + e.what.from + '" at the start only lets this rule work ' + RULE_WAYS[e.what.from] + '. ' + (e.what.to ? 'Another word there can let in more directions' : 'Take it out, and the rule is tried in all four directions') + '. If the other directions need something else, write a rule of their own for them.'];
 		}
 		if (!out.all || unclear) return out;
 		const now = x.t.l, turned = x.two ? [x.other, e] : [e], moved = turned.some(k => k.swap || k.add);
@@ -1128,7 +1154,13 @@ var LiveCoach = (function () {
 	// What to say, always about the first check that fails: that is the one the panel shows.
 	// A line is only blamed when changing it clearly does better than anything else. Otherwise: what the rules really do there.
 	function* steps(source, options) {
-		const seen = {}, r = yield* guess(source, options, seen), s = seen.all;
+		const seen = {}, r = yield* judge(source, options, seen);
+		// what was worked out for the student's own lines may only be so because that one is gone
+		if (r && seen.gone && r.why !== 'given') { const h = r.kind === 'line' || /^(A change to line|Line \d+ (works in|does nothing|comes closest|only asks))/.test(r.hints[1] || '') ? '' : r.hints[1] || ''; r.hints = [r.hints[0], seen.gone + (h && ' ' + h.replace(/^Write one more/, 'Then write one more'))]; }
+		return r;
+	}
+	function* judge(source, options, seen) {
+		const r = yield* guess(source, options, seen), s = seen.all;
 		if (!s) return null;
 		if (r && r.back) { delete r.back; return r; }
 		const { drill, lines, b, base, k } = s, at = base.pass.findIndex(p => !p), c = drill.cases[at], about = { name: c.name, map: c.map, keys: c.keys || '', expect: c.expect };
@@ -1153,7 +1185,7 @@ var LiveCoach = (function () {
 		}
 		yield;
 		// what is known for sure beats a guess of another kind
-		const KIN = { late: /^late/, swap: /^(order|swap|plus)/, again: /^cmd/, crowd: /^(atom\+|group)/, floor: /^(atom\+|group)/, stuck: /^(name|group|cell)/, halted: /^(move|name|atom|group|way)/, later: /^(order|swap|name|drop)/, taken: /^(move|atom|order|swap|drop)/, behind: /^(late|move|atom|place|name)/, loop: /./ };
+		const KIN = { late: /^late/, swap: /^(order|swap|plus)/, again: /^cmd/, crowd: /^(atom\+|group)/, floor: /^(atom\+|group)/, erased: /^(atom|name|move|place|group|flip)/, stuck: /^(name|group|cell)/, halted: /^(move|name|atom|group|way)/, later: /^(order|swap|name|drop)/, taken: /^(move|atom|order|swap|drop)/, behind: /^(late|move|atom|place|name)/, loop: /./ };
 		const odds = seen.odds, clash = !!t && !!t.fact && !!odds && !KIN[t.fact].test(odds.change) || !!t && !!odds && odds.change === 'atom+' && /have to be there|has to be there/.test(r ? r.hints[1] : ''), acts = l => !!t && t.acts.includes(l - 1);
 		// the first hint in parts, for the kinds that aren't a trace
 		const dress = r => {
