@@ -16,6 +16,8 @@
 // { ..., quiet: true } is a game whose rules are right and whose level is drawn badly:
 // it passes when nothing is said, or when the first explanation is one of `kinds`.
 // { ..., changes: ["text of a line", ...] }: the correction must change these lines and no others.
+// { ..., says: ["words", ...], never: ["words", ...] }: what the first explanation or its correction must
+// have in it, and what no explanation of this game that is shown may have in it.
 // A case passes when the first explanation has one of the kinds and points at one
 // of the lines. Cases in set-aside-*.json were written after the explainer was tuned
 // on the others, and scored before anything was changed because of them.
@@ -102,11 +104,13 @@ function score(c) {
 		const ok = !first || first.confidence < SURE || c.kinds.includes(first.kind);
 		return { c, src, said, ms, ok, hidden: !first || first.confidence < SURE };
 	}
+	const words = n => [n.title, n.text, ...(n.fix ? [n.fix, ...(n.fix.more || [])].map(f => f.after) : [])].join('\n');
+	const wording = (c.says || []).every(w => first && words(first).includes(w)) && !(c.never || []).some(w => said.some(n => n.confidence >= SURE && words(n).includes(w)));
 	const right = rightLines(c, src);
 	const line = !!first && right.has(first.line), kind = !!first && c.kinds.includes(first.kind);
 	const at = first && first.fix ? [first.fix, ...(first.fix.more || [])].map(f => src.split('\n')[f.line - 1].trim()).sort().join('\n') : '';
 	const all = !c.changes || at === c.changes.slice().sort().join('\n');
-	return { c, src, said, ms, ok: line && kind && all, line, kind, hidden: !first || first.confidence < SURE };
+	return { c, src, said, ms, ok: line && kind && all && wording, wording, line, kind, hidden: !first || first.confidence < SURE };
 }
 
 function load(re) {
@@ -126,7 +130,7 @@ function cases(title, set, verbose) {
 	console.log(`  time: median ${ms[ms.length >> 1]} ms, 9 in 10 under ${ms[Math.floor(ms.length * 0.9)]} ms, slowest ${ms[ms.length - 1]} ms`);
 	for (const r of res) if (!r.ok || verbose && r.hidden && !r.c.quiet) {
 		const f = r.said[0];
-		console.log(`  ${r.ok ? 'hidden' : 'MISS'} ${r.c.id} [wanted ${r.c.kinds[0]}${r.c.at ? ` at "${r.c.at[0]}"` : ''}] got ${f ? `${f.kind} line ${f.line} (${f.confidence}) ${f.title}${r.c.changes && r.line && r.kind ? ', but its correction changes other lines than it should' : ''}` : 'nothing'}`);
+		console.log(`  ${r.ok ? 'hidden' : 'MISS'} ${r.c.id} [wanted ${r.c.kinds[0]}${r.c.at ? ` at "${r.c.at[0]}"` : ''}] got ${f ? `${f.kind} line ${f.line} (${f.confidence}) ${f.title}${r.c.changes && r.line && r.kind && r.wording ? ', but its correction changes other lines than it should' : ''}${r.wording === false ? ', with the wrong words' : ''}` : 'nothing'}`);
 	}
 }
 

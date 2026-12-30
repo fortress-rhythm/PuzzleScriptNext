@@ -1157,7 +1157,9 @@ var LiveExplain = (function () {
 			if (r.late) {
 				const mv = [...r.lhs, ...r.rhs].flat(2).find(c => c.dir && !['no', 'random', '...', 'randomdir'].includes(c.dir));
 				if (mv) {
-					say('late-movement', 0.95, '"late" rules can\'t use ' + (ARROWS.includes(mv.dir) ? 'arrows' : '"' + mv.dir + '"'), 'A late rule runs after everything has finished moving, so there is no movement left to look at or to give. This rule uses "' + mv.dir + ' ' + mv.name + '". Take out the word "late".', { after: raw(r.line).replace(/\blate\s+/i, '') });
+					const str = side => side.map(g => g.map(c => c.map(x => ((x.dir || '') + ' ' + x.name).trim()).join(' '))), text = ruleText(r), end = text.slice(text.indexOf('->') + 2).replace(/\[[^\[\]]*\]/g, '').trim();
+					const way = lateWays(m, str(r.lhs), str(r.rhs), true)[0], tail = (raw(r.line).match(/\s*(\/\/.*|\([^()]*\)\s*)$/) || [''])[0];
+					say('late-movement', 0.95, '"late" rules can\'t use ' + (ARROWS.includes(mv.dir) ? 'arrows' : '"' + mv.dir + '"'), LATE_WHY + ' This rule uses "' + mv.dir + ' ' + mv.name + '". ' + way.say, { after: way.late ? raw(r.line).replace(/\blate\s+/i, '') : raw(r.line).match(/^\s*/)[0] + text.slice(0, text.indexOf('[')) + sides(way.lhs, way.rhs, end) + tail });
 					continue;
 				}
 			}
@@ -1220,6 +1222,38 @@ var LiveExplain = (function () {
 		return { after: bg ? rest.join(', ') + '\n' + o.name : o.name + '\n' + rest.join(', '), fixLine: l.line };
 	}
 
+	const LATE_WHY = 'A late rule runs after everything has finished moving, so there is no movement left to look at or to give.';
+	const sides = (a, b, end) => [a, b].map(q => q.map(g => '[ ' + g.map(c => c + ' ').join('| ') + ']').join(' ').replace(/ {2,}/g, ' ')).join(' -> ') + (end ? (b.length ? ' ' : '') + end : '');
+	// The two ways out for a late rule with a movement in it, the likelier one first:
+	// take out late, or take out the sign. The squares come as text, "> Crate".
+	// pushed: something in the game makes the moving thing move.
+	function lateWays(m, lhs, rhs, pushed) {
+		const SIGN = /([<>^]|\b(?:v|moving|stationary|up|down|left|right|action|horizontal|vertical|orthogonal|perpendicular|parallel)\b)\s+(?=[\p{L}\p{N}_])/giu;
+		const strip = c => c.replace(SIGN, ''), bare = q => q.map(g => g.map(strip)), all = q => q.flat().join(' | ');
+		const signs = [...new Set((all(lhs) + ' | ' + all(rhs)).match(SIGN).map(x => x.trim()))], sign = signs.length > 1 ? signs.every(x => /^[<>^]$/.test(x)) ? 'the arrows' : 'the words of movement' : /^[<>^]$/.test(signs[0]) ? 'the ' + signs[0] : 'the word ' + signs[0];
+		const things = c => [...c.matchAll(/(?:([<>^]|\b(?:v|moving|up|down|left|right|action|no|stationary)\b)\s+)?([\p{L}\p{N}_]+)/giu)].map(x => ({ dir: (x[1] || '').toLowerCase(), name: x[2], low: m.low(x[2]) }));
+		// does it move something, or only look and replace?
+		const sorted = c => things(c).filter(x => x.dir !== 'no').map(x => x.low).sort().join();
+		const replaces = !rhs.length || lhs.some((g, i) => g.some((c, j) => sorted(c) !== sorted((rhs[i] || [])[j] || '')));
+		const gives = rhs.some((g, i) => g.some((c, j) => things(c).some(x => x.dir && !/^(no|stationary)$/.test(x.dir) && !things((lhs[i] || [])[j] || '').some(y => y.low === x.low && y.dir === x.dir))));
+		// "> Crate | Hole": once the move is over the two share a square, if they can
+		let to = { lhs: bare(lhs), rhs: bare(rhs) }, met = null, apart = false;
+		const objsOf = x => (m.meaning(x) || { objs: [] }).objs;
+		lhs.forEach((g, i) => g.forEach((c, j) => {
+			const [a, b] = [things(c), things(g[j + 1] || '')], x = a.find(z => z.dir === '>') || b.find(z => z.dir === '<');
+			if (met || j + 1 >= g.length || !x) return;
+			const from = a.includes(x) ? a : b, into = from === a ? b : a;
+			const X = objsOf(x.name), Y = into.filter(z => z.dir !== 'no'), right = rhs[i];
+			if (from.length > 1 || !Y.length || Y.some(y => !objsOf(y.name).length || objsOf(y.name).some(o => X.some(p => p.layer === o.layer))) || right && right.length !== g.length) { apart = true; return; }
+			const join = q => { const one = [...new Set((strip(q[j]) + ' ' + strip(q[j + 1])).trim().split(/\s+/).filter(Boolean))].join(' '); return [...q.slice(0, j).map(strip), one, ...q.slice(j + 2).map(strip)]; };
+			met = [x.name, Y[0].name];
+			to = { lhs: to.lhs.map((q, k) => k === i ? join(g) : q), rhs: to.rhs.map((q, k) => k === i ? join(right) : q) };
+		}));
+		const during = 'take out the word late', keep = 'keep late and take out ' + sign;
+		const late = { late: true, lhs, rhs, say: 'Either ' + during + ', so that this happens during the move; or ' + keep + (met ? ' and the |, because once the move is over ' + met[0] + ' is on the same square as ' + met[1] : ', if it should only look at where things ended up') + '.' };
+		const still = { lhs: to.lhs, rhs: to.rhs, say: 'Either ' + keep + (!pushed ? ', because nothing here makes anything move' : met ? ' and the |, because once the move is over ' + met[0] + ' is on the same square as ' + met[1] : ', because then it looks at where things ended up') + '; or ' + during + ', if this should happen during the move.' };
+		return !pushed || !gives && replaces && !apart ? [still, late] : [late, still];
+	}
 	function cellFix(m, r, p) {
 		if (!r.rhs.length || r.lhs.length > 1 || Math.abs(p.left - p.right) !== 1) return {};
 		// a | left out between two things that can't share a square
@@ -2815,6 +2849,8 @@ var LiveExplain = (function () {
 				if (eaten) { S('rule-order', r.line, 0.94, 'The ' + eaten.name + ' is already gone here', 'Rules run from top to bottom. Line ' + a.line + ' takes the ' + eaten.name + ' away first, so when this rule looks for it there is none. Move this rule above line ' + a.line + '.', { edit: moveTo(r.line, a.line), related: [{ line: a.line, text: 'this one takes it away' }] }); break; }
 			}
 			// ---- 3 becomes 2 becomes 1, in one turn
+			// Background, or anything else that every square has: it can't come and go
+			const everywhere = x => { const O = objsOf(x); return !!O.length && (O.some(o => m.floor.has(o)) || maps.length > 0 && maps.every(l => l.rows.every(t => [...t].every(z => { const e = m.meaning(z); return e && O.some(o => e.objs.includes(o)); })))); };
 			const change = q => { const out = []; q.rhs.forEach((g, i) => g.forEach((c, k) => { const L = yes((q.lhs[i] || [])[k] || []), R = yes(c), gone = L.filter(x => !R.some(y => low(y.name) === low(x.name))), come = R.filter(x => !L.some(y => low(y.name) === low(x.name))); if (gone.length === 1 && come.length <= 1) out.push({ from: gone[0].name, to: come[0] && come[0].name, rest: [...q.lhs.flat(2)].filter(x => x !== gone[0]).map(x => x.dir + ' ' + low(x.name)).sort().join() }); })); return out; };
 			const next = rules[n + 1];
 			if (next && next.late === r.late && !next.plus && r.prefix.join() === next.prefix.join() && r.lhs.length === next.lhs.length) for (const x of change(r)) {
@@ -2867,7 +2903,7 @@ var LiveExplain = (function () {
 			}));
 			// ---- works like a switch that never goes back
 			if (/\b(only (open|on|while|when)[^.]{0,30}while|while\b|as long as|otherwise|closes? (again|when|if)|shuts? (again|when|if)|goes? back|(open|on) (only )?(while|when)|when (nothing|no one|nobody)|un(press|cover))/.test(t)) for (const x of change(r)) {
-				if (!x.to || me(x.from) || me(x.to) || r.lhs.some(g => g.some(c => yes(c).some(y => me(y.name)) && c.some(y => low(y.name) === low(x.from)))) || r.lhs.flat(2).some(y => me(y.name) && y.dir)) continue;
+				if (!x.to || everywhere(x.to) || me(x.from) || me(x.to) || r.lhs.some(g => g.some(c => yes(c).some(y => me(y.name)) && c.some(y => low(y.name) === low(x.from)))) || r.lhs.flat(2).some(y => me(y.name) && y.dir)) continue;
 				const other = objsOf(x.from), made = q => q !== r && change(q).some(z => z.to && objsOf(z.to).some(o => other.includes(o)));
 				if (rules.some(made) || !other.some(o => maps.some(l => l.has.has(o)))) continue;
 				if (![x.from, x.to].some(q => { const w = q.replace(/([a-z])([A-Z])/g, '$1 $2').split(/[\s_]/)[0]; return new RegExp('\\b' + esc(w.toLowerCase())).test(t); })) continue;
@@ -3606,7 +3642,7 @@ var LiveExplain = (function () {
 				S('command-in-message', r.line, 0.96, '"' + hid[1] + '" is only shown as words', 'Everything after message is text for the player to read, so ' + w + ' does nothing here. Put ' + w + ' before message.', { after: raw(r.line).replace(new RegExp('\\s*\\b' + hid[1] + '\\s*$', 'i'), '').replace(/\bmessage\b/i, w + ' message') });
 			}
 			// ---- the player stops, though the rule lets it go on
-			const one = cells[0] && cells[0].find(x => me(x.name) && x.dir === '>'), after = one && out[0] && out[0].find(x => me(x.name));
+			const one = !r.late && cells[0] && cells[0].find(x => me(x.name) && x.dir === '>'), after = one && out[0] && out[0].find(x => me(x.name));
 			if (one && after && !after.dir && !r.commands.length && cells.length === 2 && cells[1].length && cells[1].every(x => x.dir === 'no') && !out[1].length && out[0].some(x => x.dir !== 'no' && !cells[0].some(y => low(y.name) === low(x.name))) && !/\b(can'?t|cannot|stop|not|never)\b/.test(t))
 				S('player-stays', r.line, 0.95, one.name + ' stops here', 'On the right side ' + one.name + ' has lost its >, and that takes the step back. Write > ' + one.name + ' there too.', edited(r, c => { c.rhs[0][0].forEach(x => { if (low(x.name) === low(after.name)) x.dir = '>'; }); }));
 			if (one && after && !after.dir && !r.commands.length && r.lhs.length === 1 && cells.length === 1 && out.length === 1 && cells[0].some(x => !me(x.name) && x.dir !== 'no' && !out[0].some(y => low(y.name) === low(x.name))) && !/\b(can'?t|cannot|stops?|stuck|sticky|slow|not|never|stays?|first|dig|instead)\b/.test(t))
@@ -5022,6 +5058,14 @@ var LiveExplain = (function () {
 				const cellsOf = z => [...z.matchAll(GROUP)].map(g => g[1].split('|').map(c => c.trim())), lg = cellsOf(L), rg = cellsOf(R);
 				const pre = L.slice(0, Math.max(0, L.indexOf('['))).trim(), end = R.slice(R.lastIndexOf(']') + 1).trim();
 				const write = (a, b) => (pre ? pre + ' ' : '') + a.map(g => '[ ' + g.join(' | ') + ' ]').join(' ') + ' -> ' + b.map(g => '[ ' + g.join(' | ') + ' ]').join(' ') + (end ? ' ' + end : '');
+				// Does this rule push x along? Only what is in the way of the moving thing can be pushed.
+				// 1: yes, by its name, by the note, or since another rule moves it; 0.5: it may be a door as well.
+				const pushable = (cells, x) => {
+					const of = z => (m.meaning(z) || { objs: [] }).objs, X = of(x), M = [...cells.join(' | ').matchAll(/[<>^]\s+([\p{L}\p{N}_]+)/gu)].flatMap(q => of(q[1]));
+					if (!X.length || !X.every(o => M.some(p => p.layer === o.layer && p !== o))) return 0;
+					const told = near.match(/\b(?:push|mov|shov|kick)\w*\b(.*)/i), first = told && all.concat('background').map(z => [told[1].toLowerCase().indexOf(low(z)), z]).filter(q => q[0] >= 0).sort((a, b) => a[0] - b[0])[0];
+					return first && low(first[1]) === low(x) || X.every(o => m.moved && m.moved.has(o) || /crate|box|block|boulder|ball|barrel/i.test(o.name)) ? 1 : 0.5;
+				};
 				const names = c => words(c).filter(x => known(x) && !new RegExp('\\bno\\s+' + esc(x) + '\\b', 'i').test(c)).map(low);
 				const fit = (a, b) => { let v = 0; a.forEach((c, i) => { const x = names(c), y = names(b[i] || ''); v += c === '...' || b[i] === '...' ? (c === b[i] ? 1 : -1) : x.length && y.length ? (x.some(z => y.includes(z)) ? 1 : 0.4) : !x.length && !y.length ? 0.9 : 0.5; }); return v / Math.max(1, a.length); };
 				// a word in front of the first [
@@ -5066,7 +5110,7 @@ var LiveExplain = (function () {
 								const z = short.slice(); z.splice(j, 0, ''); if (z.length !== long.length) continue;
 								const gone = names(long[j]), there = gone.length && short.some(c => names(c).includes(gone[0])) ? 0.14 : 0; // it only changed places
 								base(v(z), 0.42 + 0.48 * fit(z, long) + there - (gone.length && !right ? 0.1 : 0), gone.length && right ? 'For a square that ends up empty, keep the | and leave the space blank. If ' + known(gone[0]) + ' should still be there, write it again.' : 'For an empty square, keep the | and leave the space blank.', { text });
-								const arrow = (long.join('|').match(/(?:^|\|)([<>])\s*[^|]+/) || [])[1]; if (gone.length === 1 && right && /^[\p{L}\p{N}_]+$/u.test(long[j]) && arrow) { const y = short.slice(); y.splice(j, 0, arrow + ' ' + long[j]); base(v(y), 0.445 + 0.48 * fit(y, long) + (/push|move|shov|kick/i.test(near) ? 0.05 : 0) - there, 'Write ' + arrow + ' ' + long[j] + ' ' + where + ' as well, so that it moves along.', { text }); }
+								const arrow = (long.join('|').match(/(?:^|\|)([<>])\s*[^|]+/) || [])[1]; const push = gone.length === 1 && right && /^[\p{L}\p{N}_]+$/u.test(long[j]) && arrow ? pushable(long, long[j]) : 0; if (push) { const y = short.slice(); y.splice(j, 0, arrow + ' ' + long[j]); base(v(y), 0.445 + 0.48 * fit(y, long) + (/push|move|shov|kick/i.test(near) ? 0.05 : 0) - there - (push < 1 ? 0.2 : 0), 'Write ' + arrow + ' ' + long[j] + ' ' + where + ' as well, so that it moves along.', { text }); }
 								if (gone.length) { const y = short.slice(); y.splice(j, 0, long[j]); base(v(y), 0.44 + 0.4 * fit(y, long) + (saysName(near, known(gone[0])) && /push|move/i.test(near) ? 0.05 : 0) - there, 'Write ' + long[j] + ' ' + where + ' as well.', { text }); }
 							}
 							const cut = long.slice(); cut.splice(dots >= 0 && !short.includes('...') ? dots : long.length - 1, 1);
@@ -5083,12 +5127,10 @@ var LiveExplain = (function () {
 					})));
 					// late rules have no arrows
 					if (/\blate\b/i.test(pre) && /[<>^]|\b(moving|stationary|up|down|left|right|action)\b/i.test(lg.concat(rg).flat().join(' '))) {
-						const movers = new Set([...lg, ...rg].flat().flatMap(c => [...c.matchAll(/([<>^]|\b(?:moving|up|down|left|right|action))\s+([\p{L}\p{N}_]+)/giu)].map(q => q[2]))), leftMovers = [...lg.flat().join(' ').matchAll(/([<>^]|\b(?:moving|up|down|left|right|action))\s+([\p{L}\p{N}_]+)/giu)].map(q => q[2]);
+						const leftMovers = [...lg.flat().join(' ').matchAll(/([<>^]|\b(?:moving|up|down|left|right|action))\s+([\p{L}\p{N}_]+)/giu)].map(q => q[2]);
 						const given = new Set(m.rules.filter(r => r.line !== at).flatMap(r => r.rhs.flat(2)).filter(x => x.dir && x.dir !== 'no' && x.name).map(x => low(x.name)));
 						const moves = leftMovers.length ? leftMovers.some(x => isPlayerName(m, x) || given.has(low(x))) : true;
-						const bare = g => g.map(q => q.map(c => c.replace(/([<>^]|\b(?:moving|stationary|up|down|left|right|action))\s+(?=[\p{L}])/giu, '')));
-						base(write(lg, rg).replace(/\blate\s+/i, ''), moves ? 0.95 : 0.6, 'Take out the word late.');
-						base(write(bare(lg), bare(rg)), moves ? 0.6 : 0.95, 'Nothing pushes ' + (leftMovers[0] || 'it') + ', so it never moves. Keep late and take out the arrow' + (movers.size > 1 || /[<>^].*->.*[<>^]/.test(s) ? 's' : '') + '.');
+						lateWays(m, lg, rg, moves).forEach((w, k) => base((w.late ? write(lg, rg).replace(/\blate\s+/i, '') : write(w.lhs, w.rhs)).replace(/ {2,}/g, ' '), k ? 0.75 : 0.95, w.say));
 					}
 					// a list on the right side: the game can't choose
 					for (const x of new Set(rg.flat().flatMap(names))) {
