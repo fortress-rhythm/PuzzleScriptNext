@@ -1,11 +1,11 @@
 // What the cover page says about progress. Every figure here was measured; "not measured yet" where it wasn't.
 window.STATUS = {
-	when: 'Early version, updated December 29, 2026. This page is updated as the work goes on. The dark line on a bar is the target.',
+	when: 'Early version, updated December 30, 2026. This page is updated as the work goes on. The dark line on a bar is the target.',
 	goals: [
 		{ goal: 'Same behaviour as the original engine', note: 'Target: every board the same after 20,000 random moves on all 155 example games.',
 			now: 'Met on every game that can be compared: 154 of 154, with no difference. The 155th, patt/level.txt, does not load in the original editor either.', pct: 99.4, target: 100 },
-		{ goal: 'Answers within 2 seconds', note: 'Target: at least 9 in 10 of the example levels. There are 1,457 that the original engine can play; the plan said about 1,480. The figure here is for the 1,290 in the games used for development.',
-			now: '73%: 941 of 1,290 levels, counting only the time the search really gets. On our busy test computer, going by the clock, it was 69%, and a slow laptop will also do worse. This counts 56 levels in games that have no way to win at all. All 30 workshop and exercise levels are answered, each in under a fifth of a second. Most of the misses are long expert puzzles.', pct: 73, target: 90 },
+		{ goal: 'Answers within 2 seconds', note: 'Target: at least 9 in 10 of the example levels. There are 1,457 that the original engine can play; the plan said about 1,480.',
+			now: '76%: 1,102 of all 1,457 levels, timed by the clock on a quiet computer with one search at a time. On the 30 games kept out of all tuning it was 82% (137 of 167). 70 of the answers are for levels in games that have no way to win at all. A slow or busy laptop will do worse. All 30 workshop and exercise levels are answered, each in under a fifth of a second. Most of the misses are long expert puzzles.', pct: 76, target: 90 },
 		{ goal: 'Naming the real mistake', note: 'Target: at least 85 of 100 broken beginner games, written by a separate agent and kept hidden from the builders. A second hidden set is ready and unused.',
 			now: '53% on the first sealed exam. Since then an outside judge has marked newer versions on games the builder had not seen: 28 of 50, then 15 of 25, then 30 of 50 for the version on this page. That is about 60% each time, so the method is being changed, not just extended. The next sealed exam waits until that is clearly higher.', pct: 60, target: 85 },
 		{ goal: 'Beginners finish the course exercises alone', note: 'First with AI beginners who know nothing about the game, then with your students.',
