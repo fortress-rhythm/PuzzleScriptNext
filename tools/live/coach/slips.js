@@ -55,7 +55,8 @@ GOOD.forEach((g, gi) => {
 		if (p === null || p === total) return;
 		const u = process.cpuUsage().user, r = C.look(src, options); times.push((process.cpuUsage().user - u) / 1000);
 		const k = !r ? 'quiet' : j.gone ? r.kind === 'missing' ? 'right' : 'wrong' : r.kind === 'line' && r.before.trim() === j.line ? 'right' : 'wrong';
-		t.n++; t[k]++; if (r && r.after === j.was) t.exact++;
+		t.n++; t[k]++; if (r) for (const h of [0.6, 0.75]) if (r.sure >= h) { const q = k + ' from ' + h; t[q] = (t[q] || 0) + 1; }
+		if (times[times.length - 1] > 4000) console.log('SLOW', g.d, held ? '' : j.line || j.gone, r && r.work, Math.round(times[times.length - 1])); if (r && r.after === j.was) t.exact++;
 		if (argv.includes('-v') && !held && k !== 'right') console.log(`${k.toUpperCase()} ${g.d} ${j.gone ? 'forgot ' + j.gone : j.line + '   was ' + j.was}\n     ${r ? `${r.sure} ${r.kind} ${r.before || ''} -> ${r.after} (${r.all ? 'all' : 'some'}) ${r.hints[0]}` : ''}`);
 	});
 });

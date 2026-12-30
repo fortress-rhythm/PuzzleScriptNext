@@ -103,25 +103,28 @@ var LiveCoach = (function () {
 			for (const l of lines) { if (l.head === 'levels') break; if (l.head || l.code) text += l.code + '\n'; else if (l.section === 'objects' || l.section === '') text += '\n'; }
 			if (seen.has(text)) return seen.get(text);
 			b.tried++;
+			const first = b.tried === 1;
 			let r = null;
 			const c = o.compile(text + levels);
 			if (!c.errors.length && c.state && c.state.levels.length === maps.length) {
 				let program = null;
 				try { program = o.FastEngine.compile(c.state); } catch (e) { program = null; }
-				if (program && !program.unsupported) { program.backend = 'js'; b.state = b.state || c.state; r = play(c.state, program); }
+				if (program && !program.unsupported) { program.backend = 'js'; b.state = b.state || c.state; r = play(c.state, program, first); }
 			}
 			seen.set(text, r);
 			return r;
 		};
-		function play(state, program) {
+		function play(state, program, first) {
 			const S = state.STRIDE_OBJ, shown = new Int32Array(S), pass = [], miss = [], ends = [];
 			for (const k in state.glyphDict) if (k.length === 1) for (const id of state.glyphDict[k]) if (id >= 0) shown[id >> 5] |= 1 << (id & 31);
+			let stuck = false;
 			drill.cases.forEach((c, i) => {
+				if (stuck) return;
 				const l = state.levels[at[i][0]], board = program.board(l.width, l.height);
 				let won = false, crash = false;
 				if (board.setRandom) { let s = 7; board.setRandom(() => { s = Math.imul(s ^ (s >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0; return (s >>> 0) / 4294967296; }); }
 				board.load(l.objects);
-				for (const k of c.keys || '') if (k in KEYS) { const fl = board.move(KEYS[k]); if (fl & F.WIN) won = true; if (fl & F.CRASH) crash = true; if (fl & F.RESTART) board.load(l.objects); }
+				for (const k of c.keys || '') if (k in KEYS) { const fl = board.move(KEYS[k]); if (fl & F.WIN) won = true; if (fl & F.CRASH) crash = true; if (fl & F.LOOPED && !first) { stuck = true; b.tried += 4; return; } if (fl & F.RESTART) board.load(l.objects); }
 				const now = board.objects, n = l.width * l.height * S;
 				let bad = 0, hash = won ? 1 : 2;
 				for (let k = 0; k < n; k++) hash = Math.imul(hash ^ (now[k] & shown[k % S]), 0x01000193) + (hash >>> 13) | 0;
@@ -129,6 +132,7 @@ var LiveCoach = (function () {
 				else { const want = state.levels[at[i][1]].objects; for (let k = 0; k < n; k++) if ((now[k] ^ want[k]) & shown[k % S]) bad++; }
 				pass.push(!bad && !crash); miss.push(crash ? 9 : bad); ends.push(hash);
 			});
+			if (stuck) return null;          // rules that go round and round are no help, and slow
 			return { pass, miss, ends, passed: pass.filter(Boolean).length };
 		}
 		return b;
@@ -192,7 +196,7 @@ var LiveCoach = (function () {
 			// the cells
 			const same = r.L.length === r.R.length && r.L.every((p, k) => p.length === r.R[k].length);
 			if (same) r.L.forEach((p, pi) => {
-				if (p.length > 1 && !p.includes(null)) for (let k = 1; k < p.length; k++) put(p.some(c => c.some(a => GOES.has(a.m))) ? 2.6 : 1.2, { t: 'dots+' }, q => { q.L[pi].splice(k, 0, null); q.R[pi].splice(k, 0, null); });
+				if (p.length > 1 && !p.includes(null)) for (let k = 1; k < p.length; k++) put(p.some(c => c.some(a => GOES.has(a.m))) ? 4 : 1.2, { t: 'dots+' }, q => { q.L[pi].splice(k, 0, null); q.R[pi].splice(k, 0, null); });
 				if (p.includes(null)) put(1.3, { t: 'dots-' }, q => { const k = p.indexOf(null); q.L[pi].splice(k, 1); q.R[pi].splice(k, 1); });
 				if (p.length === 2 && !p.includes(null)) { put(1.3, { t: 'flip', side: 'R' }, q => { q.R[pi].reverse(); }); put(late ? 1.1 : 1.4, { t: 'join' }, q => { q.L[pi] = [q.L[pi].flat()]; q.R[pi] = [q.R[pi].flat()]; }); }
 				if (p.length === 1 && p[0] && p[0].length > 1 && r.R[pi][0]) for (let k = 1; k < p[0].length; k++) put(1.6, { t: 'split' }, q => { const names = new Set(p[0].slice(0, k).map(a => low(a.n))), c = q.R[pi][0]; q.L[pi] = [q.L[pi][0].slice(0, k), q.L[pi][0].slice(k)]; q.R[pi] = [c.filter(a => names.has(low(a.n))), c.filter(a => !names.has(low(a.n)))]; });
@@ -201,7 +205,7 @@ var LiveCoach = (function () {
 				if (p.length > 2) for (const k of [0, p.length - 1]) put(1.9, { t: 'cell-' }, q => { q.L[pi].splice(k, 1); q.R[pi].splice(k, 1); });
 			});
 			if (same && r.L.length === 2) { put(1.2, { t: 'beside' }, q => { q.L = [q.L.flat()]; q.R = [q.R.flat()]; }); for (const f of [0, 1]) put(1.4, { t: 'beside' }, q => { q.L = [q.L[f].concat([null], q.L[1 - f])]; q.R = [q.R[f].concat([null], q.R[1 - f])]; }); put(1.4, { t: 'beside' }, q => { q.L = [q.L[1].concat(q.L[0])]; q.R = [q.R[1].concat(q.R[0])]; }); }
-			if (same && r.L.length === 1 && r.L[0].length === 2 && !r.L[0].includes(null)) put(r.L[0].some(c => c.some(a => GOES.has(a.m))) ? 2.6 : 1.5, { t: 'apart' }, q => { q.L = q.L[0].map(c => [c]); q.R = q.R[0].map(c => [c]); });
+			if (same && r.L.length === 1 && r.L[0].length === 2 && !r.L[0].includes(null)) put(r.L[0].some(c => c.some(a => GOES.has(a.m))) ? 4 : 1.5, { t: 'apart' }, q => { q.L = q.L[0].map(c => [c]); q.R = q.R[0].map(c => [c]); });
 			if (r.R.length) put(1.5, { t: 'sides' }, q => { const l = q.L; q.L = q.R; q.R = l; });
 			// other places among the rules
 			for (const [j] of rules) if (j !== i) { if (j > i && j === (rules.find(x => x[0] > i) || [])[0]) out.push({ line: i, cost: 1.1, what: { t: 'order', rule: r, other: j }, swap: [i, j] }); else if (Math.abs(rules.findIndex(x => x[0] === i) - rules.findIndex(x => x[0] === j)) > 1 && i < j) out.push({ line: i, cost: 1.5, what: { t: 'order', rule: r, other: j }, swap: [i, j] }); }
@@ -375,7 +379,8 @@ var LiveCoach = (function () {
 		const offBase = base.miss.reduce((a, x) => a + Math.min(x, 6), 0);
 		let found = one.filter(t => t.all).map(t => ({ line: t.e.line, e: t.e, cost: t.cost, t }));
 		const fresh = [];
-		if (!found.some(f => f.cost < 2.2 && f.e.what.t !== 'way')) {
+		const ends = failing.every(i => drill.cases[i].expect === 'no win');
+		if (!found.some(f => f.cost < 2.2 && f.e.what.t !== 'way' && !(ends && !/^(win|given)/.test(f.e.what.t)))) {
 			// one more rule?
 			const rows = lines.map((l, i) => l.section === 'rules' ? i : -1).filter(i => i >= 0), end = lines.findIndex(l => l.head === 'winconditions' || l.head === 'levels'), top = rows.length ? (lines.findIndex(l => l.section === 'rules' && l.code) + 1 || end + 1) - 1 : end;
 			for (const q of newRules(w)) {
@@ -408,7 +413,7 @@ var LiveCoach = (function () {
 		// lines that make no difference to any check: which way they work can't be what's wrong
 		const dead = new Set();
 		for (const i of new Set(found.filter(f => f.e.what.t === 'way').map(f => f.line))) { const v = b.run(apply(lines, { set: [[i, null]] })); if (v && v.ends.every((h, k) => h === base.ends[k])) dead.add(i); }
-		for (const f of found) put(f.line, f, weigh(f.cost) * (f.e.what.t === 'way' && dead.has(f.line) ? 0.05 : 1) * (f.two ? f.other.line === f.line ? 4 : 1.5 : 2) * (f.t.r && !f.two && f.t.gain.some(i => unsaid(i).length) ? 0.5 : 1));
+		for (const f of found) put(f.line, f, weigh(f.cost) * (f.e.what.t === 'way' && dead.has(f.line) ? 0.05 : 1) * (!maps && !/^(win|given)/.test(f.e.what.t) && lines[f.line].section !== 'winconditions' && failing.every(i => drill.cases[i].expect === 'no win') ? 0.1 : 1) * (f.two ? f.other.line === f.line ? 4 : 1.5 : 2) * (f.t.r && !f.two && f.t.gain.some(i => unsaid(i).length) ? 0.5 : 1));
 		for (const t of one) if (!t.all && t.gain.length && !t.loss.length) {
 			const odd = t.gain.some(i => unsaid(i).length);
 			put(t.e.line, { line: t.e.line, e: t.e, cost: t.cost, t, part: true }, weigh(t.cost + 0.3) * (t.cost <= 1 ? 2 : 1) * part(t.gain) * (odd ? 0.15 : 1));
@@ -421,8 +426,8 @@ var LiveCoach = (function () {
 		const wanted = new Set(); for (const [, x] of all2) for (const c of x.L.flat()) if (c) for (const a of c) { wanted.add(low(a.n)); for (const y of props.get(low(a.n)) || []) wanted.add(y); }
 		if (!found.some(f => !f.two)) for (const [j, x] of all2) for (const a of x.R.flat().filter(Boolean).flat()) if (state.objects[low(a.n)] && !drawn.has(low(a.n)) && !wanted.has(low(a.n))) put(j, { line: j, e: { line: j, cost: 0, what: { t: 'left', rule: x, name: a.n } }, t: { gain: [failing[0]], all: false } }, 0.4);
 		const silent = failing.filter(i => unsaid(i).length);
-		if (!found.some(f => !f.two && f.cost < 2.2 && !(f.e.what.t === 'way' && dead.has(f.line)))) {
-			for (const t of fresh) put('new', t, weigh(t.cost - 0.4 + (t.names.some(x => !(t.win ? wins : spoken).has(low(x))) ? 0 : 0.6)) * (t.all ? 3 : 1.5) * part(t.gain), t.names.join());
+		if (ends || !found.some(f => !f.two && f.cost < 2.2 && !(f.e.what.t === 'way' && dead.has(f.line)))) {
+			for (const t of fresh) put('new', t, weigh(t.cost - 0.4 + (t.names.some(x => !(t.win ? wins : spoken).has(low(x))) ? 0 : 0.9)) * (t.all ? 3 : 1.5) * part(t.gain), t.names.join());
 			if (idle.length) put('new', null, 0.03 * idle.length / failing.length, 'idle');
 			if (silent.length) put('new', null, 0.25 * silent.length / failing.length, 'silent');
 			if (!lines.some(l => l.section === 'rules' && l.code && !given.has(lines.indexOf(l)))) put('new', null, 1, 'none');
