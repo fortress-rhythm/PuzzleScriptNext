@@ -313,7 +313,8 @@ shows one step at a time (kind 'trace' has only the two hints: what the rules do
 (`all`), and only to read. `say` (lead, steps, marks) is drawn in place of `hints[0]` when it is there: the lead, the small boards
 with the marked squares, then the steps. `afterKind` 'line' shows it as code; anything else is advice, shown as a sentence.
 The explainer and the shortcut warnings say nothing about an exercise that compiles, so that there is one voice; about one that doesn't, the
-explainer speaks as always. Until the exercise is done, the level's own line is quiet and has no tick. `COACH = false` in `ui.js` puts both back as they were without the coach.
+explainer speaks as always. An exercise is only called done when none of its levels is proved unwinnable; while a level is
+still looked at, the panel says so. A level without an answer, or a drill without a win condition, is no objection. Until the exercise is done, the level's own line is quiet and has no tick. `COACH = false` in `ui.js` puts both back as they were without the coach.
 
 ## Text tools
 

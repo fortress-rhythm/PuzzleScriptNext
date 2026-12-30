@@ -314,6 +314,42 @@ async function exercises() {
 	check('a whole turn of the rule trace is in sight', seen.room >= 145 && seen.last.length > 0 && seen.last.every(l => l[1] >= 0 && l[2] >= 0), JSON.stringify(seen));
 	await shot(page, 'trace');
 
+	// The checks may miss something: a level that can't be won keeps a drill from being called done.
+	{
+		const right = push.replace(/^RULES\n=+\n/m, m => m + '\n[ > Player | Crate ] -> [ > Player | > Crate ]\n');
+		const head = right.slice(0, right.search(/^=+\nLEVELS/m)) + '======\nLEVELS\n======\n\n', good = '######\n#P*O.#\n######\n', bad = '######\n#*PO.#\n######\n';
+		// Everything the exercise line says from here until a second after it has settled.
+		const spoken = async source => {
+			await page.evaluate(x => {
+				window.lines = [];
+				if (window.linesTimer) clearInterval(window.linesTimer);
+				loadGame(x);
+				window.linesTimer = setInterval(() => { const e = document.querySelector('.live-exercise .live-say'), l = LiveUI.look(); if (e && l.read && l.exercise && l.exercise.tried && lines[lines.length - 1] !== e.textContent) lines.push(e.textContent); }, 5);
+			}, source);
+			await until(page, s => s.read && s.exercise && s.exercise.tried && settled(s), 15000);
+			await page.waitForTimeout(1200);
+			return page.evaluate(() => { clearInterval(linesTimer); return lines; });
+		};
+		let lines = await spoken(head + bad);
+		said = await text();
+		check('checks pass but the level can\'t be won: not done, and never said so', /^Everything we check works, but level 1 can't be won, so something is still wrong\.$/.test(lines[lines.length - 1]) && !lines.some(l => /is done/.test(l)), JSON.stringify(lines));
+		check('with that level\'s reason in full view below', /Level 1\s+\u2715 Can't be won\n+\S/.test(said) && !await page.$('.live-minor') && !await page.$('.live-exercise .live-won'), said.replace(/\n+/g, ' / '));
+		await shot(page, 'drill-stuck-level');
+		lines = await spoken(head + good);
+		check('the level can be won: done, and not taken back', /This exercise is done/.test(lines[lines.length - 1]) && lines.slice(0, -1).every(l => /Checking the level/.test(l)), JSON.stringify(lines));
+		lines = await spoken(head + good + '\n' + bad);
+		check('another level that can\'t be won is named, with a way there', /but level 2 can't be won/.test(lines[lines.length - 1]) && await page.$eval('[data-act=stucklevel]', e => e.textContent) === 'Go to level 2', JSON.stringify(lines));
+		await page.click('[data-act=stucklevel]');
+		check('and that shows its reason', /Level 2\s+\u2715 Can't be won/.test(await text()) && !await page.$('[data-act=stucklevel]'), (await text()).replace(/\n+/g, ' / '));
+		// A rule that never works is not worth a word here.
+		lines = await spoken(head.replace('> Crate ]\n', '> Crate ]\n[ > Player | Wall ] -> [ > Player | Wall ]\n') + good);
+		check('a harmless rule on a finished drill is no warning', /This exercise is done/.test(lines[lines.length - 1]) && !await page.$('.live-lead, .live-warn, [data-act=fix]'), (await text()).replace(/\n+/g, ' / '));
+		for (const d of ['08-toggle-gates', '10-gravity', '11-portals']) {
+			lines = await spoken(fs.readFileSync(path.join(ROOT, 'drills/answers', d + '.txt'), 'utf8'));
+			check('a finished drill without a win condition is done: ' + d, /This exercise is done/.test(lines[lines.length - 1]), JSON.stringify(lines));
+		}
+	}
+
 	// ---- where to look in a drill
 	{
 		const withRules = (d, rules) => fs.readFileSync(path.join(ROOT, 'drills', d, 'starter.txt'), 'utf8').replace(/\r\n/g, '\n').replace(/^RULES\n=+\n/m, m => m + '\n' + rules.join('\n') + '\n');

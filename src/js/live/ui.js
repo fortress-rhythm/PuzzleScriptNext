@@ -1225,11 +1225,24 @@ var LiveUI = (function () {
 		if (r.stuck) return 'Trying it out took too long. A rule may be going round and round.';
 		if (!r.started) return 'Not started yet. Write or change the rules, and this will show what works and what doesn\'t yet.';
 		if (r.more) return 'Nearly there. This doesn\'t work yet: ' + r.more.name + '.';
-		if (!r.first) return SIGNS.won + ' This exercise is done: everything it asks for works.';
+		if (!r.first) {
+			var now = levelNews();
+			if (now.stuck.length) return 'Everything we check works, but level' + (now.stuck.length > 1 ? 's ' : ' ') + now.stuck.map(function (i) { return i + 1; }).join(', ').replace(/, (\d+)$/, ' and $1') +
+				' can\'t be won, so something is still wrong.';
+			if (now.looking) return 'Everything it asks for works. Checking the level' + (playable(game).length > 1 ? 's' : '') + '\u2026';
+			return SIGNS.won + ' This exercise is done: everything it asks for works.';
+		}
 		// No total: "6 of 7" sounds as if one thing were left, and there may be more.
 		return (r.passed ? count(r.passed, 'thing') + (r.passed > 1 ? ' work' : ' works') + ' so far. ' : '') + 'This doesn\'t work yet: ' + r.first.name + '.';
 	}
-	function exerciseDone() { var r = game.result; return !!r && !!r.started && !r.stuck && !failing(r); }
+	// The checks may miss something, so before an exercise is called done its levels have a say too: which are proved
+	// unwinnable, and is one still being looked at? A level with no answer, or with no win condition to meet, is no objection.
+	function levelNews() {
+		var signs = playable(game).map(function (l) { return wordsFor(game, l.key).sign; });
+		return { stuck: signs.map(function (s, i) { return s === 'impossible' ? i : -1; }).filter(function (i) { return i >= 0; }), looking: signs.indexOf('looking') >= 0 };
+	}
+	function checksPass() { var r = game.result; return !!r && !!r.started && !r.stuck && !failing(r); }
+	function exerciseDone() { if (!checksPass()) return false; var now = levelNews(); return !now.stuck.length && !now.looking; }
 	// The sign before a level's words. No tick in an exercise that isn't done: it reads as "finished".
 	function tickOf(sign) { return sign === 'won' && game && game.exercise && !exerciseDone() ? '' : SIGNS[sign] + ' '; }
 	// The check to work on: one of the drill's own, or, once those pass, one more thing the task asks for.
@@ -1237,9 +1250,14 @@ var LiveUI = (function () {
 	// How far a course exercise is, and the first thing that doesn't work.
 	function fillExercise(waiting) {
 		var r = game.result, box = bodyEl.appendChild(make('div', 'live-exercise'));
-		var line = box.appendChild(make('p', 'live-line' + (r && r.started && !failing(r) && !waiting ? ' live-won' : '')));
+		var line = box.appendChild(make('p', 'live-line' + (!waiting && exerciseDone() ? ' live-won' : '')));
 		line.appendChild(make('span', 'live-quiet', 'Exercise check  '));
 		line.appendChild(make('span', 'live-say', exerciseWords(waiting)));
+		var stuck = !waiting && checksPass() ? levelNews().stuck : [];
+		if (stuck.length && stuck.indexOf(selected) < 0) {     // the reason stands with the level: go there
+			line.appendChild(document.createTextNode('  '));
+			button(line, 'stucklevel', 'Go to level ' + (stuck[0] + 1), function () { select(stuck[0], true); });
+		}
 		if (waiting || !r || !r.started || !failing(r)) return;
 		var mine = canCoach(), c0 = mine && game.coach;
 		line.appendChild(document.createTextNode('  '));
@@ -1469,7 +1487,7 @@ var LiveUI = (function () {
 		var about = back && sameLines(said.list[problemStep] || said.list[0], back);
 		if (about) said.lead = true;
 		var exercise = !painted && game.status === 'ok' && game.exercise;
-		var sig = JSON.stringify([name, w, back, shown.length, a.hints && a.hints.length, a.waitingHint, canUse ? 1 : 0, warn, note, levels.length, said.lead, said.list.length ? problemSignature(said.list) : 0, exercise && [game.result, exerciseOpen, canCoach(), game.coach]]);
+		var sig = JSON.stringify([name, w, back, shown.length, a.hints && a.hints.length, a.waitingHint, canUse ? 1 : 0, warn, note, levels.length, said.lead, said.list.length ? problemSignature(said.list) : 0, exercise && [exerciseWords(false), game.result, exerciseOpen, canCoach(), game.coach]]);
 		drawBody(sig, function () {
 			if (exercise) fillExercise(false);
 			if (said.lead) fillProblem(said.list, false, true, about && back);
@@ -1477,7 +1495,7 @@ var LiveUI = (function () {
 			if (w.text) bodyEl.appendChild(line);
 			line.appendChild(make('span', 'live-quiet', name + '  '));
 			// Until the exercise is done, this is not the news.
-			var aside = exercise && !exerciseDone();
+			var aside = exercise && !exerciseDone() && !(checksPass() && w.sign === 'impossible');
 			if (aside) line.className = 'live-line live-minor';
 			line.appendChild(make('span', aside ? 'live-quiet' : 'live-say', tickOf(w.sign) + w.text));
 			if (w.more && !loud(warn).length) say('live-text', w.more);
