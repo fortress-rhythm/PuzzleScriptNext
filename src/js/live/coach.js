@@ -422,7 +422,7 @@ var LiveCoach = (function () {
 		if (!found.some(f => !f.two)) for (const [j, x] of all2) for (const a of x.R.flat().filter(Boolean).flat()) if (state.objects[low(a.n)] && !drawn.has(low(a.n)) && !wanted.has(low(a.n))) put(j, { line: j, e: { line: j, cost: 0, what: { t: 'left', rule: x, name: a.n } }, t: { gain: [failing[0]], all: false } }, 0.4);
 		const silent = failing.filter(i => unsaid(i).length);
 		if (!found.some(f => !f.two && f.cost < 2.2 && !(f.e.what.t === 'way' && dead.has(f.line)))) {
-			for (const t of fresh) put('new', t, weigh(t.cost - 0.4 + (t.names.some(x => !(t.win ? wins : spoken).has(low(x))) ? 0 : 0.6)) * 1.5 * part(t.gain), t.names.join());
+			for (const t of fresh) put('new', t, weigh(t.cost - 0.4 + (t.names.some(x => !(t.win ? wins : spoken).has(low(x))) ? 0 : 0.6)) * (t.all ? 3 : 1.5) * part(t.gain), t.names.join());
 			if (idle.length) put('new', null, 0.03 * idle.length / failing.length, 'idle');
 			if (silent.length) put('new', null, 0.25 * silent.length / failing.length, 'silent');
 			if (!lines.some(l => l.section === 'rules' && l.code && !given.has(lines.indexOf(l)))) put('new', null, 1, 'none');
