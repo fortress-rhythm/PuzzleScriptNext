@@ -536,8 +536,8 @@ var LiveCoach = (function () {
 				}
 			}
 			// Without any rules this check would pass, so it isn't that something doesn't happen yet: a rule does too much.
-			const spoilt = !win && !!bare && bare.pass[i], keeps = /\b(stays?|leaves?|blocks?|stops?|cannot|can't|does not|doesn't|only|nothing|no|not|fine)\b/i.test(c.name);
-			if (spoilt) { out.why = 'spoilt'; out.hints = ['One of your rules changes something here that it should leave alone: ' + c.name + '.', 'Follow this check through your rules, from the top, one key at a time. Which rule does something here? Its left side has to ask for more, or another rule has to stop it in this place.']; return out; }
+			const spoilt = !win && !!bare && bare.pass[i], keeps = /\b(stays?|leaves?|blocks?|stops?|cannot|can't|does not|doesn't|only|nothing|no|not|fine)\b/i.test(c.name) && !/^(step|push|pull|X) /.test(c.name);
+			if (spoilt) { out.why = 'spoilt'; out.hints = ['One of your rules spoils this: ' + c.name + '.', 'Follow this check through your rules, from the top, one key at a time. Which rule does something here? Its left side has to ask for more, or another rule has to stop it in this place.']; return out; }
 			out.hints = [(noWins ? (some ? 'Your win conditions don\'t say enough yet for this: ' : 'There are no win conditions yet for this: ') : keeps ? 'No rule makes sure of this yet: ' : 'None of your rules does this yet: ') + c.name + '.', noWins ? 'Under WINCONDITIONS, write down what has to be true to win. Each line is one thing, and all of them have to be true at the same moment.' : (u.length ? 'No rule says anything about ' + list(u.map(the)) + '. ' : '') + 'Write one more rule. Left of the ->, draw the squares as they are just before it happens. Right of it, draw the same squares as they should be afterwards.'];
 			return out;
 		}
