@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Working attempts of our own (not drills/answers) with one slip made at random in a rule, a win condition
 // or a list, or with one line forgotten. The slips are made on the text, not by coach.js's own changes.
+// A forgotten line is also right when the hint is that a rule for the other directions, or for a marker, isn't there.
 //   node tools/live/coach/slips.js [-v] [--each 14] [--dev | --held] [--seed 1] [--part 0/2]
 'use strict';
 const path = require('path'), ROOT = path.join(__dirname, '../../..'), { build, options, HELD } = require('./check.js'), C = require(ROOT + '/src/js/live/coach.js');
@@ -41,10 +42,10 @@ GOOD.forEach((g, gi) => {
 		const src = build(j.a), p = judge(j.a), t = T[kind + (j.gone ? ' forgotten' : ' slip')] = T[kind + (j.gone ? ' forgotten' : ' slip')] || { n: 0, right: 0, wrong: 0, quiet: 0, exact: 0 };
 		if (p === null || p === total) return;
 		const u = process.cpuUsage().user, r = C.look(src, options); times.push((process.cpuUsage().user - u) / 1000);
-		const k = !r ? 'quiet' : j.gone ? r.kind === 'missing' ? 'right' : 'wrong' : r.kind === 'line' && r.before.trim() === j.line ? 'right' : 'wrong';
+		const k = !r ? 'quiet' : j.gone ? r.kind === 'missing' || r.why === 'left' || r.why === 'wider' ? 'right' : 'wrong' : r.kind === 'line' && r.before.trim() === j.line ? 'right' : 'wrong';
 		t.n++; t[k]++; if (r) for (const h of [0.6, 0.75]) if (r.sure >= h) { const q = k + ' from ' + h; t[q] = (t[q] || 0) + 1; }
-		if (times[times.length - 1] > 4000) console.log('SLOW', g.d, held ? '' : j.line || j.gone, r && r.work, Math.round(times[times.length - 1])); if (r && r.after === j.was) t.exact++;
-		if (argv.includes('-v') && !held && k !== 'right') console.log(`${k.toUpperCase()} ${g.d} ${j.gone ? 'forgot ' + j.gone : j.line + '   was ' + j.was}\n     ${r ? `${r.sure} ${r.kind} ${r.before || ''} -> ${r.after} (${r.all ? 'all' : 'some'}) ${r.hints[0]}` : ''}`);
+		if (times[times.length - 1] > 4000) console.log('SLOW', g.d, held ? '' : j.line || j.gone, r && r.work, Math.round(times[times.length - 1])); if (r && r.after === j.was) t.exact++; if (r && r.why === 'where') { const q = k + ', only where'; t[q] = (t[q] || 0) + 1; }
+		if (argv.includes('-v') && !held && k !== 'right') console.log(`${k.toUpperCase()} ${g.d} ${j.gone ? 'forgot ' + j.gone : j.line + '   was ' + j.was}\n     ${r ? `${r.sure} ${r.kind} ${r.before || ''} -> ${r.after} (${r.all ? 'all' : 'some'} ${r.why}) ${r.hints[0]}` : ''}`);
 	});
 });
 times.sort((a, b) => a - b); console.log(T, 'ms', [0.5, 0.9, 0.999].map(q => Math.round(times[Math.floor(times.length * q)])).join(' / '));

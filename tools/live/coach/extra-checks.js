@@ -26,6 +26,10 @@ module.exports = {
 		c('walking into a crate does nothing', 'walk into a crate with another crate behind you', '######/#.*P*#/######', 'R', '######/#.*P*#/######'),
 	],
 	'03': [
+		c('Anything being pushed also pushes the crate or barrel in front of it', 'push a row: crate, crate', '######/#P**.#/######', 'R', '######/#.P**#/######'),
+		c('Anything being pushed also pushes the crate or barrel in front of it', 'push a row: barrel, barrel', '######/#PBB.#/######', 'R', '######/#.PBB#/######'),
+		c('Anything being pushed also pushes the crate or barrel in front of it', 'push a row: crate, barrel', '######/#P*B.#/######', 'R', '######/#.P*B#/######'),
+		c('Anything being pushed also pushes the crate or barrel in front of it', 'push a row: barrel, crate', '######/#PB*.#/######', 'R', '######/#.PB*#/######'),
 		c('The player pushes crates and barrels', 'push a crate left', '######/#..*P#/######', 'L', '######/#.*P.#/######'),
 		c('Anything being pushed also pushes the crate or barrel in front of it', 'push a column down', '###/#P#/#*#/#B#/#.#/###', 'D', '###/#.#/#P#/#*#/#B#/###'),
 		c('The player pushes', 'a crate further along stays where it is', '#######/#P.*..#/#######', 'R', '#######/#.P*..#/#######'),

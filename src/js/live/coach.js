@@ -3,10 +3,12 @@
 // until more checks pass, and then says where to look and why, not what the answer is.
 //
 //   LiveCoach.look(source, { compile, FastEngine, exercises }) -> null or
-//   { id, kind: 'line' | 'missing', line, about, hints: [first, stronger], before, after, all, sure, begun, work }
+//   { id, kind: 'line' | 'missing', line, about, hints: [first, stronger], before, after, afterKind, all, why, sure, begun, work }
 //
 // kind 'line': hints[0] says where and why, hints[1] is stronger, before and after are the line
 //   as it is and as it could be. Show each only when asked for. all: with that change every check passes.
+//   after is null unless all. afterKind 'line': after is what the line could be. 'advice': it is a few words
+//   that go after "What to try:". why: the kind of change, or 'where' when it only knows where to look.
 // kind 'missing': the rule isn't there yet. line, before and after are null.
 // about: { name, map, keys, expect }: the check it talks about.
 // null: nothing to say (not an exercise, all done, doesn't compile, or not sure).
@@ -25,7 +27,7 @@ var LiveCoach = (function () {
 	// Exercises that hand out broken rules to mend. In the others the rules that come with it are fine.
 	const TO_MEND = new Set(['08', '11']);
 	const GIVEN = 2.2;                   // how unlikely it is that a line that came with the exercise is wrong
-	const MOST = 700;                    // versions tried, about two milliseconds each
+	const MOST = 620;                    // versions tried, about three milliseconds each; games with many rules count double or more
 	// The COLLISIONLAYERS each exercise comes with (tools/live/coach/check.js --layers says when these are out of date).
 	const LAYERS = {
 		'01': ['background', 'target', 'player,wall,crate'],
@@ -117,7 +119,7 @@ var LiveCoach = (function () {
 			if (!c.errors.length && c.state && maps2.every(m => m.every(r => [...r].every(g => c.state.glyphDict[g] || c.state.glyphDict[low(g)])))) {
 				let program = null;
 				try { program = o.FastEngine.compile(c.state); } catch (e) { program = null; }
-				if (program && !program.unsupported) { program.backend = 'js'; b.state = b.state || c.state; r = play(c.state, program, first); }
+				if (program && !program.unsupported) { program.backend = 'js'; b.state = b.state || c.state; if (!first) b.tried += Math.floor(c.state.rules.reduce((a, g) => a + g.length, 0) / 40); r = play(c.state, program, first); }
 			}
 			seen.set(text, r);
 			return r;
@@ -239,10 +241,12 @@ var LiveCoach = (function () {
 			} else if (l.section === 'legend') {
 				const m = /^(\S{2,})\s*=\s*(.+)$/.exec(l.code);
 				if (!m) return;
+				// a list used as "no Solid" is of things in the way: the player and walls can be in it. In a list of things to push they'd be odd
+				const blocks = rules.some(([, r]) => r.L.flat().some(c => c && c.some(a => a.m === 'no' && low(a.n) === low(m[1]))));
 				const names = m[2].split(/\s+(?:and|or)\s+/i), word = / and /i.test(m[2]) ? ' and ' : ' or ';
 				const put = (cost, t, more, list, by) => out.push({ line: i, cost: cost + g, what: Object.assign({ t, group: m[1] }, more), set: [[i, m[1] + ' = ' + list.join(by || word)]] });
-				for (const n of w.things) if (!names.some(x => low(x) === low(n))) put(1.2, 'group+', { name: n }, names.concat(n));
-				if (names.length > 1) { for (const n of names) put(1.3, 'group-', { name: n }, names.filter(x => x !== n)); put(1.2, 'group-word', { by: word.trim() }, names, word === ' or ' ? ' and ' : ' or '); }
+				for (const n of w.things) if (!names.some(x => low(x) === low(n))) put(/^(wall|target|goal|exit|player)$/i.test(n) && !blocks ? 2.2 : 1.2, 'group+', { name: n }, names.concat(n));
+				if (names.length > 1) { for (const n of names) put(2, 'group-', { name: n }, names.filter(x => x !== n)); put(1.2, 'group-word', { by: word.trim() }, names, word === ' or ' ? ' and ' : ' or '); }
 			}
 		});
 		return out;
@@ -282,7 +286,7 @@ var LiveCoach = (function () {
 		const k = e.what, r = k.rule, n = 'Look at line ' + at + ': ';
 		const moved = r ? [...new Set(r.R.flat().filter(Boolean).flat().filter(a => GOES.has(a.m)).map(a => a.n))] : [];
 		const others = moved.filter(x => low(x) !== low(k.name || '')).map(the);
-		if (e.off) return [n + 'what would happen without this rule?', 'This rule makes something happen that shouldn\'t. Follow the key presses of the check that fails through your rules, from the top.'];
+		if (e.off || e.idle) return [n + 'what would happen without this rule?', 'This rule makes something happen that shouldn\'t. Follow the key presses of the check that fails through your rules, from the top.'];
 		switch (k.t) {
 			case 'given': return [n + 'this line came with the exercise, and now it is different.', 'Compare it with the exercise as it was at the start. It was right as it was.'];
 			case 'left': return [n + 'this rule makes a ' + k.name + ', but no rule says what happens to ' + the(k.name) + ' after that.', 'Something you make to remember a thing for a moment has to turn into something else again. Which rule does that, and where should it stand?'];
@@ -302,7 +306,7 @@ var LiveCoach = (function () {
 				if (!k.to) return [n + 'this rule only works when ' + the(k.name) + (k.from === 'stationary' ? ' stands still.' : k.from === 'action' ? ' presses the action key.' : ' moves a certain way.'), 'On the left side, the word or sign in front of ' + k.name + ' is asking for too much. In the check that fails, is ' + the(k.name) + ' doing that?'];
 				if (!k.from) return [n + (k.to === 'stationary' ? 'this rule also works when ' + the(k.name) + ' is already moving.' : k.to === 'action' ? 'this rule works on every turn, whichever key is pressed.' : 'this rule works whatever ' + the(k.name) + ' is doing.'), 'On the left side, ' + k.name + ' has nothing in front of it, so the rule doesn\'t ask ' + (k.to === 'stationary' ? 'for it to be standing still.' : k.to === 'action' ? 'for a certain key.' : 'whether, or which way, it is moving.')];
 				return [n + 'on the left side, check which way ' + the(k.name) + ' has to be going for this rule.', GOES.has(k.to) && GOES.has(k.from) ? ARROWS + ' In the check that fails, which way does ' + the(k.name) + ' go, seen from the thing next to it?' : 'The word in front of ' + k.name + ' says when the rule works. Compare it with what ' + the(k.name) + ' does in the check that fails.'];
-			case 'name': return [n + 'is ' + k.name + ' the right thing on the ' + (k.side === 'L' ? 'left' : 'right') + ' side?', 'Say the rule aloud, reading ' + k.name + ' where it stands. ' + (k.group ? '' : 'Something else belongs in that place, or it should work for more things than this one.')];
+			case 'name': return [n + 'is ' + k.name + ' the right thing on the ' + (k.side === 'L' ? 'left' : 'right') + ' side?', 'Say the rule aloud, reading ' + k.name + ' where it stands. ' + 'Which thing does the exercise talk about there?'];
 			case 'atom-': return k.side === 'R' ? [n + 'after this rule there is still a ' + k.name + '. Should there be?', 'What stands on the right side is what is left afterwards. ' + k.name + ' is in a square there where it shouldn\'t be.'] : [n + 'this rule only works where there is ' + (k.from === 'no' ? 'no ' : 'a ') + k.name + '.', 'The left side asks for more than it should. Look at "' + (k.from ? k.from + ' ' : '') + k.name + '".'];
 			case 'atom+': return k.side === 'R' ? k.own ? [n + 'what happens to ' + the(k.name) + ' in this rule?', k.name + ' is on the left side but not in the same square on the right, so the rule removes it.'] : [n + 'something is missing from the right side of this rule.', 'The right side has to show everything that should be there afterwards. Check ' + the(k.name) + '.'] : [n + 'this rule works in places where it shouldn\'t.', k.m === 'no' ? 'The left side doesn\'t say what must not be there. Think about ' + the(k.name) + '.' : 'The left side doesn\'t ask for everything that has to be there. Think about ' + the(k.name) + '.'];
 			case 'turn': return [n + 'check which way things are going in this rule.', ARROWS + ' In the check that fails, does ' + the(k.name) + ' go towards the thing next to it, or away from it?'];
@@ -351,6 +355,10 @@ var LiveCoach = (function () {
 		const w = { groups: [...props.keys()].filter(k => k !== 'player').map(name).slice(0, 3), names: things.concat([...props.keys()].filter(k => !(k === 'player' && things.some(t => low(t) === k))).map(name)), things, props, given, player: name('player'), wall: things.find(t => low(t) === 'wall') };
 		return { w, name, start, asGiven, squash, begun };
 	}
+	const FAMILY = { move: 'arrow', turn: 'arrow', name: 'name', 'atom+': 'name', 'atom-': 'name', way: 'way', 'late+': 'late', 'late-': 'late', order: 'order', drop: 'drop', given: 'given', layer: 'list', 'layer-in': 'list' };
+	const family = e => e.off || e.idle ? 'drop' : FAMILY[e.what.t] || (/^win/.test(e.what.t) ? 'win' : /^group/.test(e.what.t) ? 'list' : /^cmd/.test(e.what.t) ? 'cmd' : 'shape');
+	// asks for less than before: that makes checks pass for the wrong reason more often than the other changes do
+	const looser = e => { const k = e.what; return k.side === 'L' && (k.t === 'atom-' || k.t === 'move' && (!k.to || k.to === 'moving') && !!k.from) || k.t === 'cell-' || k.t === 'apart' || k.t === 'win-' || k.t === 'win-on-'; };
 	function* steps(source, options) {
 		const o = options || {}, X = o.exercises || (typeof LiveExercises !== 'undefined' ? LiveExercises : null), it = X && X.find(source), drill = it && Object.assign({}, it, { cases: it.cases.concat(it.extra || []) });
 		if (!drill || drill.cases.some(c => /[^ULDRXT ]/i.test(c.keys || ''))) return null;
@@ -379,12 +387,27 @@ var LiveCoach = (function () {
 		const first = back.concat(changes(lines, w)).sort((x, y) => x.cost - y.cost), one = [];
 		let cap = Infinity;
 		for (const e of first) {
-			if (b.tried >= most * 0.75 || e.cost > cap) break;
+			if (b.tried >= most * 0.7 || e.cost > cap) break;
 			const t = tryOut(lines, e);
 			if (++n % pause === 0) yield;
 			if (!t) continue;
 			one.push(t);
 			if (t.all && cap === Infinity) cap = e.cost + 0.9;
+		}
+		// what each line is good for: the same game without it
+		const without = new Map(), gone = i => { if (!without.has(i)) without.set(i, lines[i].section === 'rules' ? b.run(apply(lines, { set: [[i, null]] })) : null); return without.get(i); };
+		const needed = i => { const g = i >= 0 && gone(i); return !!g && g.pass.some((p, k) => !p && base.pass[k]); };
+		const mask = code => low(code).replace(/[a-z_]\w*/g, x => MODS.has(x) || x === 'late' || COMMANDS.test(x) ? x : '?').replace(/\s+/g, ' ').trim(), own = lines.map((l, i) => l.section === 'rules' && l.code && !l.head ? { i, code: squash(l.code), like: mask(l.code) } : null).filter(Boolean);
+		for (const t of one) {
+			if (!t.gain.length || t.loss.length || t.e.swap || lines[t.e.line].section !== 'rules' || t.e.what.t === 'drop' || t.e.what.t === 'given') continue;
+			const code = t.e.set && t.e.set[0][1], i = t.e.line, was = own.find(x => x.i === i), g = gone(i);
+			// a rule that now never does anything is no rule: the same as leaving it out
+			if (g && !t.e.off && g.ends.every((h, k) => h === t.r.ends[k])) { t.e.idle = true; t.cost += 0.9; }
+			if (!code || !was) continue;
+			const others = own.filter(x => x.i !== i), like = mask(code);
+			if (others.some(x => x.code === squash(code))) t.cost += 2;                    // it only says again what another rule says
+			else if (like !== was.like && others.some(x => x.like === like)) t.cost -= 0.35;      // now it's built like another rule
+			if (like !== was.like && others.some(x => x.like === was.like)) t.cost += 0.35;     // it was, and isn't any more
 		}
 		// what the board does with no rules at all: where that is no different, none of the rules does anything
 		const bare = b.run(lines.map(l => l.section === 'rules' ? Object.assign({}, l, { code: '', text: '' }) : l)), idle = failing.filter(i => bare && bare.ends[i] === base.ends[i] && Array.isArray(drill.cases[i].expect));
@@ -425,7 +448,7 @@ var LiveCoach = (function () {
 		// lines that make no difference to any check: which way they work can't be what's wrong
 		const dead = new Set();
 		for (const i of new Set(found.filter(f => f.e.what.t === 'way').map(f => f.line))) { const v = b.run(apply(lines, { set: [[i, null]] })); if (v && v.ends.every((h, k) => h === base.ends[k])) dead.add(i); }
-		for (const f of found) put(f.line, f, weigh(f.cost) * (f.e.what.t === 'way' && dead.has(f.line) ? 0.05 : 1) * (!maps && !/^(win|given)/.test(f.e.what.t) && lines[f.line].section !== 'winconditions' && failing.every(i => drill.cases[i].expect === 'no win') ? 0.1 : 1) * (f.two ? f.other.line === f.line ? 4 : 1.5 : 2) * (f.t.r && !f.two && f.t.gain.some(i => unsaid(i).length) ? 0.5 : 1));
+		for (const f of found) put(f.line, f, weigh(f.cost) * (f.e.what.t === 'way' && dead.has(f.line) ? 0.05 : 1) * (!maps && !/^(win|given)/.test(f.e.what.t) && lines[f.line].section !== 'winconditions' && failing.every(i => drill.cases[i].expect === 'no win') ? 0.1 : 1) * (f.two ? f.other.line === f.line ? 4 : 1.5 : 2) * (f.t.r && f.t.gain.some(i => unsaid(i).length) ? needed(f.line) ? 0.12 : f.two ? 1 : f.e.what.t === 'name' ? 1.3 : 0.5 : !f.two && f.e.what.t === 'name' && needed(f.line) ? 0.4 : 1));
 		for (const t of one) if (!t.all && t.gain.length && !t.loss.length) {
 			const odd = t.gain.some(i => unsaid(i).length);
 			put(t.e.line, { line: t.e.line, e: t.e, cost: t.cost, t, part: true }, weigh(t.cost + 0.3) * (t.cost <= 1 ? 2 : 1) * part(t.gain) * (odd ? 0.15 : 1));
@@ -441,6 +464,7 @@ var LiveCoach = (function () {
 		if (ends || !found.some(f => !f.two && f.cost < 2.2 && !(f.e.what.t === 'way' && dead.has(f.line)))) {
 			for (const t of fresh) put('new', t, weigh(t.cost - 0.4 + (t.names.some(x => !(t.win ? wins : spoken).has(low(x))) ? 0 : 0.9)) * (t.all ? 3 : 1.5) * part(t.gain), t.names.join());
 			if (idle.length) put('new', null, 0.03 * idle.length / failing.length, 'idle');
+			if (![...props.get('player') || [], 'player', low(w.player)].some(x => spoken.has(x)) && idle.length) put('new', null, 0.4, 'player');
 			if (silent.length) put('new', null, 0.25 * silent.length / failing.length, 'silent');
 			if (!lines.some(l => l.section === 'rules' && l.code && !given.has(lines.indexOf(l)))) put('new', null, 1, 'none');
 		}
@@ -451,18 +475,23 @@ var LiveCoach = (function () {
 		for (const [k, q] of score) { all += q.sum; if (!best || q.sum > best.sum) { best = q; key = k; } }
 		if (o.debug) o.debug({ base, one, found, fresh, score, silent, w });
 		if (!best) return null;
-		const sure = best.sum / all * Math.min(1, best.sum / 0.03), out = { id: drill.id, kind: '', line: null, about: null, hints: [], before: null, after: null, all: false, sure: Math.round(sure * 100) / 100, begun, work: b.tried };
+		const sure = best.sum / all * Math.min(1, best.sum / 0.03), out = { id: drill.id, kind: '', line: null, about: null, hints: [], before: null, after: null, afterKind: null, all: false, sure: Math.round(sure * 100) / 100, begun, work: b.tried };
 		if (sure < (o.least === undefined ? 0.45 : o.least)) return null;
 		const tell = i => { const c = drill.cases[i]; return { name: c.name, map: c.map, keys: c.keys || '', expect: c.expect }; };
 		if (key === 'new') {
 			const gains = fresh.filter(t => !t.names.every(x => spoken.has(low(x)))).concat(fresh).sort((x, y) => y.gain.length - x.gain.length)[0];
 			const pick = l => l.find(isMap) === undefined ? l[0] : l.find(isMap), i = silent.length ? pick(silent) : gains && (gains.gain.some(isMap) || !idle.length) ? pick(gains.gain) : idle.length ? idle[0] : failing[0], c = drill.cases[i], win = !Array.isArray(c.expect), u = unsaid(i).map(name);
-			const some = lines.some(l => l.section === 'winconditions' && l.code), noWins = win && (!some || !!gains && !!gains.win);
+			const some = lines.some(l => l.section === 'winconditions' && l.code), noWins = c.expect === 'no win' || win && (!some || !!gains && !!gains.win);
 			out.kind = 'missing'; out.about = tell(i);
 			// or is there a rule for it that never gets to do anything?
 			if (!u.length && !win && idle.includes(i)) {
 				const need = [...cast(i)].filter(x => !['background', 'wall', 'player', 'target', 'goal', 'exit'].includes(x)), of = x => { const s = new Set(); for (const c of x.L.concat(x.R).flat()) if (c) for (const a of c) { s.add(low(a.n)); for (const y of props.get(low(a.n)) || []) s.add(y); } return s; };
-				const dead = all2.filter(([j, x]) => { if (given.has(j) || x.prefix.some(p => WAYS.includes(p)) || !need.every(y => of(x).has(y))) return false; const v = b.run(apply(lines, { set: [[j, null]] })); return v && v.ends.every((h, m) => h === base.ends[m]); });
+				// it waits for something to move, or to be there, and no other rule does that: then that rule is the missing one
+				const waits = ([j, x]) => x.L.flat().some(c => c && c.some(a => {
+					const all = [low(a.n)].concat(props.get(low(a.n)) || []), by = f => all2.some(([m, y]) => m !== j && y.R.flat().some(d => d && d.some(z => f(z) && [low(z.n)].concat(props.get(low(z.n)) || []).some(q => all.includes(q)))));
+					return a.m !== 'no' && !all.includes('player') && !all.includes(low(w.player)) && (GOES.has(a.m) && !by(z => GOES.has(z.m)) || !all.some(q => drawn.has(q)) && !by(() => true));
+				}));
+				const dead = all2.filter(([j, x]) => { if (given.has(j) || waits([j, x]) || x.prefix.some(p => WAYS.includes(p)) || !need.every(y => of(x).has(y))) return false; const v = b.run(apply(lines, { set: [[j, null]] })); return v && v.ends.every((h, m) => h === base.ends[m]); });
 				if (dead.length === 1) {
 					const at = dead[0][0];
 					return Object.assign(out, { kind: 'line', line: at + 1, before: lines[at].text.trim(), hints: ['Look at line ' + (at + 1) + ': in all the checks, this rule never changes anything.', 'Compare its left side with the board of the check, square by square: is everything there, in the right place, and moving that way? Then see whether the right side is any different.'], work: b.tried });
@@ -471,14 +500,33 @@ var LiveCoach = (function () {
 			out.hints = [(noWins ? (some ? 'Your win conditions don\'t say enough yet for this: ' : 'There are no win conditions yet for this: ') : 'None of your rules does this yet: ') + c.name + '.', noWins ? 'Under WINCONDITIONS, write down what has to be true to win. Each line is one thing, and all of them have to be true at the same moment.' : (u.length ? 'No rule says anything about ' + list(u.map(the)) + '. ' : '') + 'Write one more rule. Left of the ->, draw the squares as they are just before it happens. Right of it, draw the same squares as they should be afterwards.'];
 			return out;
 		}
-		const x = best.best, e = x.e, at = e.line, said = words(e, at + 1);
-		out.kind = 'line'; out.line = at + 1; out.hints = said; out.all = x.t.all; out.about = tell(x.t.gain[0]);
-		out.before = lines[at].text.trim();
+		const x = best.best, e = x.e, at = e.line, said = words(e, at + 1), code = l => l.text.trim();
+		out.kind = 'line'; out.line = at + 1; out.hints = said; out.all = x.t.all; out.about = tell(x.t.gain[0]); out.why = e.what.t;
+		out.before = code(lines[at]);
 		if (e.what.t === 'undo' || e.what.t === 'left') return out;
-		const now = e.swap ? 'Put this rule and the one on line ' + (e.what.other + 1) + ' the other way round.' : x.two && x.other.line === at && !x.other.swap && !x.other.add ? x.t.l[at].text.trim() : apply(lines, e)[e.add && e.add[0] <= at ? at + 1 : at].text.trim();
-		out.after = now || 'Take this line out.';
-		if (e.add) out.after = (now ? now + '\n' : '') + 'and ' + e.add[1] + ' on a line of its own';
 		if (x.two && x.other.line !== at) out.hints = [said[0], said[1] + ' There is something on line ' + (x.other.line + 1) + ' to look at too.'];
+		// Different ideas that do equally well, or a change that only asks for less: say where, not why.
+		const rivals = found.filter(f => !f.two && f.line === at && f.cost <= x.cost + 0.3 && family(f.e) !== family(e));
+		if (!x.two && x.t.all && e.what.t !== 'given' && (rivals.length || looser(e) || e.idle)) {
+			out.why = 'where';
+			out.hints = ['Look at line ' + (at + 1) + ': something here doesn\'t fit this check: ' + out.about.name + '.', 'Play that check one key at a time. After each key, ask of this line: should it do something now, and does it? Then read it aloud, one square at a time.'];
+			return out;
+		}
+		const COVERS = { '': WAYS, horizontal: ['left', 'right'], vertical: ['up', 'down'] };
+		if (e.what.t === 'way' && !e.off && !e.idle && (COVERS[e.what.to] || []).includes(e.what.from) && needed(at)) {
+			out.why = 'wider';
+			out.hints = ['Look at line ' + (at + 1) + ': this rule only works ' + RULE_WAYS[e.what.from] + '. Which rule takes care of the other directions?', 'The word "' + e.what.from + '" at the start keeps this rule to one way. Either that word should let in more directions, or the same rule is needed once more for the others.'];
+		}
+		if (!out.all) return out;
+		const now = x.t.l, turned = x.two ? [x.other, e] : [e], moved = turned.some(k => k.swap || k.add);
+		if (!moved) {
+			const other = lines.map((l, i) => i !== at && code(l) !== code(now[i]) ? i : -1).filter(i => i >= 0), to = i => code(now[i]) ? '"' + code(now[i]) + '"' : '';
+			out.afterKind = other.length || !code(now[at]) ? 'advice' : 'line';
+			out.after = out.afterKind === 'line' ? code(now[at]) : [at].concat(other).map((i, n) => to(i) ? 'make ' + (n ? 'line ' + (i + 1) : 'this line') + ' ' + to(i) : 'take ' + (n ? 'line ' + (i + 1) : 'this line') + ' out').join(', and ') + '.';
+		} else if (!x.two) {
+			out.afterKind = 'advice';
+			out.after = e.swap ? 'put this rule and the one on line ' + (e.what.other + 1) + ' the other way round.' : 'make this line "' + code(now[e.add[0] <= at ? at + 1 : at]) + '", and put "' + e.add[1] + '" on a line of its own.';
+		} else out.all = false;      // too much to say in one line
 		return out;
 	}
 	function look(source, options) { const s = steps(source, options); let r; do r = s.next(); while (!r.done); return r.value; }
