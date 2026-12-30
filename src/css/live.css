@@ -96,6 +96,10 @@
 @media (max-width: 700px) { .live-panel { padding-left: 10px; padding-right: 10px; } }
 @media (prefers-reduced-motion: reduce) { .live-switch::after { transition: none; } }
 .live-exercise { margin-bottom: 9px; padding-bottom: 8px; border-bottom: 1px solid #2b3f5e; }
+/* With the rule trace on (verbose_logging), the console gets half of the room. */
+.live-panel.live-tracing { max-height: calc(50% - 15px); }
+.live-exercise:last-child { margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
+.live-exercise > .live-text { margin-bottom: 2px; }
 .live-minor { font-size: 14px; }
 .live-coach { margin-top: 4px; }
 .live-body .live-coach .live-row { position: static; }

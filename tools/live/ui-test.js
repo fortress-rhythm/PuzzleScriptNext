@@ -265,7 +265,7 @@ async function panel() {
 async function exercises() {
 	page = await open();
 	// ---- no win condition is not a fault
-	await loadText(fs.readFileSync(path.join(ROOT, 'drills/08-toggle-gates/starter.txt'), 'utf8'));
+	await loadText(fs.readFileSync(path.join(ROOT, 'drills/08-toggle-gates/starter.txt'), 'utf8').replace('Drill 08: ', ''));
 	await page.waitForTimeout(1500);
 	said = await text();
 	check('no win condition: says so calmly, once', /No way to win yet/.test(said) && !/Can't be won/.test(said) && said.match(/no way to win/gi).length === 1 && !await page.$('.live-chip.live-impossible'), said.replace(/\n+/g, ' / '));
@@ -288,13 +288,31 @@ async function exercises() {
 	const push = fs.readFileSync(path.join(ROOT, 'drills/01-push/starter.txt'), 'utf8').replace(/\r\n/g, '\n');
 	await tryDrill(push);
 	await page.waitForTimeout(300);
-	check('an untouched drill is only "not started"', /Not started yet/.test(await text()) && !/ of \d+ things work, so/.test(await text()), (await text()).split('\n')[0]);
+	check('an untouched drill is only "not started"', /Not started yet/.test(await text()) && !/so far|doesn't work yet:/.test(await text()), (await text()).split('\n')[0]);
 	await tryDrill(push.replace(/^RULES\n=+\n/m, m => m + '\n[ > Player | Crate ] -> [ > Player | ]\n'));
 	await page.waitForTimeout(300);
-	check('a half-done drill counts, folded', /\d of 5 things work, so it isn't done yet/.test(await text()) && !await page.$('.live-maps'), (await text()).split('\n')[0]);
-	await page.click('[data-act=exercise]');
-	check('More shows the first thing that fails, as maps', await page.$$eval('.live-maps pre', e => e.length) === 3, (await page.$eval('.live-exercise', e => e.innerText)).replace(/\n+/g, ' / '));
+	check('a half-done drill names the first thing that fails, once, and gives no total', (await text()).split("doesn't work yet: ").length === 2 && !/ of \d/.test(await text()), (await text()).split('\n')[0]);
+	check('with its small boards straight away', await page.$$eval('.live-maps pre', e => e.length) === 3, (await page.$eval('.live-exercise', e => e.innerText)).replace(/\n+/g, ' / '));
 	await shot(page, 'exercise');
+	await page.click('[data-act=exercise]');
+	check('Less folds the boards, More brings them back', !await page.$('.live-maps') && await page.$eval('[data-act=exercise]', e => e.textContent === 'More' && (e.click(), true)) && !!await page.$('.live-maps'));
+	for (const d of ['08-toggle-gates', '10-gravity']) {
+		await tryDrill(fs.readFileSync(path.join(ROOT, 'drills', d, 'starter.txt'), 'utf8'));
+		await page.waitForTimeout(1200);
+		check('nothing about a win condition where the drill has none: ' + d, !/win/i.test(await page.$eval('.live-panel', e => e.innerText)) && !await beside(), (await text()).replace(/\n+/g, ' / '));
+	}
+	// The trace that two drills ask for has room under the panel, also with the boards in it.
+	await tryDrill(fs.readFileSync(path.join(ROOT, 'drills/08-toggle-gates/starter.txt'), 'utf8').replace(/\r\n/g, '\n').replace(/^author.*$/m, '$&\nverbose_logging').replace('[ GateShut ] -> [ action Player ] [ GateOpen ]', '[ GateShut ] -> [ action Player ] [ ]'));
+	await page.waitForSelector('.live-maps');
+	await page.click('#gameCanvas');
+	for (const key of ['x', 'x', 'x']) { await page.keyboard.press(key); await page.waitForTimeout(600); }
+	const seen = await page.evaluate(() => {
+		const line = [...document.querySelectorAll('#consoletextarea *')].filter(e => !e.children.length || /^Rule/.test(e.textContent)).filter(e => /^Rule \d+|Turn starts/.test(e.textContent)), under = document.getElementById('livePanel').getBoundingClientRect().bottom;
+		const last = line.map(e => [e.textContent.slice(0, 30), Math.round(e.getBoundingClientRect().top - under), Math.round(innerHeight - e.getBoundingClientRect().bottom)]).slice(-3);
+		return { room: Math.round(innerHeight - under), last };
+	});
+	check('a whole turn of the rule trace is in sight', seen.room >= 145 && seen.last.length > 0 && seen.last.every(l => l[1] >= 0 && l[2] >= 0), JSON.stringify(seen));
+	await shot(page, 'trace');
 
 	// ---- where to look in a drill
 	{
@@ -324,7 +342,7 @@ async function exercises() {
 		const waited = await askWhere();
 		said = await coach();
 		const line = await page.evaluate(t => editor.getValue().split('\n').indexOf(t) + 1, slip);
-		check('where to look: says that it is looking, then the line', (/Looking/.test(waited.at) || waited.ms < 400) && said.includes('Look at line ' + line) && !/could be|What to try|has none/.test(said), waited.ms + ' ms: ' + said);
+		check('where to look: says that it is looking, then the line', (/Looking/.test(waited.at) || waited.ms < 400) && said.includes('Look at line ' + line) && !/About this one/.test(said) && !/could be|What to try|has none/.test(said), waited.ms + ' ms: ' + said);
 		check('read out, and the keyboard stays on the button', /Look at line/.test(await heard()) && /^coach: Tell me more$/.test(await pressed()), await pressed());
 		await shot(page, 'coach-where');
 		await page.keyboard.press('Enter');
@@ -370,6 +388,11 @@ async function exercises() {
 		await redraw({ coach: { step: 2 } });
 		said = await coach();
 		check('where only the place is known, that is all it says', !/About this one|more to do/.test(placed + said) && /Tell me more/.test(placed) && /Hide this/.test(said) && !/What to try|could be/.test(said), said);
+		await redraw({ coach: { step: 1 }, said: { kind: 'trace', all: false, after: null, hints: ['First your rule on line 66 pushes the crate.', 'Then nothing moves the player.'] } });
+		const told = await coach();
+		await redraw({ coach: { step: 2 } });
+		said = await coach();
+		check('what the rules do: two hints and no change', /pushes the crate/.test(told) && !/nothing moves/.test(told) && /Tell me more/.test(told) && /nothing moves/.test(said) && /Hide this/.test(said) && !/About this one|more to do|Show me the change/.test(told + said), said);
 		await redraw({ coach: { step: 1, said: null } });
 		said = await coach();
 		check('when it can\'t tell it says so', /hard to say where to look/.test(said) && /ask your teacher/.test(said) && /Hide this/.test(said) && !await page.$('[data-act=coachline]'), said);
@@ -399,15 +422,15 @@ async function exercises() {
 		await page.waitForSelector('[data-act=coach]');
 		said = await text();
 		const more = got.result.more;
-		check('all checks pass, but not all the task asks for: not called done', got.result.passed === 5 && got.result.total === 5 && !got.result.first && !!more && said.includes("All 5 checks pass, but one thing the task asks for doesn't work yet: " + more.name + '.') && !/is done/.test(said) && !await page.$('.live-exercise .live-won'), said.split('\n')[0]);
+		check('all checks pass, but not all the task asks for: not called done', got.result.passed === 5 && got.result.total === 5 && !got.result.first && !!more && said.includes("Nearly there. This doesn't work yet: " + more.name + '.') && !/is done|checks/.test(said) && !await page.$('.live-exercise .live-won'), said.split('\n')[0]);
 		if (!await page.$('.live-maps')) await page.click('[data-act=exercise]');
-		check('with the same small boards', await page.$$eval('.live-maps pre', e => e.map(x => x.textContent)).then(m => m.length === 3 && m[0] === more.map.join('\n') && m[1] === more.expect.join('\n') && m[2] === more.shown.join('\n')) && !/This doesn't work yet/.test(await text()));
+		check('with the same small boards', await page.$$eval('.live-maps pre', e => e.map(x => x.textContent)).then(m => m.length === 3 && m[0] === more.map.join('\n') && m[1] === more.expect.join('\n') && m[2] === more.shown.join('\n')));
 		await askWhere();
 		said = await coach();
 		check('and the coach can be asked about it', /Look at line \d+|None of your rules|hard to say/.test(said) && await page.$$eval('.live-coach button', e => e.length > 0), said);
 		check('its next button is in sight, with nothing over it', await page.evaluate(() => { const b = document.querySelector('.live-coach [data-act=coach]'), q = b.getBoundingClientRect(); return document.elementFromPoint(q.x + q.width / 2, q.y + q.height / 2) === b; }));
 		await shot(page, 'coach-more');
-		check('read out as not done yet', await tryDrill(withRules('01-push', ['[ Player | Crate ] -> [ > Player | > Crate ] '])).then(() => page.waitForFunction(() => /All 5 checks pass, but/.test(document.querySelector('.live-spoken').textContent), null, { timeout: 8000 })).then(() => true, () => false), await heard());
+		check('read out as not done yet', await tryDrill(withRules('01-push', ['[ Player | Crate ] -> [ > Player | > Crate ] '])).then(() => page.waitForFunction(() => /Nearly there/.test(document.querySelector('.live-spoken').textContent), null, { timeout: 8000 })).then(() => true, () => false), await heard());
 		await page.evaluate(x => loadGame(x), withRules('01-push', ['[ > Player | Craet ] -> [ > Player | > Craet ]']));
 		await page.waitForFunction(() => /should be Crate/.test(document.querySelector('.live-body').innerText), null, { timeout: 10000 }).catch(() => {});
 		check('a drill that doesn\'t compile is still explained, without the coach', /should be Crate/.test(await text()) && !await page.$('[data-act=coach]'), (await text()).replace(/\n+/g, ' / '));

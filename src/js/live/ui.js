@@ -574,6 +574,7 @@ var LiveUI = (function () {
 		g.problem = m.problem;
 		if (g.exercise !== m.exercise) g.result = null;
 		g.exercise = m.exercise;
+		g.noWin = m.noWin;                       // an exercise that comes without a win condition
 		g.unsupported = m.unsupported;
 		g.usesRandom = m.usesRandom;
 		g.usesMouse = m.usesMouse;
@@ -868,6 +869,7 @@ var LiveUI = (function () {
 					: r.shortest ? (n > 1 ? 'There is no shorter way.' : '') : 'There may be a shorter way.',
 			};
 		}
+		if (r && r.reason === 'no-win-condition' && g.noWin) return { sign: 'off', text: '', goalless: true };     // as it should be: nothing to say
 		if (r && r.reason === 'no-win-condition') return { sign: 'off', text: 'No way to win yet', beside: 'No way to win yet: this game has no win condition', more: 'This game has no win condition, so there is nothing to check.', goalless: true };
 		if (r && r.status === 'impossible') {
 			var why = {
@@ -1055,6 +1057,7 @@ var LiveUI = (function () {
 		}
 		waiting = waitingKeys();
 		if (ed) ed.operation(renderChips);
+		panel.classList.toggle('live-tracing', !!game && /^\s*(verbose_logging|debug)\b/im.test(game.source.split(/^\s*OBJECTS\s*$/im)[0]));
 		setText(sumEl, summary(levels));
 		renderStrip(levels);
 		renderBody(levels);
@@ -1078,6 +1081,7 @@ var LiveUI = (function () {
 			if (news === toldNews) return;
 			toldNews = news;
 			text = 'Level ' + (selected + 1) + (painted && painted.differs ? ', as painted' : '') + ': ' + w.text;
+			if (!w.text) text = '';
 			var said = problemShown && !painted ? remarks(levels) : null;
 			if (said && said.lead) text = said.list[0].title + '. ' + text;
 			if (game.exercise && !painted && game.result) text = 'Exercise check: ' + exerciseWords(false) + ' ' + text;
@@ -1096,7 +1100,7 @@ var LiveUI = (function () {
 		var n = { won: 0, impossible: 0, looking: 0, unknown: 0, off: 0 };
 		levels.forEach(function (l) { n[wordsFor(game, l.key).sign]++; });
 		var parts = [];
-		if (levels.every(function (l) { return wordsFor(game, l.key).goalless; })) return 'No win condition yet';
+		if (levels.every(function (l) { return wordsFor(game, l.key).goalless; })) return game.noWin ? '' : 'No win condition yet';
 		if (n.won) parts.push(n.won === levels.length ? (n.won === 1 ? '' : 'All ' + n.won + ' levels can be won') : n.won + ' can be won');
 		if (n.impossible && levels.length > 1) parts.push(n.impossible === levels.length && n.impossible > 1 ? 'None of the ' + n.impossible + ' levels can be won' : n.impossible + ' can\'t' + (n.won ? '' : ' be won'));
 		if (n.unknown) parts.push(n.unknown + ' not found yet');
@@ -1207,17 +1211,18 @@ var LiveUI = (function () {
 
 	// ---- the course's exercises ----
 
-	var exerciseOpen = false;
+	var exerciseOpen = true;         // the small boards
 	var KEY_NAMES = { U: 'up', D: 'down', L: 'left', R: 'right', X: 'X', Z: 'undo', T: 'wait' };
 	function exerciseWords(waiting) {
 		var r = game.result;
 		if (waiting) return 'This waits until the problem below is put right.';
 		if (!r) return 'Trying it out\u2026';
 		if (r.stuck) return 'Trying it out took too long. A rule may be going round and round.';
-		if (!r.started) return 'Not started yet. Write or change the rules, and this will say how many of the ' + r.total + ' things work.';
-		if (r.more) return 'All ' + r.total + ' checks pass, but one thing the task asks for doesn\'t work yet: ' + r.more.name + '.';
-		if (!r.first) return SIGNS.won + ' This exercise is done: all ' + r.total + ' things work.';
-		return r.passed + ' of ' + r.total + ' things work, so it isn\'t done yet.';
+		if (!r.started) return 'Not started yet. Write or change the rules, and this will show what works and what doesn\'t yet.';
+		if (r.more) return 'Nearly there. This doesn\'t work yet: ' + r.more.name + '.';
+		if (!r.first) return SIGNS.won + ' This exercise is done: everything it asks for works.';
+		// No total: "6 of 7" sounds as if one thing were left, and there may be more.
+		return (r.passed ? count(r.passed, 'thing') + (r.passed > 1 ? ' work' : ' works') + ' so far. ' : '') + 'This doesn\'t work yet: ' + r.first.name + '.';
 	}
 	function exerciseDone() { var r = game.result; return !!r && !!r.started && !r.stuck && !failing(r); }
 	// The sign before a level's words. No tick in an exercise that isn't done: it reads as "finished".
@@ -1244,12 +1249,11 @@ var LiveUI = (function () {
 	// The first check that doesn't work, drawn out.
 	function fillCheck(r, box) {
 		var c = failing(r), map = typeof c.expect !== 'string';
-		if (r.first) say('live-text', 'This doesn\'t work yet: ' + c.name + '.', box);
 		if (!c.shown) { say('live-text', /compile/.test(c.why) ? 'The small level for this can\'t be read with your OBJECTS and LEGEND. Keep the ones the exercise came with; you can add to them.' : 'This one could not be tried out.', box); return; }
 		var keys = c.keys.toUpperCase().replace(/ /g, '').split('').map(function (k) { return KEY_NAMES[k] || k; });
-		say('live-text', 'Starting from this small level, press ' + keys.join(', ') + '. ' + (map ? '' : c.expect === 'win' ? 'That should win the level, but it doesn\'t.' : 'That should not win the level yet, but it does.'), box);
+		if (!map) say('live-text', c.expect === 'win' ? 'This small level should be won now, but it isn\'t.' : 'This small level should not be won yet, but it is.', box);
 		var row = box.appendChild(make('div', 'live-maps'));
-		[['Start', c.map], map && ['It should become', c.expect], [c.shown.join() === c.map.join() ? 'With your rules nothing changes' : 'With your rules it becomes', c.shown]].forEach(function (m) {
+		[[keys.length ? 'Start, then press ' + keys.join(', ') : 'Start', c.map], map && ['It should become', c.expect], [c.shown.join() === c.map.join() ? 'With your rules nothing changes' : 'With your rules it becomes', c.shown]].forEach(function (m) {
 			if (!m) return;
 			var one = row.appendChild(make('div', ''));
 			say('live-quiet', m[0], one);
@@ -1280,7 +1284,7 @@ var LiveUI = (function () {
 		game.coach.done = true;
 		game.coach.said = said && said.begun ? said : null;
 	}
-	function coachSteps(said) { return !said ? 1 : said.all && said.after ? 3 : 2; }
+	function coachSteps(said) { return !said ? 1 : said.all && said.after && said.kind !== 'trace' ? 3 : Math.min(2, said.hints.length); }
 	// The words of the step just asked for, for screen readers.
 	function coachWords(c) {
 		if (!c.done) return 'Looking through your rules\u2026';
@@ -1294,7 +1298,7 @@ var LiveUI = (function () {
 		if (!c.done) say('live-quiet', 'Looking through your rules\u2026', part);
 		else if (!s) say('live-text', NO_IDEA, part);
 		else {
-			if (s.kind === 'line' && s.about && s.why !== 'where') say('live-quiet', 'About this one: ' + s.about.name + '.', part);
+			if (s.kind === 'line' && s.about && s.why !== 'where' && s.about.name !== failing(game.result).name) say('live-quiet', 'About this one: ' + s.about.name + '.', part);
 			s.hints.slice(0, c.step).forEach(function (t) { say('live-text', t, part); });
 			if (c.step > 2) {
 				var fix = part.appendChild(make('div', 'live-fix'));
@@ -1430,7 +1434,8 @@ var LiveUI = (function () {
 		drawBody(sig, function () {
 			if (exercise) fillExercise(false);
 			if (said.lead) fillProblem(said.list, false, true, about && back);
-			var line = bodyEl.appendChild(make('p', 'live-line live-' + w.sign));
+			var line = make('p', 'live-line live-' + w.sign);
+			if (w.text) bodyEl.appendChild(line);
 			line.appendChild(make('span', 'live-quiet', name + '  '));
 			// Until the exercise is done, this is not the news.
 			var aside = exercise && !exerciseDone();

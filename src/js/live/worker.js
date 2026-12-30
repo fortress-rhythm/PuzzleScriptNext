@@ -147,7 +147,7 @@ var LiveWorker = (function () {
 		var p = game.program || {};
 		var drill = typeof LiveExercises !== 'undefined' ? LiveExercises.find(m.source) : null;
 		send({
-			type: 'compiled', id: m.id, ok: ok, exercise: drill && drill.id, levels: game.levels,
+			type: 'compiled', id: m.id, ok: ok, exercise: drill && drill.id, noWin: !!drill && !/^w/m.test(drill.start), levels: game.levels,
 			errors: compiled.errors.slice(0, 20), warnings: compiled.warnings.slice(0, 20),
 			problem: game.problem, unsupported: p.unsupported || null, detail: game.detail || null,
 			usesRandom: !!p.usesRandom, usesMouse: !!p.usesMouse, isRealtime: !!p.isRealtime,

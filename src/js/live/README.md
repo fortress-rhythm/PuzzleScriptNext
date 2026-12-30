@@ -298,9 +298,11 @@ or its checker:
     node tools/live/build-exercises.js            // write exercises.js again
     node tools/live/build-exercises.js --check    // is it up to date, and does it agree with drills/check.js on every starter and answer
 
-When all of the drill's own checks pass but one of the extra ones doesn't (`more`), the panel says so and shows it in the
-same way; the count stays that of `drills/check.js`. While something fails, "Where should I look?" runs `LiveCoach.steps` in the worker, only when pressed. It
-shows one step at a time: where, then why, then the change, which is only shown when it makes every check pass
+When all of the drill's own checks pass but one of the extra ones doesn't (`more`), the panel says "Nearly there" and shows it in
+the same way. No total is given, as "6 of 7" sounds as if one thing were left. An exercise that comes without a win condition
+(`noWin` in `compiled`) hears nothing about that. With `verbose_logging` on, the console with the rule trace gets half of the
+room. While something fails, "Where should I look?" runs `LiveCoach.steps` in the worker, only when pressed. It
+shows one step at a time (kind 'trace' has only the two hints: what the rules do, step by step): where, then why, then the change, which is only shown when it makes every check pass
 (`all`), and only to read. `afterKind` 'line' shows it as code; anything else is advice, shown as a sentence.
 The explainer and the shortcut warnings say nothing about an exercise that compiles, so that there is one voice; about one that doesn't, the
 explainer speaks as always. Until the exercise is done, the level's own line is quiet and has no tick. `COACH = false` in `ui.js` puts both back as they were without the coach.
