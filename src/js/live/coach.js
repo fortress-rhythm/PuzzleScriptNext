@@ -9,6 +9,8 @@
 //   as it is and as it could be. Show each only when asked for. all: with that change every check passes.
 //   after is null unless all. afterKind 'line': after is what the line could be. 'advice': it is a few words
 //   that go after "What to try:". why: the kind of change, or 'where' when it only knows where to look.
+//   why 'given': a line that came with the exercise is gone or changed, and having it back helps. When it is gone, line is
+//   where it belongs (the line it goes above, or the heading it goes under), and after is advice.
 // kind 'missing': the rule isn't there yet. line, before and after are null.
 // kind 'trace': no line is clearly to blame, so it says what the student's rules really do in the check: which of them
 //   work and what they change, or that none does and what the nearest one is waiting for. These are facts, not guesses.
@@ -813,18 +815,18 @@ var LiveCoach = (function () {
 		};
 		// the nearest rule doesn't work here: what to do about that
 		const asks = x => {
-			const m = x.m, n = 'line ' + (x.k + 1), keep = !x.can || x.can.loss || x.can.pair, more = keep ? 'Changing ' + n + ' would break something that works now, so write one more rule for this.' : '';
+			const m = x.m, n = 'line ' + (x.k + 1), keep = !!x.can && !x.can.pair && x.can.loss > 0, more = keep ? 'Changing ' + n + ' would break something that works now, so write one more rule for this.' : '';
 			if (x.shape) return 'A | in a rule means "in the next square". Things that share a square are written together, without a | between them.';
 			if (x.word) return 'The word "' + x.s.word + '" in front keeps ' + n + ' to one way. The same rule is needed for ' + DIRS[x.s.other] + ' too, with the word for that way in front.';
 			if (m.why === 'way') {
-				const z = PIC[m.at.m] && turned_(x.r, x.s.d); if (z) return cap(n) + ' comes closest going ' + DIRS[x.s.d] + ', and then ' + z + ' For one fixed direction, write up, down, left or right.';
-				if (PIC[m.at.m]) return (m.at.m === '>' ? '> means towards the next square of the rule' : m.at.m === '<' ? '< means back, away from the next square of the rule' : m.at.m + ' means sideways, across the row of squares in the rule') + '. Here the ' + label(m.id) + ' is ' + going(m.m) + '. ' + more;
-				if (FACES[m.at.m] && DIRS[m.m]) return cap(n) + ' only asks for "' + m.at.m + '". ' + (keep ? 'Changing it would break something that works now, so write one more rule like it for ' + DIRS[m.m] + '.' : 'Is that the way the ' + label(m.id) + ' goes in this check?');
+				const z = PIC[m.at.m] && turned_(x.r, x.s.d); if (z) return cap(n) + ' comes closest going ' + DIRS[x.s.d] + ', and then ' + z + ' > always means towards the next square of the rule. For one fixed direction, write up, down, left or right.';
+				if (PIC[m.at.m]) return (m.at.m === '>' ? '> means towards the next square of the rule' : m.at.m === '<' ? '< means back, away from the next square of the rule' : m.at.m + ' means sideways, across the row of squares in the rule') + '. Here the ' + label(m.id) + ' is ' + going(m.m) + '.';
+				if (FACES[m.at.m] && DIRS[m.m]) return cap(n) + ' only asks for "' + m.at.m + '". ' + (keep ? 'Changing it would break something that works now, so write one more rule like it for ' + DIRS[m.m] + '.' : 'The sign > stands for "towards the next square", whichever way that is.');
 				return more;
 			}
 			if (m.why === 'no') return more || 'The "no ' + m.at.n + '" is what holds ' + n + ' back here. Which thing must really not be there?';
 			if (/further away/.test(x.text) && x.r.L.length === 1) return 'With a | between them, two things have to be right next to each other. In brackets of their own, like [ A ] [ B ], they can be anywhere on the board.';
-			return more || 'A rule only works when everything on its left side is there. Is ' + a(m.at.n) + ' really needed for this?';
+			return more || 'A rule only works when everything on its left side is there. Here ' + a(m.at.n) + ' is missing, so write one more rule for what is there.';
 		};
 		const need = 'Which rule should do that? Say it as "when this is there ... it becomes this", and draw both sides, square by square.';
 		if (!ruled.length) {
