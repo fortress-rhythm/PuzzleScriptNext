@@ -1,0 +1,99 @@
+title t
+noaction
+
+=======
+OBJECTS
+=======
+
+Background .
+Black
+
+Wall #
+Brown
+
+Player P
+White
+
+Hero H
+Orange
+
+A A
+Red
+
+B B
+Blue
+
+C C
+Pink
+
+D D
+Green
+
+T T
+Yellow
+
+U U
+Gray
+
+V V
+Purple
+
+M M
+DarkBlue
+
+N N
+DarkRed
+
+K K
+DarkGreen
+
+Lift l
+LightBlue
+
+Tap x
+LightGreen
+
+
+=======
+LEGEND
+=======
+
+You = Player or Hero
+Piece = A or B
+Any = A or B or C or D
+2 = T and K
+
+=======
+SOUNDS
+=======
+
+
+=======
+COLLISIONLAYERS
+=======
+
+Background
+T, U, V
+Player, Hero, Wall, A, B, C, D
+M, N, K
+Lift, Tap
+
+=======
+RULES
+=======
+
+right [ A | no Wall no Any no Player ] [ A | ... | K ] -> [ | A ] [ | ... | A K ]
+
+=======
+WINCONDITIONS
+=======
+
+All T on A
+
+=======
+LEVELS
+=======
+
+AT2
+#P#
+

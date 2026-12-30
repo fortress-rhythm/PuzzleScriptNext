@@ -1,0 +1,98 @@
+title t
+noaction
+mouse_up Lift
+
+=======
+OBJECTS
+=======
+
+Background .
+Black
+
+Wall #
+Brown
+
+Player P
+White
+
+Hero H
+Orange
+
+A A
+Red
+
+B B
+Blue
+
+C C
+Pink
+
+D D
+Green
+
+T T
+Yellow
+
+U U
+Gray
+
+V V
+Purple
+
+M M
+DarkBlue
+
+N N
+DarkRed
+
+K K
+DarkGreen
+
+Lift l
+LightBlue
+
+Tap x
+LightGreen
+
+
+=======
+LEGEND
+=======
+
+You = Player or Hero
+Piece = A or B
+Any = A or B or C or D
+
+=======
+SOUNDS
+=======
+
+
+=======
+COLLISIONLAYERS
+=======
+
+Background
+T, U, V
+Player, Hero, Wall, A, B, C, D
+M, N, K
+Lift, Tap
+
+=======
+RULES
+=======
+
+[ Lift ] -> [ T ]
+
+=======
+WINCONDITIONS
+=======
+
+All A on T
+
+=======
+LEVELS
+=======
+
+P#A
+

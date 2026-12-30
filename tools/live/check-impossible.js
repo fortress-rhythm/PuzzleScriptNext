@@ -1,9 +1,9 @@
 // Looks for the worst mistake the solver can make: calling a level impossible that can be won.
-//   node tools/live/check-impossible.js [--minutes 5 | --cases 2000] [--seed 1] [--solver file] [--kind made|used|shortcuts|lucky|small|dev] [--save dir]
+//   node tools/live/check-impossible.js [--minutes 5 | --cases 2000] [--seed 1] [--solver file] [--kind made|used|shortcuts|lucky|proofs|small|dev] [--save dir]
 //   node tools/live/check-impossible.js --files a.txt b.txt ...      only the levels of these games
 //   Every run first checks the games in impossible-cases/: each once got a wrong answer from some version.
 //   node tools/live/check-impossible.js --one-key [--minutes 2]      boards without a player: does every key do the same?
-//   node tools/live/check-impossible.js --self-test                  puts known mistakes into the solver, one at a time: is each found? [--fault text]
+//   node tools/live/check-impossible.js --self-test                  puts known mistakes into the solver, one at a time: is each found? [--fault text] [--quick: by the saved games alone]
 //
 // It makes many small levels: made-up games with random rules, small hand-written games, and
 // random boards, cut-outs and changed pieces of the dev games' own levels. Each is searched
@@ -48,7 +48,11 @@ function explore(g, level, split) {
 		if (n === undefined) { n = out.boards.length; seen.set(k, n); out.boards.push(new Int32Array(o)); held.push(hold); depth.push(d); before.push([]); }
 		if (from >= 0) before[n].push(from);
 	};
-	const ticks = f => { let all = f, n = 0; while ((f & F.AGAIN) && !(all & (F.WIN | LEAVES))) { if (n++ > 500) return all | F.LOOPED; f = b.turn(-1); all |= f; } return all; };
+	// A rule may switch the clock on (runtime_metadata_twiddling): from then on time passes by itself.
+	const canClock = 'runtime_metadata_twiddling' in m && !p.isRealtime;
+	let clock = false;
+	const look = f => { if (canClock) { const v = state.metadata.realtime_interval; if (v !== undefined) clock = +v > 0; } return f; };
+	const ticks = f => { look(f); let all = f, n = 0; while ((f & F.AGAIN) && !(all & (F.WIN | LEAVES))) { if (n++ > 500) return all | F.LOOPED; f = look(b.turn(-1)); all |= f; } return all; };
 	const key = (d, c) => { const f = b.turn(d, c); return f & F.WIN ? f : ticks(f); };
 	// a mouse event: its object is put down, then a turn is played
 	const mouse = (object, c) => {
@@ -60,24 +64,49 @@ function explore(g, level, split) {
 		return f & F.WIN ? f : ticks(f);
 	};
 	const both = (one, two, c) => { const f = mouse(one, c); return f & (F.WIN | LEAVES) ? f : f | mouse(two, c); };
-	b.load(level.objects);
-	if ('run_rules_on_level_start' in m) {
+	// The start-up turn, from the level or, after R, from a checkpoint. Every outcome of its draws is a start.
+	const startUp = 'run_rules_on_level_start' in m, checkpoints = new Map();
+	// calls play() once for every outcome of the draws it makes
+	const outcomes = play => {
+		script = [];
+		for (let tries = 0; ; tries++) {
+			used = 0;
+			play();
+			if (!used) return;
+			if (used > 2 || tries > 200) { out.full = false; return; }
+			while (script.length < used) script.push(0);
+			script.length = used;
+			let i = used - 1;
+			while (i >= 0 && ++script[i] === 12) script[i--] = 0;
+			if (i < 0) return;
+		}
+	};
+	const begin = (from, d, node) => outcomes(() => {
+		b.load(from); clock = false;
+		let f = look(b.turn(-1)), all = f, n = 0;
+		while ((f & F.AGAIN) && n++ < 500) { f = look(b.turn(-1)); all |= f; if (f & F.WIN) { if (out.won < 0) out.won = d; if (node >= 0) wins.push(node); return; } }
+		if (all & (LEAVES | F.LOOPED)) out.full = false;
+		add(b.objects, clock ? -1 : 0, d, node);
+	});
+	if (startUp) {
 		out.plain = false;
-		let f = b.turn(-1), all = f, n = 0;
-		while ((f & F.AGAIN) && n++ < 500) { f = b.turn(-1); all |= f; if (f & F.WIN) { out.won = 0; out.alive = [1]; out.boards = [new Int32Array(b.objects)]; return out; } }
-		if (used || all & (LEAVES | F.LOOPED)) out.full = false;
-	}
-	add(b.objects, 0, 0, -1);
+		begin(level.objects, 0, -1);
+		if (out.won === 0) { out.alive = [1]; out.boards = [new Int32Array(b.objects)]; return out; }
+	} else add(level.objects, 0, 0, -1);
 	const keys = p.inputs.concat(p.isRealtime ? [-1] : []);
 	for (let q = 0; q < out.boards.length; q++) {
 		if (out.boards.length > MOST || Date.now() - t0 > REF_MS) { out.full = false; break; }
 		const from = out.boards[q], hold = held[q], plays = keys.map(d => [() => key(d), hold]);
+		if (hold === -1) plays.push([() => key(-1), hold]);
 		for (let c = 0; c < cells; c++) {
 			if (id.left !== undefined) {
 				if (!parts) plays.push([() => both(id.left, id.up, c), 0]);
 				else if (!hold || id.up === undefined) plays.push([() => mouse(id.left, c), c + 1]);
 			}
 			if (id.right !== undefined) plays.push([() => both(id.right, id.rup, c), hold]);
+			// letting go counts even where pressing does nothing
+			if (id.left === undefined && id.up !== undefined) plays.push([() => mouse(id.up, c), hold]);
+			if (id.right === undefined && id.rup !== undefined) plays.push([() => mouse(id.rup, c), hold]);
 			if (m.mouse_clicks) { if (id.left === undefined) plays.push([() => key(6, c), hold]); if (id.right === undefined) plays.push([() => key(7, c), hold]); }
 		}
 		if (parts && hold) {
@@ -86,28 +115,21 @@ function explore(g, level, split) {
 			if (id.drag !== undefined) for (const n of [y > 0 ? c - 1 : -1, y < h - 1 ? c + 1 : -1, c - h, c + h]) if (n >= 0 && n < cells) plays.push([() => mouse(id.drag, n), n + 1]);
 		}
 		for (const [play, hold2] of plays) {
-			script = [];
-			for (let tries = 0; ; tries++) {
-				used = 0;
-				b.load(from);
+			outcomes(() => {
+				b.load(from); clock = hold === -1;
 				const f = play();
 				out.flags |= f;
 				if (f & F.LOOPED) out.full = false;
-				if (f & F.WIN) { wins.push(q); if (out.won < 0) out.won = depth[q] + 1; }
-				else if (f & (F.GOTO | F.LINK)) out.full = false;       // play goes on in another level
-				else if (!(f & LEAVES)) add(b.objects, hold2, depth[q] + 1, q);   // restart and undo go back to where one has been
-				if (!used) break;
-				if (used > 2 || tries > 200) { out.full = false; break; }
-				while (script.length < used) script.push(0);       // the next outcome of the draws
-				script.length = used;
-				let i = used - 1;
-				while (i >= 0 && ++script[i] === 12) script[i--] = 0;
-				if (i < 0) break;
-			}
+				if (f & F.WIN) { wins.push(q); if (out.won < 0) out.won = depth[q] + 1; return; }
+				if (f & (F.GOTO | F.LINK)) { out.full = false; return; }       // play goes on in another level
+				if (f & LEAVES) return;                                      // restart and undo go back to where one has been
+				add(b.objects, canClock ? (clock ? -1 : 0) : hold2, depth[q] + 1, q);
+				// R goes back to the checkpoint and plays the start-up turn from there.
+				if (startUp && (f & F.CHECKPOINT) && !('norestart' in m)) { const k = b.objects.join(); if (!checkpoints.has(k)) checkpoints.set(k, [new Int32Array(b.objects), depth[q] + 2, seen.get((canClock && clock ? -1 : canClock ? 0 : hold2) + ':' + k)]); }
+			});
 		}
+		for (const [k, c] of checkpoints) if (c) { checkpoints.set(k, null); begin(...c); }
 	}
-	// a restart plays the start-up turn again, maybe from a checkpoint
-	if ((out.flags & F.RESTART) && (out.flags & F.CHECKPOINT) && !out.plain) out.full = false;
 	const alive = out.alive = new Uint8Array(out.boards.length), stack = [];
 	for (const n of wins) if (!alive[n]) { alive[n] = 1; stack.push(n); }
 	while (stack.length) for (const n of before[stack.pop()]) if (!alive[n]) { alive[n] = 1; stack.push(n); }
@@ -144,6 +166,8 @@ function ask(LiveSolver, g, program, level) {
 			if (i.used && i.used.length < i.live.length) how.push('+ rules without effect dropped');
 			if (job.hasMouse && job.listInputs && job.listInputs(job.g, level.width * level.height).length > job.inputs.length) how.push('+ clicks left out');
 			if (job.second) how.push('+ second look without shortcuts');
+			if ((job.searches || []).some(s => s.pool)) how.push('+ turns shared between searches');
+			if (job.playerless && job.start && job.playerless(job.start)) how.push('+ one key, no player');
 			if ((job.searches || []).some(s => s.done && s.end === 'all' && s.guided)) how.push('+ finished by a guided search');
 			if (how.length === 1) how.push('+ nothing but trying all');
 		}
@@ -161,6 +185,8 @@ function check(LiveSolver, g, program, level, asked, quiet) {
 		if (no) { tally.claims++; if (settled && e.won < 0) tally.confirmed++; else if (!settled) tally.unsettledClaims++; for (const k of first.how) count(k, settled && e.won < 0); }
 	}
 	if (no && e.won >= 0) return wrong('impossible', `said impossible (${first.how.join(' ')}), won in ${e.won}`);
+	// Going to another level may be the way on: no reason to say that this one can't be won.
+	if (no && (e.flags & (F.GOTO | F.LINK))) return wrong('leaves', `said impossible (${first.how.join(' ')}), but a rule leads to another level`);
 	if (r.status === 'won' && e.full && e.won < 0) return wrong('won', `said won (${r.moves}), but nothing wins`);
 	for (const a of [first.early, r]) if (a && a.status === 'won' && a.shortest && e.won >= 0) { if (!quiet) tally.shortest++; if (a.movesDetail.length > e.won) return wrong('shortest', `said ${a.movesDetail.length} moves (${a.moves}) is the shortest, but ${e.won} do`); }
 	// With a release event, the button may stay down while keys are pressed or time passes.
@@ -330,6 +356,38 @@ function lucky() {
 	const goal = () => pick([() => `All ${pick(['A', 'B'])} on ${pick(['T', 'U', 'Spot'])}`, () => `All ${pick(['T', 'U', 'Spot'])} on ${pick(['A', 'B', 'Piece'])}`, () => `No ${pick(['A', 'B', 'T', 'U'])}`, () => `Some ${pick(['A', 'B'])} on ${pick(['T', 'U'])}`, () => `Some ${pick(['A', 'B', 'T', 'U'])}`])();
 	return { meta: rules.some(x => x.includes('action')) ? [] : ['noaction'], layers: layersFor(chance(0.3), 0), rules, wins: chance(0.3) ? [goal(), goal()] : [goal()] };
 }
+// Aimed at the proofs themselves: pieces that change in two steps, are shared by goals or matched
+// by two parts of a rule; loops, groups, rigid, dots; players that come and go; start-up turns.
+function proofs1() {
+	const p = () => pick(['A', 'B', 'C']), t = () => pick(['T', 'U']), k = () => pick(['M', 'N']), free = 'no Loose no Wall no You';
+	const make = [
+		() => `[ > You | ${p()} ] -> [ > You | ${p()} ]`, () => `[ > You | ${p()} ] -> [ You | ${k()} ]`, () => `late [ ${p()} ${k()} ] -> [ ${p()} ]`, () => `late [ ${k()} no Loose no You no Wall ] -> [ ${p()} ]`,
+		() => `[ > You ] [ ${p()} ] [ ${p()} | ${free} ] -> [ > You ] [ ${pick(['', p()])} ] [ ${pick(['', p()])} | ${p()} ]`,
+		() => `[ > You ] [ ${p()} | ${free} ] [ ${p()} | ${free} ] -> [ > You ] [ | ${p()} ] [ | ${p()} ]`,
+		() => `[ > You ] [ ${p()} | ... | ${t()} ] -> [ > You ] [ ${pick(['', p()])} | ... | ${pick([t(), p() + ' ' + t(), ''])} ]`,
+		() => `[ ${p()} ${t()} ] [ ${p()} | ${free} ] -> [ ${pick([p() + ' ', ''])}${t()} ] [ | ${p()} ]`,
+		() => `late [ ${p()} | ${p()} ] -> [ ${pick(['', p()])} | ${p()} ]`, () => `[ > You | Piece | ${free} ] -> [ > You | | Piece ]`, () => `[ > You | Loose ] -> [ > You | ${p()} ]`,
+		() => `late [ ${t()} ${p()} ] -> [ ${t()} ${p()} ]`, () => `late [ ${t()} ${k()} ] -> [ ${t()} ]`, () => `[ > You | ${free} ] [ ${k()} ] -> [ > You | ${p()} ] [ ]`,
+		() => `late [ You ${pick([t(), k()])} ] -> [ ${pick([t(), k(), p()])} ]`, () => `[ ${p()} ${k()} ] -> [ You ${k()} ]`, () => `late [ ${k()} | ${free} ] [ no You ] -> [ | ${pick(['Player', 'Hero'])} ] [ ]`,
+		() => `[ ${p()} | ${free} ] -> [ | ${p()} ] again`, () => `rigid [ > You | ${p()} | ${p()} ] -> [ > You | > ${p()} | > ${p()} ]`.replace(/(\w) \| (\w) \] -> \[ > You \| > \w \| > \w/, '$1 | $2 ] -> [ > You | > $1 | > $2'),
+		() => `[ > You | ${p()} ] -> [ ${p()} | You ]`, () => `late [ Hero ] [ Player ] -> [ ${pick(['', 'Player'])} ] [ Player ]`, () => `[ > You ] [ ${p()} ] -> [ > You ] [ randomdir ${p()} ]`,
+	];
+	let rules = chance(0.7) ? [pick([PUSH, PUSH2])] : [];
+	rules.push(...some(make, 1 + rnd(3)).map(m => m()));
+	const late = rules.filter(x => x.startsWith('late'));
+	rules = rules.filter(x => !x.startsWith('late'));
+	// a group, a loop, and rules that only turn marks round
+	if (rules.length > 1 && chance(0.15)) { const i = 1 + rnd(rules.length - 1); if (!/^rigid/.test(rules[i] + rules[i - 1])) rules[i] = '+ ' + rules[i]; }
+	if (chance(0.15)) { const spin = chance(0.4) ? ['[ M ] -> [ N ]', '[ N ] -> [ M ]'] : rules.splice(0, 1).filter(x => !x.startsWith('+')); if (spin.length && !(rules[0] || '').startsWith('+')) rules.splice(0, 0, 'startloop', ...spin, 'endloop'); if (chance(0.5)) rules.push(pick(['[ > You ] -> cancel', '[ > A ] -> [ A ]', `[ ${p()} ] -> [ ${p()} ]`])); }
+	const start = chance(0.2), meta = [...(chance(0.8) ? ['noaction'] : []), ...(start ? ['run_rules_on_level_start'] : []), ...(chance(0.08) ? ['realtime_interval 0.5'] : []), ...(chance(0.05) ? [pick(['mouse_up Lift', 'mouse_rup Lift'])] : [])];
+	if (start) { if (chance(0.5)) late.push(`late [ You ${t()} ] -> checkpoint`); if (chance(0.7)) rules.unshift(pick([`[ stationary You ] [ ${p()} ${k()} ] -> [ You ] [ randomdir ${p()} ]`, `[ ${k()} ] -> [ random Piece ]`, `[ stationary You ] [ ${k()} ] -> [ You ] [ ${pick([p(), t()])} ]`])); }
+	if (meta.some(x => /up Lift/.test(x))) rules.push(`[ Lift ] -> [ ${pick([p(), t(), ''])} ]`);
+	const goal = () => pick([() => `All ${t()} on ${p()}`, () => `All ${t()} on Piece`, () => `All ${p()} on ${t()}`, () => `All ${p()} on ${k()}`, () => `Some ${p()}`, () => `Some ${p()} on ${t()}`, () => `No ${p()}`, () => `No ${p()} on ${t()}`, () => `All Spot on Loose`])();
+	// Enough rules, and the searches share the turns they play: the same rules once more each.
+	if (chance(0.1) && !rules.some(x => /loop|^\+/.test(x))) while (rules.length + late.length < 24) { rules.push(...rules.slice(0, 6)); late.push(...late.slice(0, 6)); }
+	const wins = new Set([goal()]); for (const q of [0.6, 0.25]) if (chance(q)) wins.add(goal());
+	return { meta, layers: layersFor(chance(0.3), 0), rules: rules.concat(late), wins: [...wins] };
+}
 // What the solver may leave out of a position: marks no rule needs, pieces that act alike but are
 // changed into one another, what a rule only forbids; with again, once and late rules.
 function shortcuts() {
@@ -362,6 +420,7 @@ function throwBoard(g, spec) {
 	const about = n => new RegExp('\\b' + n + '\\b').test(words) || (/\b(Piece|Loose)\b/.test(words) && /^[AB]$/.test(n)) || (/\bLoose\b/.test(words) && n === 'C') || (/\bSpot\b/.test(words) && /^[TU]$/.test(n));
 	const floor = FLOORS.filter(about), piece = ['A', 'B', 'C'].filter(about), mark = MARKS.filter(about), own = spec.layers.includes('C'), you = rnd(w * h);
 	// sometimes shut in: a key press then changes nothing but what the rules do by themselves
+	const alone = spec.rules.some(x => /-> .*\b(You|Player|Hero)\b/.test(x) && !/\b(You|Player|Hero)\b.*->/.test(x));      // a rule makes a player: begin without one, at times
 	const shut = chance(/ again\b/.test(words) ? 0.4 : 0.15), beside = c => (c % h === you % h && Math.abs(c - you) === h) || (((c / h) | 0) === ((you / h) | 0) && Math.abs(c - you) === 1);
 	for (let c = 0; c < w * h; c++) {
 		put(c, 'Background');
@@ -369,7 +428,7 @@ function throwBoard(g, spec) {
 		if (mark.length && chance(0.2)) put(c, pick(mark));
 		if (shut && beside(c)) { put(c, 'Wall'); continue; }
 		if (own && piece.includes('C') && chance(0.15)) put(c, 'C');
-		if (c === you && chance(0.95)) put(c, chance(0.9) ? 'Player' : 'Hero');
+		if (c === you && chance(alone ? 0.5 : 0.95)) put(c, chance(0.9) ? 'Player' : 'Hero');
 		else if (piece.length && chance(0.4)) { const p = pick(piece); if (p !== 'C' || !own) put(c, p); } else if (chance(0.12)) put(c, 'Wall'); else if (chance(0.03)) put(c, 'Player');
 	}
 	return { width: w, height: h, objects: o };
@@ -462,10 +521,10 @@ function report(f) {
 function hunt(LiveSolver, { cases = Infinity, minutes = Infinity, kind, stopAt = Infinity, quiet }) {
 	const end = Date.now() + minutes * 60000;
 	for (let n = 0; n < cases && Date.now() < end; n++) {
-		const from = kind || pick(['made', 'made', 'used', 'used', 'shortcuts', 'shortcuts', 'lucky', 'lucky', 'small', 'dev']);
+		const from = kind || pick(['made', 'made', 'used', 'used', 'shortcuts', 'shortcuts', 'lucky', 'lucky', 'proofs', 'proofs', 'proofs', 'small', 'dev']);
 		let spec = null, G = null, name;
 		if (from === 'dev') { G = devGame(); if (!G) continue; name = G.name; } else {
-			spec = from === 'made' ? madeUp() : from === 'used' ? usedUp() : from === 'shortcuts' ? shortcuts() : from === 'lucky' ? lucky() : hand(); name = spec.name || (from === 'made' ? 'made up' : 'made up: ' + from);
+			spec = from === 'made' ? madeUp() : from === 'used' ? usedUp() : from === 'shortcuts' ? shortcuts() : from === 'lucky' ? lucky() : from === 'proofs' ? proofs1() : hand(); name = spec.name || (from === 'made' ? 'made up' : 'made up: ' + from);
 			const g = load(text(spec));
 			if (!g) { tally.rejected++; continue; }
 			const p = FastEngine.compile(g.state);
@@ -570,12 +629,17 @@ const FAULTS = {
 	'too few targets, though more can be made': s => swap(s, ['!gainsClass(info, w.b, g) && nA > bits(w.b)', 'nA > bits(w.b)']),
 	'goal pieces that go away are not noticed': s => swap(s, ['function losesClass(info, mask) {', 'function losesClass(info, mask) { return false;']),
 	'what a rule forbids seems not to matter': s => swap(s, ['orInto(matter, c.missing);', '']),
-	'marks nothing reads never keep a turn going': s => swap(s, ['|| !(again || g.once), commands', '|| true, commands']),
+	'marks nothing reads never keep a turn going': s => swap(s, ['!(again || g.once)', 'true']),
 	'luck is not noticed': s => swap(s, ['&& this.info.exact && !(this.random.draws && this.info.chancy)', '&& this.info.exact']),
 	'the last input is never tried': s => swap(s, ['for (let m = first; m < inputs.length; m++) {', 'for (let m = first; m < inputs.length - 1; m++) {']),
 	'a joined piece seems never to change': s => swap(s, ['if (meets(k.mask, varying)) add(varying, k.to);', ';']),
+	'lost: two parts of a rule in one cell are not noticed': s => swap(s, ['c.row !== row && c.writes && meets(c.writes.set, have)', 'false']),
+	'lost: what goals share is not looked at together': s => swap(s, ['const joint = source(have);', 'const joint = have;']),
+	'lost: cells that need a piece may stop needing it': s => swap(s, ['&& !losesClass(info, w.a) && w.b.some', '&& w.b.some']),
+	'lost: what a piece comes from is not added': s => swap(s, ['if (plus.length <= list.length - plus.length) continue;', 'continue;']),
+	'lost: going to another level is not noticed': s => swap(s, ["if (['win', 'goto', 'link'].some(c => info.commands.has(c))", "if (info.commands.has('win')"]),
+	'one key: once without a player, always without': s => { if (!s.includes('job.playerless(from)')) throw new Error('not in this solver'); return s.split('job.playerless(from)').join('job.playerless(job.start)'); },
 	'every win is called the shortest': s => swap(s, ['shortest: !!this.shortest', 'shortest: true']),
-	'some clicks left out for good': s => swap(s, ['return tests.some(t => {', 'return i % 3 !== 1 && tests.some(t => {']),
 };
 const build = (source, file) => { const m = { exports: {} }; new Function('module', 'exports', 'require', source + '\n//# sourceURL=' + file)(m, m.exports, require); return m.exports; };
 function summary() {
@@ -597,6 +661,8 @@ if (flag('self-test')) {
 		// Faults the solver has by itself don't count as finding this one.
 		const honest = build(source, 'honest.js');
 		let found = null;
+		const saved = () => fs.readdirSync(path.join(__dirname, 'impossible-cases')).filter(f => f.endsWith('.txt')).filter(f => { const g = load(fs.readFileSync(path.join(__dirname, 'impossible-cases', f), 'utf8')), p = FastEngine.compile(g.state), ask = L => g.levels.some(l => check(L, g, p, l, 3, true)); return ask(LiveSolver) && !ask(honest); });
+		if (flag('quick')) { const f = saved(); console.log(f.length ? 'saved       ' : 'NO SAVED ONE', name, '-', f.join(', ')); if (!f.length) missed++; continue; }
 		for (let k = 0; k < 40 && !found && Date.now() - t < 240000; k++) {
 			const at = seed = (+arg('seed', 1) + k * 1000003) | 0; failures = []; hunt(LiveSolver, { cases: 150, quiet: true, stopAt: 1, kind: arg('kind') });
 			if (!failures.length) continue;
@@ -605,7 +671,7 @@ if (flag('self-test')) {
 		}
 		if (!found) {
 			// The hunt can miss a rare one that a saved game shows every time.
-			const f = fs.readdirSync(path.join(__dirname, 'impossible-cases')).find(f => { const g = load(fs.readFileSync(path.join(__dirname, 'impossible-cases', f), 'utf8')), p = FastEngine.compile(g.state), ask = L => g.levels.some(l => check(L, g, p, l, 3, true)); return ask(LiveSolver) && !ask(honest); });
+			const f = saved()[0];
 			if (f) { console.log('found       ', name, '- not by the hunt, but by the saved game', f); continue; }
 		}
 		console.log(found ? 'found       ' : 'MISSED      ', name, '-', found ? `after ${tally.games} games, ${((Date.now() - t) / 1000).toFixed(0)} s: ${found.bad.kind} (${found.from})` : `${tally.games} games`);
@@ -663,7 +729,7 @@ if (flag('files')) checkFiles(process.argv.slice(process.argv.indexOf('--files')
 else {
 	seed = +arg('seed', 1) | 0;
 	const minutes = arg('minutes'), cases = arg('cases');
-	hunt(LiveSolver, { minutes: minutes ? +minutes : Infinity, cases: cases ? +cases : minutes ? Infinity : 2000, kind: arg('kind'), stopAt: +arg('stop-at', 40) });
+	hunt(LiveSolver, { minutes: minutes ? +minutes : Infinity, cases: cases ? +cases : minutes ? Infinity : 2000, kind: arg('kind'), stopAt: failures.length + +arg('stop-at', 40) });
 	console.log('');
 }
 summary();
