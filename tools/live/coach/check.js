@@ -42,7 +42,7 @@ if (require.main === module) {
 		const u = process.cpuUsage().user, r = C.look(src, options); times.push((process.cpuUsage().user - u) / 1000);
 		if (r) tries.push(r.work);
 		const names = r && r.kind === 'trace' && new Set((r.hints.join(' ').match(/\blines? [\d, and]+/g) || []).join(' ').match(/\d+/g) || []), code = names && src.split('\n'), fits = r && (r.kind === 'trace' ? [].concat(a.bad || []).some(b => [...names].some(x => code[x - 1].includes(b))) || a.missing !== undefined && r.line === null : r.kind === 'line' ? [].concat(a.bad || []).some(b => r.before.includes(b)) : a.missing !== undefined && a.missing.split('|').some(m => r.about.name.includes(m))), k = !r ? 'quiet' : r.kind === 'trace' ? fits ? 'trace, names the line' : 'trace, does not' : fits ? 'right' : 'wrong';
-		t[k]++; if (r && r.kind === 'line') { const q = k + (r.why === 'where' ? ', only where' : ', with a reason'); t[q] = (t[q] || 0) + 1; }
+		t[k] = (t[k] || 0) + 1; if (r && r.kind === 'line') { const q = k + (r.why === 'where' ? ', only where' : ', with a reason'); t[q] = (t[q] || 0) + 1; }
 		if (talk) console.log(`${k.toUpperCase().padEnd(5)} ${n} ${a.d} ${r ? `${r.sure} ${r.kind} ${r.before || ''}\n        ${r.hints.join('\n        ')}\n        -> ${r.after} ${r.all ? '(all)' : ''} ${r.why || ''} ${r.work}` : ''}${k === 'right' || k === 'trace, names the line' ? '' : `\n        should be: ${a.bad || ''} ${a.missing !== undefined ? 'missing ' + a.missing : ''} | ${a.r.join(' ; ')} ${a.w || ''}`}`);
 	});
 	const m = l => { l = l.sort((x, y) => x - y); return [l[l.length >> 1], l[Math.floor(l.length * 0.9)], l[l.length - 1]].map(Math.round).join(' / '); };

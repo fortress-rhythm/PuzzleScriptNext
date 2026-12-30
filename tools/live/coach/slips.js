@@ -44,7 +44,7 @@ GOOD.forEach((g, gi) => {
 		const u = process.cpuUsage().user, r = C.look(src, options); times.push((process.cpuUsage().user - u) / 1000);
 		const nums = r && r.kind === 'trace' ? (r.hints.join(' ').match(/\blines? [\d, and]+/g) || []).join(' ').match(/\d+/g) || [] : [], text = src.split('\n');
 		const k = !r ? 'quiet' : r.kind === 'trace' ? j.gone || nums.some(x => text[x - 1].trim() === j.line) ? 'trace, fits' : 'trace, does not name it' : j.gone ? r.kind === 'missing' || r.why === 'left' || r.why === 'wider' ? 'right' : 'wrong' : r.kind === 'line' && r.before.trim() === j.line ? 'right' : 'wrong';
-		t.n++; t[k]++; if (r && r.kind !== 'trace') for (const h of [0.6, 0.75]) if (r.sure >= h) { const q = k + ' from ' + h; t[q] = (t[q] || 0) + 1; }
+		t.n++; t[k] = (t[k] || 0) + 1; if (r && r.kind !== 'trace') for (const h of [0.6, 0.75]) if (r.sure >= h) { const q = k + ' from ' + h; t[q] = (t[q] || 0) + 1; }
 		if (times[times.length - 1] > 4000) console.log('SLOW', g.d, held ? '' : j.line || j.gone, r && r.work, Math.round(times[times.length - 1])); if (r && r.after === j.was) t.exact++; if (r && r.why === 'where') { const q = k + ', only where'; t[q] = (t[q] || 0) + 1; }
 		if (argv.includes('-v') && !held && k !== 'right' && k !== 'trace, fits') console.log(`${k.toUpperCase()} ${g.d} ${j.gone ? 'forgot ' + j.gone : j.line + '   was ' + j.was}\n     ${r ? `${r.sure} ${r.kind} ${r.before || ''} -> ${r.after} (${r.all ? 'all' : 'some'} ${r.why}) ${r.hints[0]}` : ''}`);
 	});
