@@ -362,6 +362,107 @@ var LiveSolver = (function () {
 	}
 
 
+	// ---- positions that can't be won any more: too few pieces left ---------------
+	// "All A on B" needs, for every cell with an A, a B of its own in that cell. Why too few
+	// B is final:
+	// 1. The number of A never falls (losesClass: no rule takes one away without putting one back,
+	//    and A are on one layer or never move, so two can't end up in one cell).
+	// 2. `have` holds B and everything that can still turn into B. Moving makes and destroys
+	//    nothing, so only what rules write can change its number. source() goes through every rule
+	//    that can ever run, part by part: each `have` object a part writes must take the place of
+	//    one surely there on that cell and layer, or be matched by one the same part surely
+	//    removes. What it may come from is added to `have` until nothing changes. If one can come
+	//    from nothing, there is no test for this goal. Where two parts of a rule might meet
+	//    in one cell, what a part removes isn't counted, and `random` counts as writing all it may choose.
+	// 3. So the number of `have` never rises and the need never falls: once there are too few,
+	//    every later position has too few, also between the turns of an `again`.
+	// Goals whose B differ need separate pieces, so their needs add up, but only when source() holds
+	// for what they draw on together. "Some A on B" needs one of each in the same way. Restart, undo
+	// and leaving the level are not followed from a position, so they bring nothing back.
+	// None of this is used with the mouse (a click adds objects), `win` rules or subroutines,
+	// or where a rule can leave by goto or link: positions called lost are not looked into, so
+	// such a way out would go unseen.
+	// Returns a test of a board, true when it is lost for good, or null.
+	function makeSupply(g, info) {
+		const mouse = Object.values(g.mouse).filter(v => typeof v === 'number');
+		if (['win', 'goto', 'link'].some(c => info.commands.has(c)) || g.subs || mouse.length || g.mouse.clicks) return null;      // not shown to hold for clicks yet
+		const S = g.S, wide = m => m.reduce((n, v) => { for (let x = v; x; x &= x - 1) n++; return n; }, 0);
+		// everything that can become one of `mask`, or null when there may be more of them one day
+		function source(mask) {
+			const have = and(mask, info.possible);
+			for (let again = true; again;) {
+				again = false;
+				// The board holds one object in place of all its look-alikes, so all of them count.
+				for (const k of info.alike) if (meets(k.mask, have) || has(have, k.to)) { orInto(have, k.mask); add(have, k.to); }
+				if (mouse.some(id => has(have, id))) return null;      // a click brings these from nowhere
+				for (const r of info.live) {
+					let more = new Map();        // by row: made where there surely was none, minus taken away
+					for (const c of r.cells) {
+						const w = c.writes;
+						if (!w) continue;
+						for (let l = 0; l < g.layers; l++) {
+							const lm = g.layerMask[l], mine = and(have, lm);
+							if (isEmpty(mine)) continue;
+							const was = [and(c.present, lm), ...c.any].find(m => !isEmpty(m) && within(m, lm));   // surely there before
+							const sure = was && within(and(was, info.possible), mine);
+							if (meets(w.set, mine)) { if (!sure) more.set(c.row, (more.get(c.row) || []).concat({ was })); }
+							else if (sure && within(and(was, info.possible), w.clear)) more.set(c.row, (more.get(c.row) || []).concat({ less: true }));
+						}
+					}
+					for (const [row, list] of more) {
+						const plus = list.filter(x => !x.less);
+						// Two parts of a rule may match the same cell. If another part puts something
+						// back there, what this part takes away isn't surely gone.
+						const back = r.cells.some(c => c.row !== row && c.writes && meets(c.writes.set, have));
+						if (back && plus.length) { for (const x of plus) { if (!x.was) return null; if (orInto(have, and(x.was, info.possible))) again = true; } continue; }
+						if (plus.length <= list.length - plus.length) continue;
+						for (const x of plus) { if (!x.was) return null; if (orInto(have, and(x.was, info.possible))) again = true; }
+					}
+				}
+			}
+			return have;
+		}
+		const parts = [];
+		for (const w of g.wins) {
+			if (w.allA || w.allB) continue;
+			if (w.kind === 1 && meets(w.a, info.possible) && !losesClass(info, w.a) && w.b.some(v => v !== -1) && !within(info.possible, w.b)) {
+				const layers = new Set();
+				for (let o = 0; o < g.count; o++) if (has(w.a, o) && has(info.possible, o)) layers.add(g.layerOf[o]);
+				const have = layers.size > 1 && meets(w.a, info.movers) ? null : source(w.b);      // two layers: pieces may end up in one cell
+				if (have) parts.push({ a: [w.a], b: w.b, have });
+			}
+			if (w.kind === 0) for (const m of [w.a, w.b]) if (!within(info.possible, m)) { const have = source(m); if (have) parts.push({ a: null, have }); }
+		}
+		// Pieces that several goals compete for: together they need the sum.
+		const all = parts.slice();
+		for (const p of parts.filter(p => p.a)) {
+			const group = [p], have = p.have.slice();
+			for (let more = true; more;) { more = false; for (const q of parts) if (q.a && !group.includes(q) && meets(q.have, have) && !group.some(x => meets(x.b, q.b))) { group.push(q); orInto(have, q.have); more = true; } }
+			if (group.length > 1) {
+				// Each supply alone can't grow, but one piece might turn into a piece for each
+				// goal: the sum has to be shown not to grow too.
+				const joint = source(have);
+				if (joint) all.push({ a: group.map(q => q.a[0]), have: joint });
+			}
+		}
+		// No use where none of them can go and no more are ever needed.
+		const use = all.filter(p => meets(p.have, info.gone) || (p.a && p.a.some(a => meets(a, info.made))));
+		if (!use.length) return null;
+		const bits = v => { v -= (v >>> 1) & 0x55555555; v = (v & 0x33333333) + ((v >>> 2) & 0x33333333); return Math.imul((v + (v >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24; };
+		const list = use.map(p => ({ have: p.have, words: [...p.have.keys()].filter(w => p.have[w]), fixed: p.a && p.a.every(a => !meets(and(a, info.possible), info.varying)), need: -1, a: p.a }));
+		const cellsWith = (o, m) => { let n = 0; for (let i = 0; i < o.length; i += S) for (let w = 0; w < S; w++) if (o[i + w] & m[w]) { n++; break; } return n; };
+		return o => {
+			for (const p of list) {
+				let need = p.need;
+				if (need < 0) { need = p.a ? p.a.reduce((n, a) => n + cellsWith(o, a), 0) : 1; if (!p.a || p.fixed) p.need = need; }
+				let n = 0;
+				for (const w of p.words) { const m = p.have[w]; for (let i = w; i < o.length && n < need; i += S) { const v = o[i] & m; if (v) n += bits(v); } }
+				if (n < need) return true;
+			}
+			return false;
+		};
+	}
+
 	// Puts the one that stands for them in place of every look-alike.
 	function makeNormal(info, S) {
 		const w = [], m = [], tw = [], tb = [];
@@ -873,8 +974,8 @@ var LiveSolver = (function () {
 	// Several orders in which to open the same positions, taken in turns. A position
 	// opened by one is skipped by the others, so no turn is ever played twice.
 	class Queues {
-		constructor(count) {
-			this.q = [];
+		constructor(count, turns) {
+			this.q = []; this.turns = turns || [...Array(count).keys()];
 			for (let i = 0; i < count; i++) this.q.push({ heads: [], links: new Int32Array(1024), low: 0, waiting: 0 });
 			this.opened = new Uint8Array(1024); this.turn = 0;
 		}
@@ -889,8 +990,8 @@ var LiveSolver = (function () {
 			q.waiting++;
 		}
 		pop() {
-			for (let tries = 0; tries < this.q.length; tries++) {
-				const q = this.q[this.turn++ % this.q.length];
+			for (let tries = 0; tries < this.turns.length; tries++) {
+				const q = this.q[this.turns[this.turn++ % this.turns.length]];
 				while (q.waiting) {
 					while (q.heads[q.low] < 0) q.low++;
 					const n = q.heads[q.low];
@@ -900,6 +1001,42 @@ var LiveSolver = (function () {
 			}
 			return -1;
 		}
+	}
+
+	// Clicks that did nothing before: while everything touching the clicked thing lies as
+	// it did then, the click is taken to do nothing again. A guess, looked into again now
+	// and then and given up when wrong; breadth first search tries every click all the same.
+	class Blocked {
+		constructor(job) {
+			const n = job.level.width * job.level.height;
+			this.job = job; this.S = job.g.S; this.h = job.level.height; this.cells = n;
+			this.group = new Int32Array(n); this.stack = new Int32Array(n); this.sum = [];
+			this.known = new Set(); this.hits = 0; this.wrong = 0;
+			this.moves = new Int32Array(this.S);      // what has been seen to change so far
+		}
+		loose(o, i) { const m = this.moves, S = this.S; for (let w = 0; w < S; w++) if (o[i * S + w] & m[w]) return true; return false; }
+		// Sorts the cells of a board into groups of things that touch.
+		look(o) {
+			const { job, S, h, cells, group, stack, sum } = this;
+			const start = job.start, moves = this.moves;
+			for (let i = 0; i < o.length; i++) moves[i % S] |= o[i] ^ start[i];
+			group.fill(-1); sum.length = 0;
+			for (let c = 0; c < cells; c++) {
+				if (group[c] >= 0 || !this.loose(o, c)) continue;
+				const k = sum.length;
+				let n = 0, total = 0;
+				group[c] = k; stack[n++] = c;
+				while (n) {
+					const i = stack[--n], y = i % h;
+					let v = Math.imul(i + 1, 0x9e3779b1);
+					for (let w = 0; w < S; w++) { v = Math.imul(v ^ o[i * S + w], 0x85ebca6b); v ^= v >>> 15; }
+					total = (total + v) | 0;
+					for (const j of [y > 0 ? i - 1 : -1, y < h - 1 ? i + 1 : -1, i - h, i + h]) if (j >= 0 && j < cells && group[j] < 0 && this.loose(o, j)) { group[j] = k; stack[n++] = j; }
+				}
+				sum.push(total);
+			}
+		}
+		key(input) { const k = this.group[input.coord]; return k < 0 ? null : (this.sum[k] >>> 0) * 1024 + (Math.imul(input.coord * 2 + (input.button === 'left' ? 1 : 0), 0x2545f491) >>> 22) + (input.coord * 2 + (input.button === 'left' ? 1 : 0)) * 4398046511104; }
 	}
 
 	// Clicks that come to the same: two cells side by side holding this and that have
@@ -945,11 +1082,15 @@ var LiveSolver = (function () {
 	const ORDERS = {
 		guided: ['novel', 'greedy', 'spread', 'star'], keys: ['novel', 'greedy', 'spread'],
 		novel: ['novel'], greedy: ['greedy'], star: ['star'], spread: ['spread'],
+		mix: ['novel', 'star', 'depth'],
 	};
+	// Which order takes its turn when, where they don't take equal turns.
+	const TURNS = { mix: [0, 0, 1, 0, 0, 2] };
 	function rank(order, w, h, depth) {
 		switch (order) {
 			case 'novel': return w * 600 + Math.min(h, 599);
 			case 'spread': return w * 1000 + Math.min(depth, 999);
+			case 'depth': return depth;
 			case 'greedy': return h * 4 + (depth >> 1);
 			default: return h + depth;
 		}
@@ -959,6 +1100,7 @@ var LiveSolver = (function () {
 			this.job = job; this.kind = kind; this.pace = new Pace();
 			this.store = new Store(limitBytes);
 			this.part = 0; this.partNode = 0;
+			this.shut = new Set();
 			this.next = 0;                // breadth first: the next position to open
 			this.done = false; this.end = null; this.win = null;
 			this.key = new Int32Array(job.packer.room + 1);
@@ -967,16 +1109,16 @@ var LiveSolver = (function () {
 			if (job.drags) this.key[len++] = 0;
 			this.store.add(this.key, len, -1, -1, 0);
 			this.guided = kind !== 'breadth';
-			if (this.guided && job.hasMouse && !job.drags) this.same = job.same || (job.same = new SameClicks(job));
+			if (this.guided && job.hasMouse && !job.drags) { this.same = job.same || (job.same = new SameClicks(job)); if (!job.blocked) job.blocked = new Blocked(job); }
 			if (this.guided) {
 				this.orders = ORDERS[kind];
-				this.queues = new Queues(this.orders.length);
-				if (this.orders.some(o => o !== 'greedy' && o !== 'star')) this.novelty = new Novelty(job.packer);
+				this.queues = new Queues(this.orders.length, TURNS[kind]);
+				if (this.orders.some(o => o === 'novel' || o === 'spread')) this.novelty = new Novelty(job.packer);
 				for (let k = 0; k < this.orders.length; k++) this.queues.push(k, 0, 0);
 			}
 		}
 		pop() {
-			if (!this.guided) return this.next < this.store.n ? this.next++ : -1;
+			if (!this.guided) { while (this.next < this.store.n && this.shut.has(this.next)) this.next++; return this.next < this.store.n ? this.next++ : -1; }
 			return this.queues.pop();
 		}
 		line(id, objects, from, depth) {
@@ -1002,10 +1144,17 @@ var LiveSolver = (function () {
 				packer.unpack(store.keys, store.at[node], end, from);
 				const held = job.drags ? store.keys[end] : 0, same = this.same;
 				if (same && !first) same.result.fill(-1);
+				const blocked = this.guided && job.blocked && job.blocked.wrong < 3 ? job.blocked : null;
+				if (blocked) blocked.look(from);
+				// With no player on the board one key is enough. A key only ever marks the player's
+				// cells as moving; with none there, every key starts the same turn from the same board.
+				// Ticks and clicks are still tried. A later turn may bring the player back: then all keys count again.
+				const lost = job.playerless(from);
 				for (let m = first; m < inputs.length; m++) {
 					if ((m & 7) === 7 && m > first && now() >= until) { this.part = m; this.partNode = node; return; }
 					const input = inputs[m];
 					if (this.guided && job.hasMouse && this.kind !== 'keys' && input.dir >= 0 && input.dir < 5) continue; // the mouse alone may do
+					if (lost && input.dir >= 0 && input.dir < 5 && input !== job.anyKey) continue;
 					if (input.dir > 4 && !job.allowed(input, held, from, this.guided)) continue;
 					if (same) {
 						let skip = false;
@@ -1013,6 +1162,11 @@ var LiveSolver = (function () {
 							if (same.seen.get(same.pair(from, input.coord, inputs[n].coord, (n === same.above[m] ? 2 : 4) + (input.button === 'left' ? 1 : 0))) >= 3) { same.result[m] = same.result[n]; skip = true; }
 						}
 						if (skip) continue;
+					}
+					let still = null, sure = false;
+					if (blocked && input.coord !== undefined) {
+						still = blocked.key(input);
+						if (still !== null && blocked.known.has(still)) { sure = true; if (++blocked.hits & 15) { if (same) same.result[m] = node; continue; } }
 					}
 					board.load(from);
 					job.held = held;
@@ -1031,6 +1185,7 @@ var LiveSolver = (function () {
 					let len = packer.pack(board.objects, key);
 					if (job.drags) key[len++] = job.held;
 					const id = store.add(key, len, node, m, depth);
+					if (still !== null) { if (id === -node - 1) blocked.known.add(still); else if (sure) blocked.wrong++; }
 					if (same && input.coord !== undefined) {
 						const r = same.result[m] = id < 0 ? -id - 1 : id;
 						for (const n of [same.above[m], same.from[m]]) if (n >= 0 && same.result[n] >= 0 && (r !== node || same.result[n] !== node)) {
@@ -1039,6 +1194,7 @@ var LiveSolver = (function () {
 						}
 					}
 					if (id < 0) continue;
+					if (job.lost && job.lost(board.objects)) { if (!this.guided) this.shut.add(id); continue; }
 					if (this.guided) this.line(id, board.objects, from, depth);
 				}
 				if (store.full) { this.done = true; this.end = 'memory'; return; }
@@ -1047,6 +1203,107 @@ var LiveSolver = (function () {
 		path(node, last) {
 			const s = this.store, out = [{ m: last, seed: node * 131 + last + 1 }];
 			for (let n = node; s.parent[n] >= 0; n = s.parent[n]) out.push({ m: s.move[n], seed: s.parent[n] * 131 + s.move[n] + 1 });
+			return out.reverse();
+		}
+	}
+
+	// Turns already played, for searches that go their own way through the same positions:
+	// every position any of them met, and where each move leads from it. Each search still
+	// opens positions in its own order; only playing the same turn twice is saved.
+	class Pool {
+		constructor(job, limitBytes) {
+			this.job = job; this.store = new Store(limitBytes); this.moves = job.inputs.length;
+			this.next = new Int32Array(1024 * this.moves);          // 0: not played yet, WON, LEFT, or the position + 1
+			this.score = new Int32Array(1024).fill(-1); this.open = new Int32Array(1024);
+			this.key = new Int32Array(job.packer.room + 1);
+			this.add(job.start);
+		}
+		add(objects) {
+			const id = this.store.add(this.key, this.job.packer.pack(objects, this.key), -1, -1, 0);
+			if (id >= this.score.length) {
+				const n = this.score.length * 2, next = new Int32Array(n * this.moves), score = new Int32Array(n).fill(-1), open = new Int32Array(n);
+				next.set(this.next); score.set(this.score); open.set(this.open);
+				this.next = next; this.score = score; this.open = open;
+			}
+			return id < 0 ? -id - 1 : id;
+		}
+		read(id, o) { const s = this.store; this.job.packer.unpack(s.keys, s.at[id], s.at[id + 1], o); }
+		get full() { return this.store.full; }
+	}
+	const WON = -1, LEFT = -2;
+	class Sharing {
+		constructor(job, kind, pool) {
+			this.job = job; this.kind = kind; this.pool = pool; this.pace = new Pace();
+			this.guided = kind !== 'breadth'; this.next = 0;
+			this.done = false; this.end = null; this.win = null;
+			this.from = new Int32Array(job.start.length); this.to = new Int32Array(job.start.length);
+			// what this search has met, in the order it met them, and how it got there
+			this.store = { n: 0, id: new Int32Array(1024), parent: new Int32Array(1024), move: new Int32Array(1024), depth: new Int32Array(1024) };
+			this.met = new Uint8Array(1024);
+			this.meet(0, -1, -1, 0);
+			if (this.guided) {
+				this.orders = ORDERS[kind]; this.queues = new Queues(this.orders.length, TURNS[kind]);
+				if (this.orders.some(o => o === 'novel' || o === 'spread')) this.novelty = new Novelty(job.packer);
+				for (let k = 0; k < this.orders.length; k++) this.queues.push(k, 0, 0);
+			}
+		}
+		meet(id, parent, move, depth) {
+			if (id >= this.met.length) { const a = new Uint8Array(Math.max(id + 1, this.met.length * 2)); a.set(this.met); this.met = a; }
+			if (this.met[id]) return -1;
+			this.met[id] = 1;
+			const s = this.store, n = s.n++;
+			if (n >= s.id.length) for (const k of ['id', 'parent', 'move', 'depth']) { const a = new Int32Array(n * 2); a.set(s[k]); s[k] = a; }
+			s.id[n] = id; s.parent[n] = parent; s.move[n] = move; s.depth[n] = depth;
+			return n;
+		}
+		run(until) {
+			const { job, store, pool, from, to } = this, { board, inputs, random } = job;
+			while (!this.done) {
+				if (this.pace.over(until)) return;
+				const node = this.guided ? this.queues.pop() : this.next < store.n ? this.next++ : -1;
+				if (node < 0) { this.done = true; this.end = 'all'; return; }
+				const depth = store.depth[node] + 1, id = store.id[node];
+				if (job.best && depth >= job.best.length) {
+					if (this.kind === 'breadth') { this.done = true; this.end = 'shortest'; return; }
+					continue;
+				}
+				pool.read(id, from);
+				const lost = job.playerless(from);
+				for (let m = 0; m < inputs.length; m++) {
+					const input = inputs[m];
+					if (lost && input.dir >= 0 && input !== job.anyKey) continue;
+					let r = pool.next[id * pool.moves + m], here = null;
+					if (!r) {
+						board.load(from);
+						random.seed(id * 131 + m + 1);
+						const flags = job.play(board, input);
+						if (flags & F.WIN) r = WON;
+						else {
+							job.seen |= flags;
+							if (flags & LEAVES) r = LEFT;
+							else { here = board.objects; if (job.normal) job.normal(here); r = job.lost && job.lost(here) ? LEFT : pool.add(here) + 1; }
+						}
+						pool.next[id * pool.moves + m] = r;
+					}
+					if (r === LEFT) continue;
+					if (r === WON) {
+						this.win = this.path(node, m);
+						if (this.kind === 'breadth') { this.done = true; this.end = 'won'; }
+						return;
+					}
+					const n = this.meet(r - 1, node, m, depth);
+					if (n < 0 || !this.guided) continue;
+					if (!here && (this.novelty || pool.score[r - 1] < 0)) { pool.read(r - 1, to); here = to; }
+					if (pool.score[r - 1] < 0) { pool.score[r - 1] = Math.max(0, job.guide(here)); pool.open[r - 1] = job.guide.open; }
+					const w = this.novelty ? this.novelty.rate(here, from, pool.open[r - 1]) - 1 : 0;
+					for (let k = 0; k < this.orders.length; k++) this.queues.push(k, n, rank(this.orders[k], w, pool.score[r - 1], depth));
+				}
+				if (pool.full) { this.done = true; this.end = 'memory'; return; }
+			}
+		}
+		path(node, last) {
+			const s = this.store, out = [{ m: last, seed: s.id[node] * 131 + last + 1 }];
+			for (let n = node; s.parent[n] >= 0; n = s.parent[n]) out.push({ m: s.move[n], seed: s.id[s.parent[n]] * 131 + s.move[n] + 1 });
 			return out.reverse();
 		}
 	}
@@ -1336,7 +1593,7 @@ var LiveSolver = (function () {
 			this.entry = new Int32Array(1024);
 			this.cur = new Int32Array(o.length); this.nxt = new Int32Array(o.length);
 			this.orders = PUSH_ORDERS[kind];
-			this.queues = new Queues(this.orders.length); this.novelty = new Novelty(this.packer);
+			this.queues = new Queues(this.orders.length, TURNS[kind]); this.novelty = new Novelty(this.packer);
 			this.start0 = o; this.ready = false;
 			this.stuck = new Map();
 		}
@@ -1474,6 +1731,7 @@ var LiveSolver = (function () {
 			if (id < 0) return;
 			if (id >= this.entry.length) { const a = new Int32Array(this.entry.length * 2); a.set(this.entry); this.entry = a; }
 			this.entry[id] = place;
+			if (this.job.lost && this.job.lost(o)) return;
 			// Positions that can't be won stay in the store, so they are judged once.
 			const score = this.guide(o, place);
 			if (score < 0 || (this.tables && parent >= 0 && this.jammed(o, this.cur))) return;
@@ -1527,7 +1785,7 @@ var LiveSolver = (function () {
 	}
 
 	// How one worker divides its time.
-	const SHARES = { novel: 4, push: 4, breadth: 1, star: 1, spread: 1, greedy: 1, guided: 3, keys: 0.5 };
+	const SHARES = { mix: 3, novel: 4, push: 4, breadth: 1, star: 1, spread: 1, greedy: 1, guided: 3, keys: 0.5 };
 
 	// The same for several workers on one level: each takes its own part.
 	const PARTS = {
@@ -1591,9 +1849,11 @@ var LiveSolver = (function () {
 			this.packer = makePacker(g, info, base, this.start);
 			this.clock = 'runtime_metadata_twiddling' in g.meta && info.commands.has('realtime_interval');
 			this.guide = makeGuide(g, info, base, this.start, level.width, level.height);
+			this.lost = plain ? null : makeSupply(g, info);
 			this.changing = info.varying.slice();
 			for (const k in g.mouse) if (typeof g.mouse[k] === 'number') this.changing[g.mouse[k] >> 5] &= ~(1 << (g.mouse[k] & 31));
 			this.hasMouse = this.inputs.some(i => i.dir > 4);
+			this.anyKey = this.inputs.find(i => i.dir >= 0 && i.dir < 5);
 			this.filters = {};
 			for (const i of this.inputs) if (i.id !== undefined && !this.filters[i.id]) this.filters[i.id] = clickFilter(g, info, base, i.id);
 			if (!g.rigid) this.inputs = this.inputs.filter(i => i.id === undefined || i.up !== undefined || i.kind || this.filters[i.id].ever(i.coord));
@@ -1601,9 +1861,14 @@ var LiveSolver = (function () {
 			this.board = less ? board(less) : this.fullBoard;
 			const bytes = (options.maxMB || 256) * 1048576;
 			const part = options.part && options.part.of > 1 ? options.part.index % 3 : -1;
-			const wanted = part >= 0 ? PARTS[this.hasMouse ? 'mouse' : 'keys'][part].slice() : options.strategy ? [].concat(options.strategy) : this.hasMouse ? ['novel', 'breadth', 'spread', 'keys'] : ['novel', 'push', 'breadth', 'star'];
-			this.searches = wanted.map(k => PUSH_ORDERS[k] ? new PushSearch(this, k, bytes / wanted.length) : new Search(this, k, bytes / wanted.length));
-			for (const s of this.searches) { s.used = 0; s.share = SHARES[s.kind] || 1; }
+			// Many rules make turns slow: then it pays to share the turns played, and one more order costs little.
+			const many = info.used.length >= 40;
+			const wanted = part >= 0 ? PARTS[this.hasMouse ? 'mouse' : 'keys'][part].slice() : options.strategy ? [].concat(options.strategy) : this.hasMouse ? ['novel', 'breadth', 'spread', 'keys'] : many ? ['novel', 'push', 'mix', 'star', 'breadth'] : ['novel', 'push', 'breadth', 'star'];
+const plainOnes = wanted.filter(k => !PUSH_ORDERS[k]).length;
+			const pool = many && plainOnes > 1 && !this.hasMouse && !this.drags && !this.avoid ? new Pool(this, bytes * plainOnes / wanted.length) : null;
+			this.searches = wanted.map(k => PUSH_ORDERS[k] ? new PushSearch(this, k, bytes / wanted.length) : pool ? new Sharing(this, k, pool) : new Search(this, k, bytes / wanted.length));
+			// With the mouse, trying everything proves nothing yet and is only there for unlikely clicks.
+			for (const s of this.searches) { s.used = 0; s.share = s.kind === 'breadth' && this.hasMouse ? 0.3 : s.kind === 'push' && !many ? 10 : SHARES[s.kind] || 1; }
 		}
 		listInputs(g, cells) {
 			const list = this.program.inputs.map(dir => ({ dir }));
@@ -1623,6 +1888,7 @@ var LiveSolver = (function () {
 			return list;
 		}
 		dragging() { this.held = 0; }
+		playerless(o) { const m = this.g.player, S = m.length; for (let w = 0; w < S; w++) if (m[w]) for (let i = w; i < o.length; i += S) if (o[i] & m[w]) return false; return true; }
 		// Did a move change any of the things this search is to leave alone?
 		touches(a, b) { const m = this.avoid, S = m.length; for (let i = 0; i < a.length; i++) if ((a[i] ^ b[i]) & m[i % S]) return true; return false; }
 		// Is there something in this cell that can move or change?
@@ -1689,7 +1955,9 @@ var LiveSolver = (function () {
 					if (two.step(end - now())) { this.best = two.best; this.luck = two.luck; this.inputs = two.inputs; this.finish(two.status, two.reason, two.shortest); }
 					break;
 				}
-				const open = this.searches.filter(s => !s.done);
+				let open = this.searches.filter(s => !s.done);
+				// Once there is a mix, plain breadth first is only there to find the shortest answer.
+				if (!this.best && open.length > 1 && open.some(s => s.kind === 'mix')) open = open.filter(s => s.kind !== 'breadth');
 				if (!open.length) { this.finish(this.best ? 'won' : 'unknown', this.best ? null : this.why || 'memory'); break; }
 				const s = open.reduce((a, b) => (b.used / b.share < a.used / a.share ? b : a)), t1 = now();
 				s.run(Math.min(end, t1 + 20));
