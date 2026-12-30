@@ -27,6 +27,7 @@ var LiveSolver = (function () {
 		if (g) return g;
 		const S = state.layerMasks[0].data.length, layers = state.layerMasks.length;
 		const layerMask = state.layerMasks.map(words);
+		const mouseLayers = layerMask.map(lm => ['lmbID', 'rmbID', 'lmbupID', 'rmbupID', 'dragID', 'rdragID'].some(k => state[k] !== undefined && has(lm, state[k])));
 		const rules = [];
 		let rigid = false, once = false;
 		const take = (groups, late) => groups.forEach(group => group.forEach(r => {
@@ -64,7 +65,8 @@ var LiveSolver = (function () {
 					const before = w.before = new Int32Array(S);
 					for (let l = 0; l < layers; l++) {
 						const lm = layerMask[l];
-						if (meets(present, lm)) for (let k = 0; k < S; k++) before[k] |= present[k] & lm[k];
+						// A click object lies on top of whatever its layer holds.
+						if (meets(present, lm) && !mouseLayers[l]) for (let k = 0; k < S; k++) before[k] |= present[k] & lm[k];
 						else {
 							const only = any.filter(a => within(a, lm));
 							for (let k = 0; k < S; k++) if (lm[k]) { let v = lm[k] & ~missing[k]; for (const a of only) v &= a[k]; before[k] |= v; }
@@ -84,7 +86,7 @@ var LiveSolver = (function () {
 		const layerOf = new Int32Array(state.objectCount);
 		for (let l = 0; l < layers; l++) for (let o = 0; o < state.objectCount; o++) if (has(layerMask[l], o)) layerOf[o] = l;
 		g = {
-			S, layers, layerMask, layerOf, rules, rigid, once, meta, count: state.objectCount,
+			S, layers, layerMask, layerOf, rules, rigid, once, meta, subs: !!(state.subroutines && state.subroutines.length), count: state.objectCount,
 			player: words(state.playerMask),
 			wins: (state.winconditions || []).map(w => ({ kind: w[0], a: words(w[1]), b: words(w[2]), allA: !!w[4], allB: !!w[5] })),
 			startTick: 'run_rules_on_level_start' in meta,
@@ -304,9 +306,11 @@ var LiveSolver = (function () {
 		const S = g.S, cells = objects.length / S;
 		const canCommand = info.commands.has('win');
 		if (!g.wins.length && !canCommand) return info.commands.has('goto') || info.commands.has('link') ? null : 'no-win-condition';
-		if (canCommand) return null;
+		// A win may also come from leaving the level, and a subroutine can run its rules at other times.
+		if (canCommand || g.subs || info.commands.has('goto') || info.commands.has('link')) return null;
 		// A click adds an object, and can clear others from its layer, without any rule: prove nothing here.
-		if (Object.values(g.mouse).some(v => typeof v === 'number')) return null;
+		if (g.mouse.clicks || Object.values(g.mouse).some(v => typeof v === 'number')) return null;
+		const bits = mask => { let n = 0; for (let i = 0; i < objects.length; i++) for (let v = objects[i] & mask[i % S]; v; v &= v - 1) n++; return n; };
 		const count = (mask, all) => { let n = 0; for (let i = 0; i < cells; i++) { let any = false, every = true; for (let w = 0; w < S; w++) { const v = objects[i * S + w] & mask[w]; if (v) any = true; if (v !== mask[w]) every = false; } if (all ? every : any) n++; } return n; };
 		for (const w of g.wins) {
 			const okA = w.allA ? within(w.a, info.possible) : meets(w.a, info.possible);
@@ -322,7 +326,7 @@ var LiveSolver = (function () {
 				// Targets on two layers can share a cell and part later, so cells say nothing about how many there are.
 				const layersB = new Set();
 				for (let o = 0; o < g.count; o++) if (has(w.b, o)) layersB.add(g.layerOf[o]);
-				if (layersB.size === 1 && !gainsClass(info, w.b) && nA > count(w.b)) return 'too-few-targets';
+				if (layersB.size === 1 && !gainsClass(info, w.b, g) && nA > bits(w.b)) return 'too-few-targets';
 			}
 			// No A on B, where neither A nor B can ever change.
 			if (w.kind === -1 && nA > 0 && stays && !meets(info.movers, w.a) && !meets(info.movers, w.b) && !losesClass(info, w.b)) {
@@ -344,13 +348,15 @@ var LiveSolver = (function () {
 		}
 		return false;
 	}
-	function gainsClass(info, mask) {
+	// By layer: pieces on two layers may lie in one cell.
+	function gainsClass(info, mask, g) {
 		for (const r of info.live) for (const c of r.cells) {
 			const w = c.writes;
-			if (w && meets(w.made, mask) && !meets(c.present, mask)) return true;
+			if (w) for (const lm of g.layerMask) { const m = and(mask, lm); if (meets(w.made, m) && !meets(c.present, m)) return true; }
 		}
 		return false;
 	}
+
 
 	// Puts the one that stands for them in place of every look-alike.
 	function makeNormal(info, S) {
