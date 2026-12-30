@@ -1158,7 +1158,7 @@ var LiveExplain = (function () {
 				const mv = [...r.lhs, ...r.rhs].flat(2).find(c => c.dir && !['no', 'random', '...', 'randomdir'].includes(c.dir));
 				if (mv) {
 					const str = side => side.map(g => g.map(c => c.map(x => ((x.dir || '') + ' ' + x.name).trim()).join(' '))), text = ruleText(r), end = text.slice(text.indexOf('->') + 2).replace(/\[[^\[\]]*\]/g, '').trim();
-					const way = lateWays(m, str(r.lhs), str(r.rhs), true)[0], tail = (raw(r.line).match(/\s*(\/\/.*|\([^()]*\)\s*)$/) || [''])[0];
+					const way = lateWays(m, str(r.lhs), str(r.rhs), true, m.noteFor ? m.noteFor(r.line) : '')[0], tail = (raw(r.line).match(/\s*(\/\/.*|\([^()]*\)\s*)$/) || [''])[0];
 					say('late-movement', 0.95, '"late" rules can\'t use ' + (ARROWS.includes(mv.dir) ? 'arrows' : '"' + mv.dir + '"'), LATE_WHY + ' This rule uses "' + mv.dir + ' ' + mv.name + '". ' + way.say, { after: way.late ? raw(r.line).replace(/\blate\s+/i, '') : raw(r.line).match(/^\s*/)[0] + text.slice(0, text.indexOf('[')) + sides(way.lhs, way.rhs, end) + tail });
 					continue;
 				}
@@ -1226,12 +1226,17 @@ var LiveExplain = (function () {
 	const sides = (a, b, end) => [a, b].map(q => q.map(g => '[ ' + g.map(c => c + ' ').join('| ') + ']').join(' ').replace(/ {2,}/g, ' ')).join(' -> ') + (end ? (b.length ? ' ' : '') + end : '');
 	// The two ways out for a late rule with a movement in it, the likelier one first:
 	// take out late, or take out the sign. The squares come as text, "> Crate".
-	// pushed: something in the game makes the moving thing move.
-	function lateWays(m, lhs, rhs, pushed) {
+	// pushed: something in the game makes the moving thing move. note: what is said about the rule.
+	function lateWays(m, lhs, rhs, pushed, note) {
 		const SIGN = /([<>^]|\b(?:v|moving|stationary|up|down|left|right|action|horizontal|vertical|orthogonal|perpendicular|parallel)\b)\s+(?=[\p{L}\p{N}_])/giu;
 		const strip = c => c.replace(SIGN, ''), bare = q => q.map(g => g.map(strip)), all = q => q.flat().join(' | ');
 		const signs = [...new Set((all(lhs) + ' | ' + all(rhs)).match(SIGN).map(x => x.trim()))], sign = signs.length > 1 ? signs.every(x => /^[<>^]$/.test(x)) ? 'the arrows' : 'the words of movement' : /^[<>^]$/.test(signs[0]) ? 'the ' + signs[0] : 'the word ' + signs[0];
 		const things = c => [...c.matchAll(/(?:([<>^]|\b(?:v|moving|up|down|left|right|action|no|stationary)\b)\s+)?([\p{L}\p{N}_]+)/giu)].map(x => ({ dir: (x[1] || '').toLowerCase(), name: x[2], low: m.low(x[2]) }));
+		// Without "action" or "moving" the rule would run every turn. Such a word is never the one to go.
+		if (signs.some(x => !/^[<>^]$/.test(x))) return [{ late: true, lhs, rhs, say: 'Take out the word late.' }];
+		// "> Player": the rule waits for a step, so it needs its arrow as well
+		const steps = lhs.some(g => g.some(c => things(c).some(x => /^[<>^]$/.test(x.dir) && isPlayerName(m, x.name))));
+		const after = /\b(after|afterwards|late|ends? up|end(ed|ing) up|lands?|has (been )?(moved|pushed)|once (it|the)|is on|are on|lies|sits?|stands?|same (square|cell|place|spot))\b/i.test(note || '') && !/\b(as|while|when|if|because) (you|the player|player|he|she|it|they)\b[^.]*\b(moves?|walks?|steps?|push(es)?|goes)\b/i.test(note || '');
 		// does it move something, or only look and replace?
 		const sorted = c => things(c).filter(x => x.dir !== 'no').map(x => x.low).sort().join();
 		const replaces = !rhs.length || lhs.some((g, i) => g.some((c, j) => sorted(c) !== sorted((rhs[i] || [])[j] || '')));
@@ -1252,7 +1257,7 @@ var LiveExplain = (function () {
 		const during = 'take out the word late', keep = 'keep late and take out ' + sign;
 		const late = { late: true, lhs, rhs, say: 'Either ' + during + ', so that this happens during the move; or ' + keep + (met ? ' and the |, because once the move is over ' + met[0] + ' is on the same square as ' + met[1] : ', if it should only look at where things ended up') + '.' };
 		const still = { lhs: to.lhs, rhs: to.rhs, say: 'Either ' + keep + (!pushed ? ', because nothing here makes anything move' : met ? ' and the |, because once the move is over ' + met[0] + ' is on the same square as ' + met[1] : ', because then it looks at where things ended up') + '; or ' + during + ', if this should happen during the move.' };
-		return !pushed || !gives && replaces && !apart ? [still, late] : [late, still];
+		return !pushed && !steps || met && after && !steps && !gives && replaces && !apart ? [still, late] : [late, still];
 	}
 	function cellFix(m, r, p) {
 		if (!r.rhs.length || r.lhs.length > 1 || Math.abs(p.left - p.right) !== 1) return {};
@@ -2903,7 +2908,7 @@ var LiveExplain = (function () {
 			}));
 			// ---- works like a switch that never goes back
 			if (/\b(only (open|on|while|when)[^.]{0,30}while|while\b|as long as|otherwise|closes? (again|when|if)|shuts? (again|when|if)|goes? back|(open|on) (only )?(while|when)|when (nothing|no one|nobody)|un(press|cover))/.test(t)) for (const x of change(r)) {
-				if (!x.to || everywhere(x.to) || me(x.from) || me(x.to) || r.lhs.some(g => g.some(c => yes(c).some(y => me(y.name)) && c.some(y => low(y.name) === low(x.from)))) || r.lhs.flat(2).some(y => me(y.name) && y.dir)) continue;
+				if (!x.to || [...r.lhs, ...r.rhs].flat(2).some(y => y.dir !== 'no' && everywhere(y.name)) || me(x.from) || me(x.to) || r.lhs.some(g => g.some(c => yes(c).some(y => me(y.name)) && c.some(y => low(y.name) === low(x.from)))) || r.lhs.flat(2).some(y => me(y.name) && y.dir)) continue;
 				const other = objsOf(x.from), made = q => q !== r && change(q).some(z => z.to && objsOf(z.to).some(o => other.includes(o)));
 				if (rules.some(made) || !other.some(o => maps.some(l => l.has.has(o)))) continue;
 				if (![x.from, x.to].some(q => { const w = q.replace(/([a-z])([A-Z])/g, '$1 $2').split(/[\s_]/)[0]; return new RegExp('\\b' + esc(w.toLowerCase())).test(t); })) continue;
@@ -5066,6 +5071,25 @@ var LiveExplain = (function () {
 					const told = near.match(/\b(?:push|mov|shov|kick)\w*\b(.*)/i), first = told && all.concat('background').map(z => [told[1].toLowerCase().indexOf(low(z)), z]).filter(q => q[0] >= 0).sort((a, b) => a[0] - b[0])[0];
 					return first && low(first[1]) === low(x) || X.every(o => m.moved && m.moved.has(o) || /crate|box|block|boulder|ball|barrel/i.test(o.name)) ? 1 : 0.5;
 				};
+				// What becomes of x, which stands still on the left side and isn't on the right?
+				// 'away', 'stays', or null when neither the rule nor the words tell.
+				const fate = (long, short, x) => {
+					if (!short.join('').trim()) return undefined; // an empty [ ]: all of it goes, as the note says already
+					const dirs = c => [...c.matchAll(/([<>^])\s+([\p{L}\p{N}_]+)/gu)].map(q => low(q[2])), going = long.flatMap(dirs), on = short.flatMap(dirs);
+					const left = short.flatMap(names); // "> Player | Hole" to "Player": it is stopped, and nothing else happens
+					if (going.length && left.length === going.length && left.every(z => going.includes(z)) && !on.length) return 'stays';
+					const AWAY = /\b(vanish|disappear|gone|remov|collect|pick(s|ed|ing)? (it |them )?up|takes?\b|eats?\b|eaten|fill|break|destroy|sinks?\b|sunk|turns? \w+ ?\w* into|turns? into|becomes?|opens\b|smash|melt|burn|used up|cut|dig|crush|kill)/i, STAYS = /\b(stays?|remains?|blocks?|can ?not|can'?t|never|stops?|without|don'?t|doesn'?t|won'?t)\b/i;
+					const others = [...new Set(long.flatMap(names))].filter(z => z !== low(x)), objects = m.objects.filter(o => o.line && !m.floor.has(o) && low(o.name) !== low(x));
+					for (const text of [near, m.headTalk || '']) {
+						const said = text.split(/(?<=[.!?;])\s+|\s+-\s+/).filter(q => saysName(q, x)), both = said.filter(q => others.some(z => saysName(q, known(z) || z))), alone = said.filter(q => !objects.some(o => saysName(q, o.name)));
+						for (const list of [text === near ? said : both, alone]) {
+							const a = list.some(q => AWAY.test(q)), b = list.some(q => STAYS.test(q));
+							if (a !== b) return a ? 'away' : 'stays';
+							if (a) break;
+						}
+					}
+					return m.wins.some(w => new RegExp('^\\s*no\\s+' + esc(x) + '\\s*$', 'i').test(src[w.line - 1])) ? 'away' : null;
+				};
 				const names = c => words(c).filter(x => known(x) && !new RegExp('\\bno\\s+' + esc(x) + '\\b', 'i').test(c)).map(low);
 				const fit = (a, b) => { let v = 0; a.forEach((c, i) => { const x = names(c), y = names(b[i] || ''); v += c === '...' || b[i] === '...' ? (c === b[i] ? 1 : -1) : x.length && y.length ? (x.some(z => y.includes(z)) ? 1 : 0.4) : !x.length && !y.length ? 0.9 : 0.5; }); return v / Math.max(1, a.length); };
 				// a word in front of the first [
@@ -5106,12 +5130,16 @@ var LiveExplain = (function () {
 								const tk = c.match(/(?:(?:no|[<>^]|v|up|down|left|right|moving|stationary|action|random)\s+)?[\p{L}\p{N}_]+/giu) || [];
 								for (let q = 1; q < tk.length; q++) { const z = short.slice(); z.splice(j, 1, tk.slice(0, q).join(' '), tk.slice(q).join(' ')); if (z.length === long.length) base(v(z), 0.5 + 0.48 * fit(z, long), 'Put a | between ' + tk[q - 1].replace(/^\S+\s+/, '') + ' and ' + tk[q].replace(/^\S+\s+/, '') + ' ' + where + '.', { text }); }
 							});
+							const gone1 = j => /^[\p{L}\p{N}_]+$/u.test(long[j] || '') && names(long[j]).length === 1 && !short.some(c => names(c).includes(low(long[j])));
 							for (let j = 0; j <= short.length; j++) {
 								const z = short.slice(); z.splice(j, 0, ''); if (z.length !== long.length) continue;
-								const gone = names(long[j]), there = gone.length && short.some(c => names(c).includes(gone[0])) ? 0.14 : 0; // it only changed places
-								base(v(z), 0.42 + 0.48 * fit(z, long) + there - (gone.length && !right ? 0.1 : 0), gone.length && right ? 'For a square that ends up empty, keep the | and leave the space blank. If ' + known(gone[0]) + ' should still be there, write it again.' : 'For an empty square, keep the | and leave the space blank.', { text });
+								const will = right && gone1(j) ? fate(long, short, long[j]) : undefined, tilt = will === 'away' ? 0.15 : will === 'stays' ? -0.2 : 0, open = will === null ? { open: known(long[j]) } : null;
+								const gone = names(long[j]), there = gone.length && short.some((c, q) => names(c).includes(gone[0]) && !(q === j && c === long[q])) ? 0.14 : 0; // it only changed places
+								// a new thing comes where the one it replaces was
+								const swap = z.some((c, q) => names(c).some(a => !long.some(w => names(w).includes(a)) && names(long[q]).some(b => (m.meaning(a) || { objs: [] }).objs.some(o => (m.meaning(b) || { objs: [] }).objs.some(p => p.layer === o.layer))))) ? 0.2 : 0;
+								base(v(z), 0.42 + 0.48 * fit(z, long) + there + tilt + swap - (gone.length && !right ? 0.1 : 0), gone.length && right ? 'For a square that ends up empty, keep the | and leave the space blank. If ' + known(gone[0]) + ' should still be there, write it again.' : 'For an empty square, keep the | and leave the space blank.', Object.assign({ text, fate: will }, open));
 								const arrow = (long.join('|').match(/(?:^|\|)([<>])\s*[^|]+/) || [])[1]; const push = gone.length === 1 && right && /^[\p{L}\p{N}_]+$/u.test(long[j]) && arrow ? pushable(long, long[j]) : 0; if (push) { const y = short.slice(); y.splice(j, 0, arrow + ' ' + long[j]); base(v(y), 0.445 + 0.48 * fit(y, long) + (/push|move|shov|kick/i.test(near) ? 0.05 : 0) - there - (push < 1 ? 0.2 : 0), 'Write ' + arrow + ' ' + long[j] + ' ' + where + ' as well, so that it moves along.', { text }); }
-								if (gone.length) { const y = short.slice(); y.splice(j, 0, long[j]); base(v(y), 0.44 + 0.4 * fit(y, long) + (saysName(near, known(gone[0])) && /push|move/i.test(near) ? 0.05 : 0) - there, 'Write ' + long[j] + ' ' + where + ' as well.', { text }); }
+								if (gone.length) { const y = short.slice(); y.splice(j, 0, long[j]); base(v(y), 0.44 + 0.4 * fit(y, long) + (saysName(near, known(gone[0])) && /push|move/i.test(near) ? 0.05 : 0) - there - tilt, 'Write ' + long[j] + ' ' + where + ' as well.', Object.assign({ text, fate: will }, open)); }
 							}
 							const cut = long.slice(); cut.splice(dots >= 0 && !short.includes('...') ? dots : long.length - 1, 1);
 							if (cut.length === short.length) base(right ? write(lg.map((g, j) => j === i ? cut : g), rg) : write(lg, rg.map((g, j) => j === i ? cut : g)), 0.45 + 0.2 * fit(cut, short), 'Or leave the extra square out.', { text });
@@ -5130,7 +5158,7 @@ var LiveExplain = (function () {
 						const leftMovers = [...lg.flat().join(' ').matchAll(/([<>^]|\b(?:moving|up|down|left|right|action))\s+([\p{L}\p{N}_]+)/giu)].map(q => q[2]);
 						const given = new Set(m.rules.filter(r => r.line !== at).flatMap(r => r.rhs.flat(2)).filter(x => x.dir && x.dir !== 'no' && x.name).map(x => low(x.name)));
 						const moves = leftMovers.length ? leftMovers.some(x => isPlayerName(m, x) || given.has(low(x))) : true;
-						lateWays(m, lg, rg, moves).forEach((w, k) => base((w.late ? write(lg, rg).replace(/\blate\s+/i, '') : write(w.lhs, w.rhs)).replace(/ {2,}/g, ' '), k ? 0.75 : 0.95, w.say));
+						lateWays(m, lg, rg, moves, near).forEach((w, k) => base((w.late ? write(lg, rg).replace(/\blate\s+/i, '') : write(w.lhs, w.rhs)).replace(/ {2,}/g, ' '), k ? 0.6 : 0.95, w.say));
 					}
 					// a list on the right side: the game can't choose
 					for (const x of new Set(rg.flat().flatMap(names))) {
@@ -5177,6 +5205,7 @@ var LiveExplain = (function () {
 		let own = null;
 		if (n.edit) { try { own = n.edit(m.raw); } catch (e) { own = null; } } else if (n.fix) own = withFix(m.raw, n.fix);
 		if (own) { const k = own.join('\n'), i = list.findIndex(c => c.lines.join('\n') === k); if (i >= 0) { const p = /^rule-(cells|groups)$/.test(n.kind) ? 0.88 : n.kind === 'legend-joiner' && /stops/.test(n.title) || n.kind === 'late-movement' ? 0.6 : 0.96; list[i].p = Math.max(list[i].p, p); list[i].own = !list[i].title; } else list.unshift({ lines: own, p: /^rule-(cells|groups)$/.test(n.kind) ? 0.88 : n.kind === 'legend-joiner' && /stops/.test(n.title) || n.kind === 'late-movement' ? 0.6 : 0.96, own: true }); }
+		if (own && n.kind === 'rule-cells' && list.some(c => c.fate !== undefined)) list.splice(0, list.length, ...list.filter(c => !c.own)); // the words decide
 		let best = null;
 		for (const c of list) {
 			if (best && !best.left && best.score >= c.p + 0.17) break;
@@ -5198,6 +5227,11 @@ var LiveExplain = (function () {
 		}
 		if (!best) return;
 		n.mended = true;
+		if (best.open) { // both would do, and only the maker knows
+			delete n.fix; delete n.edit;
+			n.text = best.text + ' Write ' + best.open + ' on the right side again if it stays there, or leave its space blank, with the |, if this rule takes it away.';
+			return;
+		}
 		if (!best.left) n.confidence = Math.max(n.confidence, 0.98);
 		if (best.own) return;
 		delete n.fix;
@@ -5730,7 +5764,7 @@ var LiveExplain = (function () {
 			for (const n of notes) if (n.kind === 'thing-gone' && n.confidence < 0.5 && !n.intent && /\b(open|unlock|key|dig|break|smash|cut|chop|eat|pick|collect|take|pop|melt|gone|away|disappear|vanish|use)/i.test(m.noteFor ? m.noteFor(n.line) : '')) n.confidence *= 0.3; // the note says it should go
 			for (const n of top) if (n.kind === 'arrow-wrong' && top.some(q => q.kind === 'push-not-pull' && q.line === n.line && q.confidence > 0.6 && q.then === 'W')) n.confidence *= 0.6; // the notes say which of the two it is
 		}
-		for (let i = notes.length; i--;) if (!notes[i].confidence) notes.splice(i, 1);
+		for (let i = notes.length; i--;) if (!notes[i].confidence || complained && notes[i].kind === 'no-way-back') notes.splice(i, 1);
 		notes.sort((a, b) => b.confidence - a.confidence || (a.line || 0) - (b.line || 0));
 		const seen = new Set(), out = [];
 		if (bench) bench.until = Math.max(began + budget * 0.9, spentSoFar() + budget * 0.05);
