@@ -3,15 +3,18 @@
 // until more checks pass, and then says where to look and why, not what the answer is.
 //
 //   LiveCoach.look(source, { compile, FastEngine, exercises }) -> null or
-//   { id, kind: 'line' | 'missing', line, about, hints: [first, stronger], before, after, afterKind, all, why, sure, begun, work }
+//   { id, kind: 'line' | 'missing' | 'trace', line, about, hints: [first, stronger], before, after, afterKind, all, why, sure, begun, work }
 //
 // kind 'line': hints[0] says where and why, hints[1] is stronger, before and after are the line
 //   as it is and as it could be. Show each only when asked for. all: with that change every check passes.
 //   after is null unless all. afterKind 'line': after is what the line could be. 'advice': it is a few words
 //   that go after "What to try:". why: the kind of change, or 'where' when it only knows where to look.
 // kind 'missing': the rule isn't there yet. line, before and after are null.
-// about: { name, map, keys, expect }: the check it talks about.
-// null: nothing to say (not an exercise, all done, doesn't compile, or not sure).
+// kind 'trace': no line is clearly to blame, so it says what the student's rules really do in the check: which of them
+//   work and what they change, or that none does and what the nearest one is waiting for. These are facts, not guesses.
+//   line: the rule it talks about, or null. before and after are null.
+// about: { name, map, keys, expect }: the check it talks about, always the first one that fails (own checks, then extra).
+// null: nothing to say (not an exercise, all done, or doesn't compile).
 // LiveCoach.steps(source, options) is the same as a generator that stops for breath after every few tries.
 //
 // Work is counted in versions tried, never timed. The new rules it tries out are plain shapes that fit
@@ -109,8 +112,8 @@ var LiveCoach = (function () {
 		};
 		const b = { tried: 0, state: null };
 		b.run = lines => {
-			let text = '';
-			for (const l of lines) { if (l.head === 'levels') break; if (l.head || l.code) text += l.code + '\n'; else if (l.section === 'objects' || l.section === '') text += '\n'; }
+			let text = '', at_ = [0], n_ = 1;
+			for (const [i, l] of lines.entries()) { if (l.head === 'levels') break; if (l.head || l.code) text += l.code + '\n'; else if (l.section === 'objects' || l.section === '') text += '\n'; else continue; at_[n_++] = i; }
 			if (seen.has(text)) return seen.get(text);
 			b.tried++;
 			const first = b.tried === 1;
@@ -119,10 +122,22 @@ var LiveCoach = (function () {
 			if (!c.errors.length && c.state && maps2.every(m => m.every(r => [...r].every(g => c.state.glyphDict[g] || c.state.glyphDict[low(g)])))) {
 				let program = null;
 				try { program = o.FastEngine.compile(c.state); } catch (e) { program = null; }
-				if (program && !program.unsupported) { program.backend = 'js'; b.state = b.state || c.state; if (!first) b.tried += Math.floor(c.state.rules.reduce((a, g) => a + g.length, 0) / 40); r = play(c.state, program, first); }
+				if (program && !program.unsupported) { program.backend = 'js'; if (!b.state) { b.state = c.state; b.at = at_; b.program = program; } if (!first) b.tried += Math.floor(c.state.rules.reduce((a, g) => a + g.length, 0) / 40); r = play(c.state, program, first); }
 			}
 			seen.set(text, r);
 			return r;
+		};
+		// one check again with the first version, with other keys if need be: the board at the end
+		b.replay = (i, keys) => {
+			const state = b.state, filled = b.filled = b.filled || fill(state), board = b.program.board(wide, high), l = filled[at[i][0]];
+			let won = false; board.load(l);
+			for (const k of keys) if (k in KEYS) { const fl = board.move(KEYS[k]); if (fl & (F.CRASH | F.LOOPED | F.RESTART)) return null; won = !!(fl & F.WIN); }
+			return { cells: l, want: at[i][1] < 0 ? null : filled[at[i][1]], wide, high, won, objects: board.objects.slice() };
+		};
+		b.like = (now, want) => {
+			const state = b.state, S = state.STRIDE_OBJ, shown = new Int32Array(S);
+			for (const k in state.glyphDict) if (k.length === 1) for (const id of state.glyphDict[k]) if (id >= 0) shown[id >> 5] |= 1 << (id & 31);
+			return !now.some((x, k) => (x ^ want[k]) & shown[k % S]);
 		};
 		function play(state, program, first) {
 			const S = state.STRIDE_OBJ, filled = fill(state), board = program.board(wide, high), shown = new Int32Array(S), pass = [], miss = [], ends = [];
@@ -280,6 +295,8 @@ var LiveCoach = (function () {
 	// ---- saying it ----
 	const list = l => l.length < 2 ? l.join('') : l.slice(0, -1).join(', ') + ' and ' + l[l.length - 1];
 	const the = n => 'the ' + n;
+	// the square a word goes into: "with the GateOpen"
+	const besides = k => { const c = k.rule && k.rule.L[k.pi] && k.rule.L[k.pi][k.ci], x = c && c.filter(a => a.m !== 'no' && low(a.n) !== 'background').map(a => a.n); return x && x.length ? 'with ' + the(x[0]) : k.ci ? 'number ' + (k.ci + 1) : 'where it matters'; };
 	const RULE_WAYS = { up: 'upwards', down: 'downwards', left: 'to the left', right: 'to the right', horizontal: 'left and right', vertical: 'up and down' };
 	const ARROWS = '> means "the way this part of the rule points", so towards the next square. < means the other way, back from it.';
 	function words(e, at) {
@@ -291,10 +308,10 @@ var LiveCoach = (function () {
 			case 'given': return [n + 'this line came with the exercise, and now it is different.', 'Compare it with the exercise as it was at the start. It was right as it was.'];
 			case 'left': return [n + 'this rule makes a ' + k.name + ', but no rule says what happens to ' + the(k.name) + ' after that.', 'Something you make to remember a thing for a moment has to turn into something else again. Which rule does that, and where should it stand?'];
 			case 'undo': return [n + 'this rule undoes what the rule on line ' + (k.other + 1) + ' has just done.', 'Both rules run in the same turn, from top to bottom, so the second one starts from what the first one left. The second rule needs a way to tell what was already there from what has only just changed.'];
-			case 'late+': return [n + 'this rule looks at the board before anything has moved.', 'Rules normally run before the move happens, when things only plan to go somewhere. If this rule is about where things have ended up, one word at the start makes it wait until after the move.'];
+			case 'late+': return [n + 'this rule looks at the board before anything has moved.', 'Rules normally run before the move happens, when things only plan to go somewhere. If this rule is about where things have ended up, the word "late" in front of the rule makes it wait until after the move.'];
 			case 'late-': return [n + 'this rule runs after everything has moved.', 'By the time a late rule runs, the moves are over: it can\'t see who is moving, or stop or start a move. Does this rule need to come before the move instead?'];
 			case 'way': return k.from ? [n + 'this rule only works ' + RULE_WAYS[k.from] + '. Is that what this exercise asks for?', k.to ? 'The word at the start picks the directions the rule works in. "' + k.from + '" is not the right one here.' : 'The word "' + k.from + '" at the start keeps the rule from working in the other directions.'] : [n + 'this rule works in all four directions. Should it?', 'A rule is tried in every direction unless a word at the start (up, down, left, right, horizontal, vertical) says otherwise. Which directions should this one be for?'];
-			case 'cmd+': return k.cmd === 'again' ? [n + 'this rule happens once for each key press, and then it stops.', 'Something here has to go on by itself after the key press. There is a word you can put at the end of a rule to ask for another turn.'] : k.cmd === 'cancel' ? [n + 'when this rule applies, the move still goes ahead.', 'This looks like a move that should not happen at all. A rule can call off the whole turn with one word after the ->.'] : [n + 'nothing here ends the level.', 'Check what should happen when this rule applies.'];
+			case 'cmd+': return k.cmd === 'again' ? [n + 'this rule happens once for each key press, and then it stops.', 'Something here has to go on by itself after the key press. The word "again" at the end of a rule asks for another turn straight away.'] : k.cmd === 'cancel' ? [n + 'when this rule applies, the move still goes ahead.', 'This looks like a move that should not happen at all. The word "cancel" after the -> calls off the whole turn.'] : [n + 'nothing here ends the level.', 'Check what should happen when this rule applies.'];
 			case 'cmd-': return [n + 'think about the word "' + k.cmd + '" at the end.', k.cmd === 'again' ? '"again" asks for another turn straight away, without a key press. That makes this happen more often than it should.' : k.cmd === 'cancel' ? '"cancel" calls off the whole turn, so everything else that should happen is lost too.' : 'Should "' + k.cmd + '" really happen every time this rule applies?'];
 			case 'move':
 				if (k.side === 'R') {
@@ -308,22 +325,22 @@ var LiveCoach = (function () {
 				return [n + 'on the left side, check which way ' + the(k.name) + ' has to be going for this rule.', GOES.has(k.to) && GOES.has(k.from) ? ARROWS + ' In the check that fails, which way does ' + the(k.name) + ' go, seen from the thing next to it?' : 'The word in front of ' + k.name + ' says when the rule works. Compare it with what ' + the(k.name) + ' does in the check that fails.'];
 			case 'name': return [n + 'is ' + k.name + ' the right thing on the ' + (k.side === 'L' ? 'left' : 'right') + ' side?', 'Say the rule aloud, reading ' + k.name + ' where it stands. ' + 'Which thing does the exercise talk about there?'];
 			case 'atom-': return k.side === 'R' ? [n + 'after this rule there is still a ' + k.name + '. Should there be?', 'What stands on the right side is what is left afterwards. ' + k.name + ' is in a square there where it shouldn\'t be.'] : [n + 'this rule only works where there is ' + (k.from === 'no' ? 'no ' : 'a ') + k.name + '.', 'The left side asks for more than it should. Look at "' + (k.from ? k.from + ' ' : '') + k.name + '".'];
-			case 'atom+': return k.side === 'R' ? k.own ? [n + 'what happens to ' + the(k.name) + ' in this rule?', k.name + ' is on the left side but not in the same square on the right, so the rule removes it.'] : [n + 'something is missing from the right side of this rule.', 'The right side has to show everything that should be there afterwards. Check ' + the(k.name) + '.'] : [n + 'this rule works in places where it shouldn\'t.', k.m === 'no' ? 'The left side doesn\'t say what must not be there. Think about ' + the(k.name) + '.' : 'The left side doesn\'t ask for everything that has to be there. Think about ' + the(k.name) + '.'];
+			case 'atom+': return k.side === 'R' ? k.own ? [n + 'what happens to ' + the(k.name) + ' in this rule?', k.name + ' is on the left side but not in the same square on the right, so the rule removes it.'] : [n + 'something is missing from the right side of this rule.', 'The right side has to show everything that should be there afterwards. Check ' + the(k.name) + '.'] : [n + 'this rule works in places where it shouldn\'t.', k.m === 'no' ? 'The left side doesn\'t say what must not be there. Write "no ' + k.name + '" in the square ' + besides(k) + ': then the rule only works where there is no ' + k.name + '.' : 'The left side doesn\'t ask for everything that has to be there. This rule should only work when ' + the(k.name) + ' is there too: which square is it in, seen from the others?'];
 			case 'turn': return [n + 'check which way things are going in this rule.', ARROWS + ' In the check that fails, does ' + the(k.name) + ' go towards the thing next to it, or away from it?'];
 			case 'place': return [n + 'is ' + the(k.name) + ' in the right place after this rule?', 'The squares on the right side are the same squares as on the left. Check in which one of them ' + the(k.name) + ' ends up.'];
-			case 'dots+': return [n + 'this rule only works when the things are right next to each other.', '| means "in the next square". There is another sign for "any number of squares further along".'];
+			case 'dots+': return [n + 'this rule only works when the things are right next to each other.', '| means "in the next square". Three dots between two | mean "any number of squares further along": [ A | ... | B ].'];
 			case 'dots-': return [n + 'this rule works at any distance.', 'The three dots stand for any number of squares. Should this also work from far away?'];
 			case 'flip': return [n + 'compare the squares on the left side with those on the right.', 'The first square on the left becomes the first square on the right, the second becomes the second. Here things change places.'];
 			case 'join': return [n + 'this rule is about things in two squares, side by side.', 'The | puts things in squares next to each other. Are they next to each other here, or in the same square?'];
 			case 'split': return [n + 'this rule is about things that are in the same square.', 'Without a | between them, things are in one square together. Are they here, or are they next to each other?'];
 			case 'cell+': return [n + 'this rule doesn\'t look far enough.', 'The rule sees only the squares it names. The square after the last one matters too' + (k.name ? ': think about ' + the(k.name) + '.' : '.')];
 			case 'cell-': return [n + 'this rule asks for more squares than it should.', 'Each | adds a square that has to be there. Count the squares the rule really needs.'];
-			case 'beside': return [n + 'the two parts of this rule can be anywhere on the board.', 'Each pair of [ ] is matched on its own, near or far. How do you say that two things are next to each other?'];
-			case 'apart': return [n + 'this rule only works when the things are next to each other.', 'Things in one pair of [ ] with a | between them have to be neighbours. Should this work from anywhere?'];
+			case 'beside': return [n + 'the two parts of this rule can be anywhere on the board.', 'Each pair of [ ] is matched on its own, near or far. To say that two things are next to each other, put them in one pair of [ ] with a | between them.'];
+			case 'apart': return [n + 'this rule only works when the things are next to each other.', 'Things in one pair of [ ] with a | between them have to be neighbours. For things that can be anywhere on the board, give each its own pair of [ ].'];
 			case 'sides': return [n + 'this rule seems to be back to front.', 'Before the -> is what the rule looks for, after it is what that turns into.'];
 			case 'order': return [n + 'think about the order of this rule and the one on line ' + (k.other + 1) + '.', 'Rules run from top to bottom, and each one sees what the ones above it have done. Here the first of the two changes what the second one sees.'];
 			case 'drop': return [n + 'what would happen without this rule?', 'This rule works against the others. Follow one key press through all your rules, from the top.'];
-			case 'plus': return [n + 'this rule undoes, or does over again, what the rule above it did.', 'Rules run from top to bottom, and each one sees what the ones above it have done. Two rules can also be made to run as one group, so that they are tried together.'];
+			case 'plus': return [n + 'this rule undoes, or does over again, what the rule above it did.', 'Rules run from top to bottom, and each one sees what the ones above it have done. A + in front of a rule makes it run as one group with the rule above it, so that they are tried together.'];
 			case 'win-word': return [n + 'read this win condition aloud. When is it true?', 'Some means at least one, All means every one, No means none are left. Which one does the exercise ask for?'];
 			case 'win-swap': return [n + 'check the order of the two things in this win condition.', '"All A on B" asks that every A has a B. It doesn\'t mind a B without an A.'];
 			case 'win-name': return [n + 'is ' + k.name + ' the right thing in this win condition?', 'Compare it with what the exercise says has to be done to win.'];
@@ -339,6 +356,308 @@ var LiveCoach = (function () {
 		return [n + 'something in this line isn\'t right yet.', 'Follow one key press through this line, step by step.'];
 	}
 
+	// ---- what the rules do in one check ----
+	// Plays one check with the compiled rules, writing down which line did what. Slow and plain, for one check at a time.
+	// null when it meets something it doesn't know. The caller also makes sure that it ends like the engine does.
+	const DIRS = { 1: 'up', 2: 'down', 4: 'left', 8: 'right' }, KEYDIR = { U: 1, L: 4, D: 2, R: 8, X: 16, T: 0 };
+	function follow(state, cells, wide, high, keys) {
+		if (state.rigidGroups && state.rigidGroups.some(x => x) || state.subroutines && state.subroutines.length || state.loopPoint && Object.keys(state.loopPoint).length || state.rules.concat(state.lateRules).some(g => g[0].isRandom)) return null;
+		const S = state.STRIDE_OBJ, M = state.STRIDE_MOV, N = wide * high, count = state.collisionLayers.length, step = { 1: -1, 2: 1, 4: -high, 8: high }, turns = [];
+		let O = Int32Array.from(cells), V = new Int32Array(N * M), cmds = new Set();
+		const move = (c, l) => { let v = 0; for (let k = 0; k < 5; k++) { const at = l * 8 + k; v |= ((V[c * M + (at >> 5)] >>> (at & 31)) & 1) << k; } return v; };
+		const setMove = (c, l, v) => { for (let k = 0; k < 5; k++) { const at = l * 8 + k, i = c * M + (at >> 5), bit = 1 << (at & 31); if (v >> k & 1) V[i] |= bit; else V[i] &= ~bit; } };
+		const inside = (c, d) => { const x = Math.floor(c / high), y = c % high; return d === 1 ? y > 0 : d === 2 ? y < high - 1 : d === 4 ? x > 0 : x < wide - 1; };
+		const dots = p => !p || !p.objectsPresent || !p.objectsPresent.data;
+		const fits = (p, c) => {
+			for (let k = 0; k < S; k++) { const o = O[c * S + k]; if ((o & p.objectsPresent.data[k]) !== p.objectsPresent.data[k] || o & p.objectsMissing.data[k]) return false; }
+			for (let k = 0; k < M; k++) { const v = V[c * M + k]; if ((v & p.movementsPresent.data[k]) !== p.movementsPresent.data[k] || v & p.movementsMissing.data[k]) return false; }
+			return p.anyObjectsPresent.every(a => { for (let k = 0; k < S; k++) if (O[c * S + k] & a.data[k]) return true; return false; });
+		};
+		// all places where one row of squares fits: lists of cells, -1 for the dots
+		const rows = (row, d) => {
+			const out = [], go = (k, c, on, got) => {
+				if (k === row.length) { out.push(got); return; }
+				if (dots(row[k])) { for (let q = c, ok = on; ok; q += step[d]) { go(k + 1, q, true, got.concat(-1)); ok = inside(q, d); } return; }
+				if (!on || !fits(row[k], c)) return;
+				go(k + 1, c + step[d], inside(c, d), got.concat(c));
+			};
+			for (let c = 0; c < N; c++) go(0, c, true, []);
+			return out;
+		};
+		const change = (rule, places) => {
+			const was = [];
+			rule.patterns.forEach((row, r) => row.forEach((p, k) => {
+				const c = places[r][k]; if (c < 0 || !p.replacement) return;
+				const q = p.replacement, o = O.slice(c * S, c * S + S), v = V.slice(c * M, c * M + M);
+				for (let i = 0; i < S; i++) O[c * S + i] = o[i] & ~q.objectsClear.data[i] | q.objectsSet.data[i];
+				for (let i = 0; i < M; i++) V[c * M + i] = v[i] & ~(q.movementsClear.data[i] | q.movementsLayerMask.data[i]) | q.movementsSet.data[i];
+				if ((o.some((x, i) => x !== O[c * S + i]) || v.some((x, i) => x !== V[c * M + i])) && !was.some(w => w.c === c)) was.push({ c, o, v });
+			}));
+			return was.map(w => Object.assign(w, { o2: O.slice(w.c * S, w.c * S + S), v2: V.slice(w.c * M, w.c * M + M) }));
+		};
+		const run = (groups, turn, late) => {
+			for (const g of groups) {
+				const seen = { lines: [...new Set(g.map(r => r.lineNumber))], late, O: O.slice(), V: V.slice(), hits: [] };
+				turn.groups.push(seen);
+				for (let n = 0, again = true; again; n++) {
+					if (n > 60) return false;
+					again = false;
+					for (const rule of g) {
+						const found = rule.patterns.map(row => rows(row, rule.direction)), said = (rule.commands || []).map(c => c[0]);
+						if (found.some(f => !f.length)) continue;
+						let sets = [[]]; for (const f of found) { if (sets.length * f.length > 3000) return false; sets = [].concat(...sets.map(s => f.map(x => s.concat([x])))); }
+						const hit = (places, was) => seen.hits.push({ line: rule.lineNumber, dir: rule.direction, places, was, cmds: said });
+						for (const c of said) cmds.add(c);
+						if (!rule.patterns.some(row => row.some(p => p && p.replacement))) { if (!n) hit(sets[0], []); continue; }
+						sets.forEach((s, i) => {
+							if (i && !rule.patterns.every((row, r) => row.every((p, k) => s[r][k] < 0 || fits(p, s[r][k])))) return;
+							const was = change(rule, s);
+							if (was.length) again = true;
+							if (was.length || !n) hit(s, was);
+						});
+					}
+				}
+			}
+			return true;
+		};
+		const player = state.playerMask.data, layers = state.layerMasks.map(m => m.data), any = (c, l) => { for (let k = 0; k < S; k++) if (O[c * S + k] & layers[l][k]) return true; return false; };
+		for (const key of keys) {
+			let dir = KEYDIR[key];
+			for (let n = 0; n < 60; n++) {
+				const start = O.slice(), turn = { key: n ? '' : key, groups: [], start, stuck: [], moved: [] };
+				V.fill(0); cmds = new Set();
+				if (dir) for (let c = 0; c < N; c++) for (let l = 0; l < count; l++) { let p = false; for (let k = 0; k < S; k++) if (O[c * S + k] & layers[l][k] & player[k]) p = true; if (p) setMove(c, l, dir); }
+				if (!run(state.rules, turn, false)) return null;
+				for (let more = true; more; ) {
+					more = false;
+					for (let c = 0; c < N; c++) for (let l = 0; l < count; l++) {
+						const d = move(c, l); if (!d || d === 16 || !any(c, l)) continue;
+						if (!DIRS[d]) return null;
+						if (!inside(c, d) || any(c + step[d], l)) continue;
+						const t = c + step[d]; for (let k = 0; k < S; k++) { const x = O[c * S + k] & layers[l][k]; if (x) turn.moved.push({ c, t, d, k, x }); O[t * S + k] |= x; O[c * S + k] &= ~x; }
+						setMove(c, l, 0); more = true;
+					}
+				}
+				for (let c = 0; c < N; c++) for (let l = 0; l < count; l++) { const d = move(c, l); if (d && DIRS[d] && any(c, l)) turn.stuck.push({ c, d, l }); }
+				V.fill(0); turn.after = O.slice();
+				if (!run(state.lateRules, turn, true)) return null;
+				if (cmds.has('restart') || cmds.has('undo') || cmds.has('checkpoint')) return null;
+				if (cmds.has('cancel')) { O = start.slice(); turn.cancelled = true; }
+				turn.end = O.slice(); turns.push(turn);
+				if (turn.cancelled || !cmds.has('again') || n && O.every((x, i) => x === start[i])) break;
+				dir = 0;
+				if (n === 59) return null;
+			}
+		}
+		return { turns, end: O };
+	}
+	// Says in words what happened in check i, from the rules as they ran. Only things that are so: nothing here is a guess.
+	// { hints, line } or null
+	const FACES = { up: 1, down: 2, left: 4, right: 8 }, BACK = { 1: 2, 2: 1, 4: 8, 8: 4 }, TURN = { 1: 4, 4: 2, 2: 8, 8: 1 };      // TURN: a quarter to the left
+	const BESIDE = { 1: 'above', 2: 'below', 4: 'to the left of', 8: 'to the right of' }, ALONG = { 1: 'up', 2: 'down', 4: 'to the left', 8: 'to the right' };
+	const PRESS = { U: 'up', D: 'down', L: 'left', R: 'right', X: 'X' };
+	function recount(i, c, b, lines, w, given, name) {
+		const acts = [], r = retell(i, c, b, lines, w, given, name, acts); return r && Object.assign(r, { acts });
+	}
+	function retell(i, c, b, lines, w, given, name, acts) {
+		const state = b.state, now = b.replay(i, c.keys || ''); if (!now) return null;
+		const { cells, want, wide, high, won } = now, t = follow(state, cells, wide, high, c.keys || '');
+		if (!t || t.end.some((x, k) => x !== now.objects[k])) return null;
+		const S = state.STRIDE_OBJ, N = wide * high, has = (O, q, id) => (O[q * S + (id >> 5)] >>> (id & 31)) & 1, label = id => name(state.idDict[id]), ids = []; for (let k = 0; k < state.objectCount; k++) ids.push(k);
+		const ground = id => low(state.idDict[id]) === 'background' || state.objects[state.idDict[id]].layer === state.backgroundlayer, spot = q => 'row ' + (q % high + 1) + ', column ' + (Math.floor(q / high) + 1), cap = x => x[0].toUpperCase() + x.slice(1);
+		const inSquare = (O, q) => ids.filter(id => has(O, q, id) && !ground(id)), a = n => (/^[aeiou]/i.test(n) ? 'an ' : 'a ') + n, things = l => l.length ? list(l.map(id => a(label(id)))) : 'nothing';
+		const drawn = new Set(); for (const k in state.glyphDict) if (k.length === 1) for (const id of state.glyphDict[k]) if (id >= 0) drawn.add(id);
+		const srcOf = n => b.at[n], codeOf = n => 'line ' + (srcOf(n) + 1), press = k => PRESS[k] ? 'you press ' + PRESS[k] : 'a turn goes by', about = 'In the check "' + c.name + '"';
+		const mover = (V, q, id) => { const l = state.objects[state.idDict[id]].layer, at = l * 8, m = V.length / N; return (V[q * m + (at >> 5)] >>> (at & 31)) & 31; };
+		const going = m => m === 16 ? 'pressing X' : m ? 'moving ' + (DIRS[m] || 'about') : 'standing still';
+
+		// ---- what one firing did ----
+		const deed = h => {
+			const out = [], gone = [], made = [];
+			for (const x of h.was) for (const id of ids) {
+				const p = (x.o[id >> 5] >>> (id & 31)) & 1, q = (x.o2[id >> 5] >>> (id & 31)) & 1; if (ground(id)) continue;
+				if (p && !q) gone.push([id, x.c]); else if (!p && q) made.push([id, x.c]);
+				else if (p) { const one = V => { const at = state.objects[state.idDict[id]].layer * 8; return (V[at >> 5] >>> (at & 31)) & 31; }, m = one(x.v), n = one(x.v2); if (m !== n && n !== 16) out.push(!n ? m === 16 ? null : 'stops the ' + label(id) : (m && m !== 16 ? 'turns the ' + label(id) + ' ' : 'makes the ' + label(id) + ' move ') + (DIRS[n] || 'on')); }
+			}
+			for (const [id, q] of made.slice()) {
+				const g = gone.find(y => y[0] === id); if (!g) continue;
+				gone.splice(gone.indexOf(g), 1); made.splice(made.findIndex(y => y[0] === id && y[1] === q), 1);
+				const over = gone.filter(y => y[1] === q && state.objects[state.idDict[y[0]]].layer === state.objects[state.idDict[id]].layer); over.forEach(y => gone.splice(gone.indexOf(y), 1));
+				const d = q - g[1], way = d === -1 ? 'one square up' : d === 1 ? 'one square down' : d === high ? 'one square to the right' : d === -high ? 'one square to the left' : 'to ' + spot(q);
+				out.push((/^to/.test(way) ? 'takes the ' : 'puts the ') + label(id) + ' ' + way + (over.length ? ', where it takes the place of ' + things(over.map(y => y[0])) : ''));
+			}
+			for (const [id, q] of made.slice()) { const g = gone.find(y => y[1] === q); if (!g) continue; gone.splice(gone.indexOf(g), 1); made.splice(made.findIndex(y => y[0] === id && y[1] === q), 1); out.push('turns the ' + label(g[0]) + ' into ' + a(label(id))); }
+			for (const [id] of gone) out.push('takes away the ' + label(id));
+			for (const [id, q] of made) out.push('makes ' + a(label(id)) + ' at ' + spot(q));
+			for (const k of h.cmds) out.push(k === 'cancel' ? 'calls off the whole turn' : k === 'win' ? 'wins the level' : k === 'again' ? 'asks for another turn' : null);
+			return [...new Set(out.filter(Boolean))];
+		};
+		// everything that happened, a sentence each
+		const story = [], fired = new Map();
+		t.turns.forEach((turn, n) => {
+			const said = [], add = g => { for (const h of g.hits) { const d = deed(h), real = h.was.length || h.cmds.some(k => k !== 'again'); if (real) { if (!fired.has(h.line)) fired.set(h.line, []); fired.get(h.line).push({ h, d, turn, n }); } if (d.length && real) { const s = codeOf(h.line) + ' ' + list(d), had = said.find(y => y.s === s); if (had) had.n++; else said.push({ s, n: 1 }); } } };
+			turn.groups.filter(g => !g.late).forEach(add);
+			const moves = []; for (const m of turn.moved) for (let k = 0; k < 32; k++) if ((m.x >>> k) & 1) { const id = m.k * 32 + k, s = 'the ' + label(id) + ' moves ' + DIRS[m.d]; if (!moves.includes(s)) moves.push(s); }
+			for (const m of turn.stuck) for (const id of ids) if (has(turn.after, m.c, id) && state.objects[state.idDict[id]].layer === m.l) moves.push('the ' + label(id) + ' can\'t move ' + DIRS[m.d]);
+			if (moves.length) said.push({ s: list(moves.slice(0, 4)), n: 1 });
+			turn.groups.filter(g => g.late).forEach(add);
+			if (said.length) story.push((turn.key ? cap(press(turn.key)) : 'Another turn goes by') + ': ' + said.slice(0, 5).map(y => y.s + (y.n > 1 ? ' (' + y.n + ' times)' : '')).join('; then ') + (said.length > 5 ? '; and more' : '') + '.');
+			else if (turn.key) story.push(cap(press(turn.key)) + ': nothing happens.');
+		});
+		for (const n of fired.keys()) acts.push(srcOf(n));
+		const tale = () => story.length > 4 ? story.slice(0, 3).join(' ') + ' And so on.' : story.join(' ');
+
+		const lookFor = n => { const k = low(n); if (state.objects[k]) return [state.objects[k].id]; const l = w.props.get(k); return l && l.every(x => state.objects[x]) ? l.map(x => state.objects[x].id) : null; };
+		// ---- how it ends, and how it should ----
+		const extra = [], lack = [], wrong = [];
+		if (want) for (let q = 0; q < N; q++) for (const id of ids) if (drawn.has(id) && !ground(id)) { const p = has(t.end, q, id), r = has(want, q, id); if (p && !r) extra.push([id, q]); if (!p && r) lack.push([id, q]); }
+		const pairs = lack.map(([id, q]) => { const e = extra.filter(y => y[0] === id); return lack.filter(y => y[0] === id).length === 1 && e.length === 1 && [1, high].includes(Math.abs(e[0][1] - q)) ? [id, e[0][1], q] : null; }).filter(Boolean);
+		for (const [id, p, q] of pairs.slice(0, 2)) wrong.push('the ' + label(id) + ' is at ' + spot(p) + ', and should be at ' + spot(q));
+		if (!pairs.length && want) {
+			const touched = new Set(t.turns.flatMap(turn => turn.groups.flatMap(g => g.hits.flatMap(h => h.was.map(x => x.c))))), off_ = [...new Set(lack.concat(extra).map(y => y[1]))].sort((x, y) => touched.has(y) - touched.has(x));
+			const show = O => things(inSquare(O, q0)), q0 = off_[0]; if (q0 !== undefined) wrong.push(spot(q0) + ' has ' + show(t.end) + ', and should have ' + show(want));
+		}
+		const ending = wrong.length ? 'At the end ' + list(wrong) + '.' : '';
+
+		// ---- a rule that spoils it ----
+		const play = l => { const r = b.run(l); return r && r.pass[i]; }, off = k => apply(lines, { set: [[k, null]] }), ruleOf = k => readRule(lines[k].code);
+		const near = (h, r) => {          // why the rule fits there: what it found
+			const bits = []; r.L.forEach((p, x) => p.forEach((cell, y) => { if (!cell) return; const q = h.places[x] && h.places[x][y]; if (q === undefined || q < 0) return; for (const at of cell) if (at.m !== 'no') bits.push('the ' + at.n + ' at ' + spot(q)); }));
+			return bits;
+		};
+		const facing = (r, h) => {
+			const p = r.prefix.find(x => WAYS.includes(x)), long = r.L.some(x => x.length > 1); if (!long) return '';
+			if (!p) return h.dir === 8 ? '' : ' A rule without a direction word is tried in all four directions. Here it fits going ' + DIRS[h.dir] + '.';
+			return p === 'left' || p === 'up' ? ' With "' + p + '" in front, the squares are laid out going ' + p + ': the second one is ' + BESIDE[FACES[p]] + ' the first.' : '';
+		};
+		const mine = [...fired.keys()].map(k => srcOf(k)).filter(k => k !== undefined && lines[k].section === 'rules');
+		const spoil = mine.filter(k => play(off(k)));
+		if (spoil.length) {
+			const k = spoil.find(x => !given.has(x)) === undefined ? spoil[0] : spoil.find(x => !given.has(x)), f = fired.get(b.at.indexOf(k)).find(x => x.d.length) || fired.get(b.at.indexOf(k))[0], r = ruleOf(k);
+			if (r && f.d.length) return { line: k + 1, spoils: true, hints: [about + ' line ' + (k + 1) + ' gets in the way: when ' + (f.turn.key ? press(f.turn.key) : 'the next turn comes') + ', it ' + list(f.d) + '. Without that, this check would come out right.', 'It fits because it finds ' + list(near(f.h, r)) + '.' + facing(r, f.h) + ' If it shouldn\'t work there, it has to ask for more: a direction word in front of the rule, a sign in front of a thing, or the word "no" and a thing that mustn\'t be there.'] };
+		}
+
+		// ---- win conditions ----
+		if (!want) {
+			const conds = lines.map((l, k) => ({ l, k })).filter(x => x.l.section === 'winconditions' && x.l.code && !x.l.head).map(({ l, k }) => {
+				const p = l.code.split(/\s+/), of = n => { const o = state.objects[low(n)]; if (o) return [o.id]; return (w.props.get(low(n)) || []).map(y => state.objects[y] && state.objects[y].id); }, A = of(p[1] || ''), B = p[3] ? of(p[3]) : null, q0 = low(p[0]), at = [];
+				if (!A.length || A.includes(undefined) || B && (!B.length || B.includes(undefined))) return null;
+				let any = false, bad = -1; for (let q = 0; q < N; q++) if (A.some(id => has(t.end, q, id))) { const on = !B || B.some(id => has(t.end, q, id)); if (on) any = true; if (q0 === 'all' ? !on : q0 === 'no' ? on : false) if (bad < 0) bad = q; }
+				return { k, code: l.code, ok: q0 === 'some' || q0 === 'any' ? any : bad < 0, q0, bad, A: p[1], B: p[3] };
+			});
+			if (!conds.length || conds.includes(null) || conds.every(x => x.ok) !== won) return null;
+			if (won) return { line: null, hints: [about + ' the level is won, and it shouldn\'t be yet: ' + (conds.length > 1 ? 'all your win conditions are true' : 'your win condition is true') + ' at the end (' + conds.map(x => x.code).join(', ') + ').', tale() + ' Which thing in the exercise isn\'t done yet at that moment? One more line under WINCONDITIONS can ask for it: all lines have to be true together.'] };
+			const f = conds.find(x => !x.ok);
+			return { line: f.k + 1, hints: [about + ' line ' + (f.k + 1) + ', "' + f.code + '", isn\'t true at the end' + (f.bad < 0 ? '.' : ': there is ' + a(name(f.A)) + ' at ' + spot(f.bad) + (f.q0 === 'all' ? ' that isn\'t on ' + a(name(f.B || '')) : '') + '.'), 'This is what happens there. ' + tale()] };
+		}
+
+		// ---- facts worth knowing ----
+		// left waiting: a few more turns without a key would do it
+		let wait = 0; if (!/T$/.test(c.keys || '')) for (let k = 1; k <= 6 && !wait; k++) { const r = b.replay(i, (c.keys || '') + 'T'.repeat(k)); if (r && b.like(r.objects, want)) wait = k; }
+		// something that was in the same square as a thing that moved on, and stayed behind
+		let behind = null; for (const [id, q] of lack) for (const e of extra) if (e[0] === id && !behind) for (const turn of t.turns) for (const m of turn.moved) if (m.c === e[1] && !((m.x >>> (id & 31)) & 1 && m.k === id >> 5)) { const who = ids.find(z => (z >> 5) === m.k && (m.x >>> (z & 31)) & 1); if (who !== undefined && who !== id && has(t.end, q, who)) behind = [id, who, e[1]]; }
+
+		// a rule that found Background in a square with something else in it, or that pushed something out of its square
+		let floor = null, crowd = null, waits = null, swap = null;
+		for (const [n, l] of fired) for (const f of l) {
+			const k = srcOf(n), r = k !== undefined && ruleOf(k); if (!r) continue;
+			r.L.forEach((p, x) => p.forEach((cell, y) => {
+				const q = f.h.places[x] && f.h.places[x][y]; if (!cell || q === undefined || q < 0) return;
+				const w0 = f.h.was.find(u => u.c === q), said = cell.flatMap(at => lookFor(at.n) || []); if (!w0) return;
+				const there = ids.filter(id => (w0.o[id >> 5] >>> (id & 31)) & 1 && !ground(id) && !said.includes(id));
+				if (cell.some(at => low(at.n) === 'background') && there.length && !floor && extra.concat(lack).some(e => e[1] === q)) floor = [k, there[0]];
+				const out_ = there.find(id => !((w0.o2[id >> 5] >>> (id & 31)) & 1)), by = ids.find(id => out_ !== undefined && (w0.o2[id >> 5] >>> (id & 31)) & 1 && state.objects[state.idDict[id]].layer === state.objects[state.idDict[out_]].layer);
+				if (out_ !== undefined && by !== undefined && !crowd && (extra.concat(lack).some(e => e[1] === q))) crowd = [k, out_, by];
+			}));
+		}
+		// would one of the rules do it after the move, or two of them the other way round? Tried, and it breaks nothing.
+		const same = b.run(lines), better = l => { const r = b.run(l); return !!r && r.pass[i] && same.pass.every((p, k) => !p || r.pass[k]); }, own = lines.map((l, k) => l.section === 'rules' && l.code && !given.has(k) && !l.broken && readRule(l.code) ? k : -1).filter(k => k >= 0);
+		for (const k of own) if (!waits && !/^\+|\blate\b/i.test(lines[k].code) && !ruleOf(k).L.concat(ruleOf(k).R).flat().some(cell => cell && cell.some(at => GOES.has(at.m) || at.m === 'action' || at.m === 'stationary')) && better(apply(lines, { set: [[k, 'late ' + lines[k].code]] }))) waits = k;
+		for (const k of own) for (const m of own) if (k < m && !swap && own.length < 8 && better(apply(lines, { swap: [k, m] }))) swap = [k, m];
+
+		// ---- the rule that comes closest without firing ----
+		const meant = (m, d) => { if (m === '>') return [d]; if (m === '<') return [BACK[d]]; if (m === '^') return [TURN[d]]; if (m === 'v') return [BACK[TURN[d]]]; if (FACES[m]) return [FACES[m]]; if (m === 'moving' || m === 'orthogonal') return [1, 2, 4, 8]; if (m === 'horizontal') return [4, 8]; if (m === 'vertical') return [1, 2]; if (m === 'parallel') return [d, BACK[d]]; if (m === 'perpendicular') return [TURN[d], BACK[TURN[d]]]; if (m === 'action') return [16]; if (m === 'stationary') return [0]; return null; };
+		const care = new Set(extra.concat(lack).map(x => x[0])), player = lookFor(w.player) || [], other = [...care].filter(id => !player.includes(id)), cast = new Set(); for (let q = 0; q < N; q++) for (const id of ids) if ((has(cells, q, id) || has(want, q, id)) && !ground(id)) cast.add(id);
+		const wall = w.wall && state.objects[low(w.wall)].id, topic = other.length ? other : [...cast].filter(id => !player.includes(id) && id !== wall);
+		const closest = [];
+		const step = { 1: -1, 2: 1, 4: -high, 8: high }, inside = (q, d) => { const x = Math.floor(q / high), y = q % high; return d === 1 ? y > 0 : d === 2 ? y < high - 1 : d === 4 ? x > 0 : x < wide - 1; };
+		const scan = (r, O, V, quiet) => {
+			const p = r.prefix.find(x => WAYS.includes(x)), ds = !p ? [8, 1, 2, 4] : p === 'horizontal' ? [8, 4] : p === 'vertical' ? [1, 2] : [FACES[p]]; let best = null;
+			for (const d of ds) {
+				let sum = 0, miss = [], hits = 0;
+				for (const row of r.L) {
+					let top = null;
+					const go = (y, q, on, bad, ok, got) => {
+						if (y === row.length) { const s = bad.length - ok * 0.01 - (got.some(z => player.some(id => z >= 0 && has(O, z, id))) ? 0.3 : 0); if (!top || s < top.s) top = { s, bad, ok, got }; return; }
+						if (!row[y]) { for (let z = q, in_ = on; in_; z += step[d]) { go(y + 1, z, true, bad, ok, got.concat(-1)); in_ = inside(z, d); } return; }
+						if (!on) return;
+						const b2 = bad.slice(); let o2 = ok;
+						for (const at of row[y]) {
+							const l = lookFor(at.n), here = l.filter(id => has(O, q, id));
+							if (at.m === 'no') { if (here.length) b2.push({ why: 'no', at, q, y, here }); else o2 += 0.2; continue; }
+							if (!here.length) { b2.push({ why: 'none', at, q, y }); b2.push(0); continue; }
+							const need = quiet ? null : meant(at.m, d), m = mover(V, q, here[0]);
+							if (need && !(need[0] === 0 ? !m : need.includes(m))) b2.push({ why: 'way', at, q, y, m, need, id: here[0] }); else o2++;
+						}
+						go(y + 1, q + step[d], inside(q, d), b2, o2, got.concat(q));
+					};
+					for (let q = 0; q < N; q++) go(0, q, true, [], 0, []);
+					if (!top) return best;
+					sum += top.s; hits += top.ok; if (top.bad.length) miss.push({ row, top });
+				}
+				if (!best || sum < best.sum) best = { sum, miss, d, hits };
+			}
+			return best;
+		};
+		for (const turn of t.turns) for (const g of turn.groups) for (const n of g.lines) {
+			const k = srcOf(n); if (k === undefined || fired.has(n) || lines[k].section !== 'rules') continue;
+			const r = ruleOf(k); if (!r || g.lines.length > 1 && g.hits.length) continue;
+			const names = r.L.concat(r.R).flat().filter(Boolean).flat(); if (names.some(x => !lookFor(x.n))) continue;
+			if (!names.some(x => lookFor(x.n).some(id => topic.includes(id)))) continue;
+			const s = scan(r, g.O, g.V, false); if (!s) continue;
+			closest.push({ k, r, s, g, turn, same: g.hits.some(h => h.line === n) });
+		}
+		closest.sort((x, y) => x.s.sum + (given.has(x.k) ? 1 : 0) - y.s.sum - (given.has(y.k) ? 1 : 0));
+		const why = x => {
+			// all of it in one square, or side by side, where the rule wants it otherwise
+			for (const row of x.r.L) {
+				const need = row.map(cell => (cell || []).filter(at => at.m !== 'no' && low(at.n) !== 'background')).filter(l => l.length), flat = need.flat(); if (flat.length < 2 || row.includes(null)) continue;
+				const say = list([...new Set(flat.map(at => 'the ' + at.n))]);
+				for (let q = 0; q < N; q++) {
+					if (need.length > 1 && flat.every(at => lookFor(at.n).some(id => has(x.g.O, q, id))) && new Set(flat.map(at => low(at.n))).size === flat.length) return { shape: true, text: 'looks for ' + say + ' in squares next to each other (that is what | means), but at that moment they are in the same square' };
+				}
+			}
+			if (!x.s.miss.length) return x.same ? { text: 'fits, but changes nothing: what is right of the -> is what was there already' } : null;
+			const { row, top } = x.s.miss[0], bad = top.bad.filter(Boolean), m = bad.find(y => y.why === 'none') || bad[0], n = m.at.n, l = lookFor(n);
+			const seat = row.map((cell, y) => cell && cell.some(at => at.m !== 'no' && !bad.some(z => z.y === y && z.at === at)) ? y : -1).filter(y => y >= 0), y0 = seat.includes(m.y) ? m.y : seat.sort((p, q) => Math.abs(p - m.y) - Math.abs(q - m.y))[0], by = y0 === undefined ? null : row[y0].find(at => at.m !== 'no' && !bad.some(z => z.y === y0 && z.at === at)).n;
+			const where = by === null ? '' : y0 === m.y ? 'in the same square as the ' + by : row.slice(Math.min(y0, m.y), Math.max(y0, m.y)).includes(null) ? 'in one line with the ' + by : Math.abs(y0 - m.y) === 1 ? BESIDE[y0 < m.y ? x.s.d : BACK[x.s.d]] + ' the ' + by : 'near the ' + by;
+			if (m.why === 'none') {
+				if (![...Array(N).keys()].some(q => l.some(id => has(x.g.O, q, id)))) return { m, text: 'needs ' + a(n) + ', and there is none on the board' + (x.g.late ? ' at that moment' : ' then') };
+				const quiet = !x.g.late && !x.r.L.flat().filter(Boolean).flat().some(at => GOES.has(at.m)) && scan(x.r, x.turn.after, x.g.V, true);
+				const there = inSquare(x.g.O, m.q).filter(id => id !== undefined);
+				return { m, late: quiet && !quiet.miss.length, text: 'needs ' + a(n) + (where ? ' ' + where : '') + ', but ' + (where && !/line|near/.test(where) ? (where.startsWith('in the same') ? 'there is only ' + things(there) + ' in that square' : 'there is ' + things(there) + ' there') : 'there is none') };
+			}
+			if (m.why === 'no') return { m, text: 'wants no ' + n + ' ' + (where || 'there') + ', and there is ' + things(m.here) };
+			return { m, text: 'wants the ' + n + ' to be ' + (m.need[0] === 0 ? 'standing still' : m.need[0] === 16 ? 'pressing X' : 'moving ' + (m.need.length > 1 ? '' : DIRS[m.need[0]])).trim() + ', but it is ' + going(m.m) };
+		};
+		let pick = null; for (const x of closest) { const y = why(x); if (y) { pick = Object.assign(x, y); break; } }
+		const timing = pick && pick.late ? ' At that moment nothing has moved yet: rules look at the board before the move. After the move this rule would fit. The word "late" in front of a rule makes it wait until then.' : '';
+		const ruled = [...fired].filter(([k, l]) => l.some(x => x.d.length));
+		const later = pick && pick.m && pick.m.why === 'none' && /none on the board/.test(pick.text) && t.turns.flatMap(turn => turn === pick.turn ? turn.groups.slice(turn.groups.indexOf(pick.g)).flatMap(g => g.hits) : []).find(h => lookFor(pick.m.at.n).some(id => h.was.some(u => (u.o2[id >> 5] >>> (id & 31)) & 1 && !((u.o[id >> 5] >>> (id & 31)) & 1))));
+		const next = swap ? 'Rules run from top to bottom, and each one sees what the ones above it have done. If the rules on lines ' + (swap[0] + 1) + ' and ' + (swap[1] + 1) + ' changed places, this check would come out right.'
+			: waits !== null ? 'Line ' + (waits + 1) + ' looks at the board before anything has moved. With the word "late" in front it looks after the move, and then this check would come out right.'
+			: floor ? 'Background is in every square, also under a ' + label(floor[1]) + '. So line ' + (floor[0] + 1) + ' works there too. To ask for a free square, write "no" and the thing that mustn\'t be there, like [ no ' + label(floor[1]) + ' ].'
+			: crowd ? 'Line ' + (crowd[0] + 1) + ' doesn\'t ask whether there is ' + a(label(crowd[1])) + ' in that square. ' + label(crowd[2]) + ' and ' + label(crowd[1]) + ' are on the same line of COLLISIONLAYERS, so when one comes, the other goes. With "no ' + label(crowd[1]) + '" in that square on the left, the rule leaves it alone.'
+			: later ? 'Line ' + (pick.k + 1) + ' does nothing here: it needs ' + a(pick.m.at.n) + ', and line ' + (srcOf(later.line) + 1) + ' makes one only after that. Rules run from top to bottom.'
+			: wait && !behind ? 'If ' + (wait > 1 ? wait + ' more turns' : 'one more turn') + ' went by without a key, it would come out right. The word "again" at the end of a rule asks for another turn straight away.' : behind ? 'The ' + label(behind[1]) + ' moves on, and the ' + label(behind[0]) + ' stays behind at ' + spot(behind[2]) + '. Things only go along when a rule moves them too, or when a rule that runs after the move (with the word "late") puts them together again.' : '';
+		const far = !pick || pick.s.sum >= 3 && !pick.shape, need = ' Which rule should do that? Say it as "when this is there ... it becomes this", and draw both sides, square by square.';
+		if (!ruled.length) {
+			if (far && !timing) return { line: null, none: true, hints: [about + ' none of your rules does anything. ' + ending, (pick ? 'Line ' + (pick.k + 1) + ' comes closest: it ' + pick.text + '.' : 'None of them speaks of ' + (topic.length ? list(topic.map(id => 'the ' + label(id))) : 'this') + '.') + need] };
+			return { line: pick.k + 1, near: true, hints: [about + ' none of your rules does anything. Line ' + (pick.k + 1) + ' comes closest: it ' + pick.text + '.', (ending + timing + (timing ? '' : ' ' + next)).trim() + (timing || next ? '' : ' Should line ' + (pick.k + 1) + ' work here too? Then change what it asks for. Or does this need a rule of its own?')] };
+		}
+		const last = ruled[ruled.length - 1];
+		return { line: swap ? swap[0] + 1 : waits !== null ? waits + 1 : floor ? floor[0] + 1 : crowd ? crowd[0] + 1 : (later || !next) && pick && !far ? pick.k + 1 : srcOf(last[0]) + 1, fact: swap ? 'swap' : waits !== null ? 'late' : '', hints: [about + ', this is what your rules do. ' + tale() + ' ' + ending, (next || (pick && (!far || pick.shape) ? 'Line ' + (pick.k + 1) + ' does nothing here: it ' + pick.text + '.' + timing : '') || 'Read line ' + (srcOf(last[0]) + 1) + ' again with this in mind: left of the -> is what it looks for, right of it what it makes of that. What should come out differently?')] };
+	}
 	// ---- looking ----
 	// the words the game has, and which lines came with the exercise
 	function known(lines, drill, state) {
@@ -375,12 +694,13 @@ var LiveCoach = (function () {
 		}
 		return out;
 	}
-	function* steps(source, options) {
+	function* guess(source, options, seen) {
 		const o = options || {}, X = o.exercises || (typeof LiveExercises !== 'undefined' ? LiveExercises : null), it = X && X.find(source), drill = it && Object.assign({}, it, { cases: it.cases.concat(it.extra || []) });
 		if (!drill || drill.cases.some(c => /[^ULDRXT ]/i.test(c.keys || ''))) return null;
 		const lines = readLines(source), b = bench(drill, o), base = b.run(lines), most = o.most || MOST, total = drill.cases.length;
 		if (!base || base.passed === total) return null;
-		const state = b.state, { w, name, start, asGiven, squash, begun } = known(lines, drill, state), { things, props, given } = w;
+		seen.all = { drill, lines, b, base, k: known(lines, drill, b.state) };
+		const state = b.state, { w, name, start, asGiven, squash, begun } = seen.all.k, { things, props, given } = w;
 		// lines that came with the exercise and were changed: how about putting them back?
 		const back = [];
 		if (!TO_MEND.has(drill.id)) {
@@ -542,6 +862,7 @@ var LiveCoach = (function () {
 			return out;
 		}
 		const x = best.best, e = x.e, at = e.line, said = words(e, at + 1), code = l => l.text.trim();
+		seen.odds = { change: e.what.t, two: !!x.two, gain: x.t.gain, rivals: found.filter(f => !f.two && f !== x && f.cost <= x.cost + 0.3 && (f.line !== at || family(f.e) !== family(e))).length };
 		out.kind = 'line'; out.line = at + 1; out.hints = said; out.all = x.t.all; out.about = tell(x.t.gain[0]); out.why = e.what.t;
 		out.before = code(lines[at]);
 		if (e.what.t === 'undo' || e.what.t === 'left') return out;
@@ -584,7 +905,30 @@ var LiveCoach = (function () {
 		} else out.all = false;      // too much to say in one line
 		return out;
 	}
+	// What to say, always about the first check that fails: that is the one the panel shows.
+	// A line is only blamed when changing it clearly does better than anything else. Otherwise: what the rules really do there.
+	function* steps(source, options) {
+		const seen = {}, r = yield* guess(source, options, seen), s = seen.all;
+		if (!s) return null;
+		const { drill, lines, b, base, k } = s, at = base.pass.findIndex(p => !p), c = drill.cases[at], about = { name: c.name, map: c.map, keys: c.keys || '', expect: c.expect };
+		yield;
+		let t = null; try { t = recount(at, c, b, lines, k.w, k.w.given, k.name); } catch (e) { t = null; }
+		yield;
+		const odds = seen.odds, acts = l => !!t && t.acts.includes(l - 1);
+		if (r) {
+			let keep;
+			if (r.kind === 'missing') keep = r.why === 'direction' ? r.sure === 1 : !t || t.none || r.why !== 'spoilt' && !t.acts.length && r.about.name === c.name && !t.fact && !t.near;
+			else if (r.why === 'undo') { const m = /line (\d+)/.exec(r.hints[0].split(':')[1]); keep = !t || acts(r.line) && acts(+m[1]); }
+			else if (r.why === 'left') keep = !t || acts(r.line);
+			else if (r.why === 'where') keep = !t;
+			else if (!r.all || !odds || odds.two) keep = !t || !!odds && !odds.two && odds.gain.includes(at) && r.sure >= 0.8 && !odds.rivals && !(options && options.strict);
+			else keep = !t || r.why === 'given' || r.sure >= 0.6 && !odds.rivals;
+			if (keep) { if (r.kind === 'missing' && r.about.name !== c.name && r.why !== 'direction') { r.hints[0] = r.hints[0].replace(r.about.name, c.name); if (t && t.none) r.hints = [r.hints[0], t.hints[1]]; } r.about = about; r.work = b.tried; return r; }
+		}
+		const say = t ? t.hints : ['This check doesn\'t come out right yet: ' + c.name + '.', 'Play it one key at a time. After each key, go through your rules from the top: which of them should do something now, and is everything there that its left side asks for?'];
+		return { id: drill.id, kind: 'trace', line: t ? t.line : null, about, hints: say, before: null, after: null, afterKind: null, all: false, why: t && t.fact || 'trace', sure: r ? r.sure : 0, begun: k.begun, work: b.tried };
+	}
 	function look(source, options) { const s = steps(source, options); let r; do r = s.next(); while (!r.done); return r.value; }
-	return { look, steps, bench, changes, apply, known, readLines, readRule, writeRule };
+	return { look, steps, bench, changes, apply, known, recount, readLines, readRule, writeRule };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = LiveCoach;
