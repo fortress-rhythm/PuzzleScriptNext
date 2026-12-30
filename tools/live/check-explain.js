@@ -4,6 +4,7 @@
 //   node tools/live/check-explain.js                 all cases, tuned and set-aside, and the false alarms
 //   node tools/live/check-explain.js --tuned         only the cases used while writing the explainer
 //   node tools/live/check-explain.js --alarms        only the games with nothing wrong
+//   node tools/live/check-explain.js --part 3/10  every tenth case and game, from the third on: about a minute
 //   node tools/live/check-explain.js --show ID       everything it says about one case
 //   node tools/live/check-explain.js --file F.txt    everything it says about a game file
 //   node tools/live/check-explain.js --samples       the first explanation for every case, to read through
@@ -46,12 +47,13 @@ const compileSource = src => engine('__compile')(src);
 // What a student sees comes out of the editor's own worker. The same question is asked of
 // explain.js here, where a crash inside it is not swallowed; the two must agree.
 const { ask } = require('./worker-path.js');
-const STRANGE = /\\|\(\?|\?:|\.\*|\[a-z|\bundefined\b|\[object|\bNaN\b|\)\?|\$\{/; // pieces of code in a sentence
-let apart = 0, odd = 0;
+const STRANGE = /\\[a-z([]|\(\?|\?:|\.\*|\[a-z|\bundefined\b|\[object|\bNaN\b|\)\?|\$\{/; // pieces of code in a sentence
+let apart = 0, odd = 0, part = [1, 1];
+const mine = list => list.filter((x, i) => i % part[1] === part[0] - 1);
 function explain(src, options) {
 	const here = explainHere(src, options), there = ask(src, Number(process.env.BUDGET) || 1500);
 	const short = l => JSON.stringify(l.map(n => [n.line, n.kind, Math.round(n.confidence * 1000), n.title, n.fix]));
-	if (there.failed || short(there.list) !== short(here)) { apart++; console.log('  APART: the worker says something else', there.failed || '', (there.list[0] || {}).title || 'nothing', '|', (here[0] || {}).title || 'nothing'); }
+	if (there.failed || short(there.list) !== short(here)) { apart++; console.log('  APART: the worker says something else', there.failed || '', '\n    worker:', short(there.list), '\n    here:  ', short(here), '\n    work ' + LiveExplain.clock.work.toFixed(1) + ', brake ' + LiveExplain.clock.late); if (process.env.APART) fs.writeFileSync(path.join(process.env.APART, `apart-${process.pid}-${apart}.txt`), src); }
 	for (const n of there.list) for (const t of [n.title, n.text].concat((n.related || []).map(q => q.text))) if (STRANGE.test(t || '')) { odd++; console.log('  ODD WORDS:', t); }
 	return there.list;
 }
@@ -105,6 +107,7 @@ function load(re) {
 }
 
 function cases(title, set, verbose) {
+	set = mine(set);
 	if (!set.length) return;
 	const res = set.map(score);
 	const by = {};
@@ -148,7 +151,7 @@ function rightGames() {
 }
 function alarms() {
 	const sets = {};
-	for (const g of rightGames()) {
+	for (const g of mine(rightGames())) {
 		const said = explain(g.src);
 		const loud = said.filter(e => e.confidence >= SURE && e.kind !== g.known);
 		const s = sets[g.set] = sets[g.set] || { games: 0, wrong: 0, quiet: 0 };
@@ -159,7 +162,7 @@ function alarms() {
 	console.log('\nGames with nothing wrong:');
 	for (const [k, s] of Object.entries(sets)) console.log(`  ${k}: ${s.wrong} false alarms in ${s.games} (${s.quiet} more have only doubtful, hidden notes)`);
 	console.log('Drill starters (unfinished, not broken; 08 and 11 have bugs on purpose):');
-	for (const d of fs.readdirSync(path.join(ROOT, 'drills')).filter(d => /^\d\d-/.test(d)).sort()) {
+	for (const d of mine(fs.readdirSync(path.join(ROOT, 'drills')).filter(d => /^\d\d-/.test(d)).sort())) {
 		const said = explain(base('drills/' + d + '/starter.txt')).filter(e => e.confidence >= SURE);
 		console.log(`  ${d}: ${said.length ? said.map(e => `line ${e.line} ${e.kind} (${e.confidence}) ${e.title}`).join('; ') : 'nothing'}`);
 	}
@@ -167,6 +170,7 @@ function alarms() {
 
 function main(argv) {
 	const flag = f => argv.includes(f), value = f => argv[argv.indexOf(f) + 1];
+	if (flag('--part')) part = value('--part').split('/').map(Number);
 	if (flag('--file') || flag('--show')) {
 		let src;
 		if (flag('--file')) src = fs.readFileSync(value('--file'), 'utf8').replace(/\r\n?/g, '\n');

@@ -4325,6 +4325,7 @@ var LiveExplain = (function () {
 	// Rules that come in sets, one for each colour or direction: the odd one out is a slip.
 	function siblingFindings(m, book) {
 		const rules = m.rules.filter(r => !r.special && r.line), low = m.low;
+		if (rules.length > 60) return; // comparing every rule with every other takes too long, and it is no beginner's game
 		const names = new Set([...m.objectMap.keys(), ...m.legendMap.keys()]);
 		const cut = n => String(n).replace(/([a-z])([A-Z])/g, '$1 $2').split(/[\s_]+/).filter(Boolean).map(x => x.toLowerCase());
 		const words = r => ruleText(r).match(/->|\.\.\.|[\w]+|[^\s\w]/g) || [];
@@ -5241,10 +5242,23 @@ var LiveExplain = (function () {
 			if (!now) { delete n.fix; continue; }
 			n.fix = fixBetween(m.raw, now, n.line);
 			if (!n.fix) { delete n.fix; continue; }
+			let v = null;
+			const both = e => { // one correction for two lines, if the game is no worse for it
+				if (!e.fix || e.fix.more || e.fix.after === null || /\n/.test(e.fix.after)) return false;
+				const next = withFix(now, e.fix), w = bench.open(next);
+				if (w.late || !w.errors || w.errors.length || w.warnings.length > v.warnings.length) return false;
+				const g = base.sim && w.sim ? levelGain(bench, v, w) : 0;
+				if (g !== null && g < 0) return false;
+				const fix = fixBetween(m.raw, next, n.line);
+				if (!fix) return false;
+				now = next; v = w; n.fix = fix;
+				n.text += ' It is the same on line ' + e.line + '.';
+				return true;
+			};
 			if (!bench.compile) { delete n.fix; continue; } // never offer what wasn't tried
 			if (n.mended && bench.spent()) { n.then = 'M'; continue; } // tried in mend() already
 			if (bench.spent()) { delete n.fix; continue; }
-			const v = bench.open(now);
+			v = bench.open(now);
 			let good = true;
 			if (v.late) { delete n.fix; continue; }
 			if (v.errors === null) good = false;
@@ -5260,7 +5274,15 @@ var LiveExplain = (function () {
 			else if (good && !v.errors.length) {
 				// does the same complaint come back?
 				const again = explain(now.join('\n'), { errors: v.errors, warnings: v.warnings, state: null }, { again: true });
-				if (again.some(e => e.kind === n.kind && e.confidence >= 0.5 && Math.abs(e.line - n.line) <= 1)) good = false;
+				if (again.some(e => e.kind === n.kind && e.confidence >= 0.5 && Math.abs(e.line - n.line) <= 1)) {
+					// the same slip on the line next to it: put both right at once
+					const twin = again.find(e => e.kind === n.kind && e.confidence >= 0.5 && Math.abs(e.line - n.line) === 1 && e.title.replace(/\d+/g, '') === n.title.replace(/\d+/g, ''));
+					if (!twin || now.length !== m.raw.length || !both(twin)) good = false;
+				}
+				else for (let k = 0; k < 3 && good && now.length === m.raw.length; k++) { // and further down
+					const more = (k ? explain(now.join('\n'), { errors: [], warnings: [], state: null }, { again: true }) : again).find(e => e.kind === n.kind && e.confidence >= 0.7 && e.fix && !e.fix.more && e.line !== n.line && notes.some(q => q.kind === n.kind && q.line === e.line && q.confidence >= 0.5));
+					if (!more || !both(more)) break;
+				}
 			}
 			n.then = v.errors === null || v.errors.length ? 'E' : standing(bench, v);
 			if (good && !complained && v.sim && base.sim) {
@@ -5485,7 +5507,8 @@ var LiveExplain = (function () {
 		else levelFindings(m, book, () => { });
 		if (m.advanced) for (const n of notes) n.confidence *= 0.7;
 		m.mouse = Object.keys(m.prelude).some(k => /^mouse_/.test(k)); // not played by walking about
-		if (!m.advanced && !m.mouse) {
+		// hundreds of rules: no beginner's game, and too long to go through. The compiler's complaints are still explained.
+		if (m.rules.length <= 200 && !m.advanced && !m.mouse) {
 			studyGame(m);
 			try { silentFindings(m, book); } catch (e) { if (options.debug && e.message !== 'stopped') throw e; }
 			const surest = Math.max(0, ...notes.filter(n => n.family === 'error').map(n => n.confidence));
@@ -5494,7 +5517,7 @@ var LiveExplain = (function () {
 
 		// Several levels that can be won: this game is finished and works, whatever
 		// looks odd about it.
-		if (!complained && m.maps && m.maps.length > 2 && !options.again && notes.some(n => n.confidence >= 0.5 && !n.proved)) {
+		if (!complained && m.rules.length <= 200 && m.maps && m.maps.length > 2 && !options.again && notes.some(n => n.confidence >= 0.5 && !n.proved)) {
 			const doubt = () => { for (const n of notes) if (!n.proved && !n.sure && !/^level-/.test(n.kind)) n.confidence *= 0.5; };
 			try {
 				if (!m.players) studyGame(m);

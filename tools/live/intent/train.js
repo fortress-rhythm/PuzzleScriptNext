@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Teaches src/js/live/intent.js to read, from sentences by several writers (scratchpad/intent/lines).
+// Teaches src/js/live/intent.js to read, from sentences by several writers (lines/ beside this file).
 //   node tools/live/intent/train.js cv [-v] [--at 0.6]   each writer read with weights learned from the others
 //   node tools/live/intent/train.js write                learns from all and puts the weights into intent.js
 //   node tools/live/intent/train.js held DIR             writers never learned from: totals only
 'use strict';
 const fs = require('fs'), path = require('path');
-const FILE = path.join(__dirname, '../../../src/js/live/intent.js'), DIR = process.env.INTENT || '/tmp/claude-0/s/725496518437/scratchpad/intent';
+const FILE = path.join(__dirname, '../../../src/js/live/intent.js'), DIR = process.env.INTENT || __dirname;
 const I = require(FILE), FE = require('../../../src/js/live/fast_engine.js'), { game, check } = require('./lines.js');
 const { compileSource } = require('../check-explain.js');
 const argv = process.argv.slice(2), val = (f, d) => argv.includes(f) ? +argv[argv.indexOf(f) + 1] : d;
