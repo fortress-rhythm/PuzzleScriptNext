@@ -25,6 +25,7 @@ var LiveUI = (function () {
 	var LONG_LOOK = 60000;           // each press of Keep looking
 	var MOST_ROOM = 3;               // Keep looking may use this many times the usual memory
 	var DOUBT = 0.5;                 // a remark on a game that runs is left unsaid when less sure than this
+	var COACH = true;                // false takes "Where should I look?" out of the course exercises (coach.js)
 	var EXPLAIN_LIMIT = 3000;        // an explanation still not ready after this is given up
 	var SILENCE = { solve: 6000, game: 12000, insight: 20000 };   // a worker this quiet is stuck
 
@@ -123,7 +124,7 @@ var LiveUI = (function () {
 			var files = ['live/worker.js'].concat([
 				'storagewrapper.js', 'globalVariables.js', 'debug.js', 'font.js', 'rng.js', 'riffwave.js', 'sfxr.js',
 				'codemirror/stringstream.js', 'colors.js', 'engine.js', 'parser.js', 'compiler.js', 'soundbar.js',
-				'live/fast_engine.js', 'live/solver.js', 'live/insight.js', 'live/explain.js', 'live/exercises.js', 'live/history.js']);
+				'live/fast_engine.js', 'live/solver.js', 'live/insight.js', 'live/explain.js', 'live/exercises.js', 'live/coach.js', 'live/history.js']);
 			frame.srcdoc = '<!doctype html><body><script>self.LIVE_PRELOADED=true<\/script>' +
 				files.map(function (f) { return '<script src="' + BASE.replace(/"/g, '%22') + f + '"><\/script>'; }).join('') +
 				'<script>LiveWorker.start()<\/script></body>';
@@ -244,6 +245,7 @@ var LiveUI = (function () {
 		} else if (j && j.type === 'insight') {
 			if (j.what === 'explain') { if (game && game.id === j.id) slowExplain = true; explained(j.id, null); }
 			else if (j.what === 'exercise') { if (game && game.id === j.id) { game.tried = true; game.result = { stuck: true }; } }
+			else if (j.what === 'coach') { if (game && game.id === j.id) coached(null); }
 			else if (j.what === 'shortcuts') shortcuts.set(j.as, { list: [], of: answerId(j.result) });
 			else if (j.what === 'undo') { if (game && game.id === j.id) game.back = { of: j.of, found: null }; }
 			else answerFor(j.key)[j.what] = [];
@@ -355,6 +357,8 @@ var LiveUI = (function () {
 		var about = !painted && game && game.explained && Date.now() - lastKey > REST ? whatBroke() : null;
 		if (about && !(game.back && game.back.of === about.of))
 			list.push({ order: 2.5, type: 'insight', what: 'undo', of: about.of, about: about, game: game, id: game.id, key: 'undo' + game.id, current: true });
+		if (canCoach() && game.coach && game.coach.step && !game.coach.done)
+			list.push({ order: 0.1, type: 'insight', what: 'coach', game: game, id: game.id, key: 'coach' + game.id, current: true });
 		if (game && game.status === 'ok' && game.exercise && !game.tried)
 			list.push({ order: 0.2, type: 'insight', what: 'exercise', game: game, id: game.id, key: 'exercise' + game.id, current: true });
 		if (game && game.status === 'ok' && !game.problem) {
@@ -397,7 +401,7 @@ var LiveUI = (function () {
 		pool.forEach(function (w) {
 			if (w.job || !list.length) return;
 			// A paused search carries on where it stopped, in the worker that has it.
-			var i = list.findIndex(function (j) { var h = /^(ex|undo)/.test(j.what) ? pool.find(function (x) { return x.games.indexOf(j.id) >= 0; }) : holderOf(j); return !h || h === w || pool.indexOf(h) < 0 || h.job; });
+			var i = list.findIndex(function (j) { var h = /^(ex|undo|coach)/.test(j.what) ? pool.find(function (x) { return x.games.indexOf(j.id) >= 0; }) : holderOf(j); return !h || h === w || pool.indexOf(h) < 0 || h.job; });
 			if (i < 0) i = 0;
 			give(w, list.splice(i, 1)[0]);
 		});
@@ -438,7 +442,7 @@ var LiveUI = (function () {
 		if (pool.every(function (w) { return !w.job; })) { clearInterval(tickTimer); tickTimer = null; }
 		if (panel) render();
 	}
-	function canStop(j) { return j.type === 'solve' || j.what === 'shortcuts' || j.what === 'undo'; }
+	function canStop(j) { return j.type === 'solve' || j.what === 'shortcuts' || j.what === 'undo' || j.what === 'coach'; }
 	function stopSolving() {
 		pool.forEach(function (w) { if (w.job && canStop(w.job)) w.port.post({ type: 'stop' }); });
 	}
@@ -503,6 +507,12 @@ var LiveUI = (function () {
 			if (m.what === 'explain') { slowExplain = false; explained(m.id, m.failed ? null : m.list || []); schedule(); render(); return; }
 			if (m.what === 'exercise') {
 				if (game && game.id === m.id && !m.stopped) { game.tried = true; game.result = m.failed || !m.list.id ? { stuck: true } : m.list; }
+				schedule();
+				render();
+				return;
+			}
+			if (m.what === 'coach') {
+				if (game && game.id === m.id && !m.stopped) coached(m.failed || !m.list.id ? null : m.list);
 				schedule();
 				render();
 				return;
@@ -1048,6 +1058,9 @@ var LiveUI = (function () {
 	function tell(levels) {
 		if (show || blocked || !game || painted && painted.game.status !== 'ok') return;
 		var text = '';
+		var help = !painted && canCoach() && game.coach && game.coach.step ? coachWords(game.coach) : '';
+		if (help && help !== toldHelp) { toldHelp = help; setText(tellEl, help); return; }
+		if (!help) toldHelp = '';
 		if (game.status === 'broken' && problemShown) text = problemShown.title + (whatToPutBack() ? '. ' + whatToPutBack().text : '');
 		else if (painted || game.status === 'ok' && levels[selected]) {
 			var target = painted || { game: game, key: levels[selected].key };
@@ -1181,7 +1194,7 @@ var LiveUI = (function () {
 			return;
 		}
 		var target = painted ? { game: painted.game, key: painted.key } : levels[selected] && { game: game, key: levels[selected].key };
-		if (!target) { drawBody('none' + JSON.stringify([game.exercise, game.result, exerciseOpen]), function () { if (game.exercise) fillExercise(false); say('live-quiet', 'There are no levels to check yet.'); }); return; }
+		if (!target) { drawBody('none' + JSON.stringify([game.exercise, game.result, exerciseOpen, canCoach(), game.coach]), function () { if (game.exercise) fillExercise(false); say('live-quiet', 'There are no levels to check yet.'); }); return; }
 		renderLevel(target, levels);
 	}
 
@@ -1205,9 +1218,18 @@ var LiveUI = (function () {
 		line.appendChild(make('span', 'live-quiet', 'Exercise check  '));
 		line.appendChild(make('span', 'live-say', exerciseWords(waiting)));
 		if (waiting || !r || !r.started || !r.first) return;
+		var mine = canCoach(), c0 = mine && game.coach;
 		line.appendChild(document.createTextNode('  '));
 		button(line, 'exercise', exerciseOpen ? 'Less' : 'More', function () { exerciseOpen = !exerciseOpen; render(); }).setAttribute('aria-expanded', String(exerciseOpen));
-		if (!exerciseOpen) return;
+		if (mine && !(c0 && c0.step)) {
+			line.appendChild(document.createTextNode(' '));
+			button(line, 'coach', 'Where should I look?', function () { askCoach(); });
+		}
+		if (exerciseOpen) fillCheck(r, box);
+		if (c0 && c0.step) fillCoach(c0, box);
+	}
+	// The first check that doesn't work, drawn out.
+	function fillCheck(r, box) {
 		var c = r.first, map = typeof c.expect !== 'string';
 		say('live-text', 'This doesn\'t work yet: ' + c.name + '.', box);
 		if (!c.shown) { say('live-text', /compile/.test(c.why) ? 'The small level for this can\'t be read with your OBJECTS and LEGEND. Keep the ones the exercise came with; you can add to them.' : 'This one could not be tried out.', box); return; }
@@ -1221,6 +1243,74 @@ var LiveUI = (function () {
 			one.appendChild(make('pre', '', m[1].join('\n')));
 		});
 		if (c.shown.join('').indexOf('?') >= 0) say('live-quiet', '? is a square with something, or a mix of things, that has no letter in your LEGEND.', box);
+	}
+
+	// ---- where to look in an exercise ----
+	// Only when asked, and one step at a time: where, then why, then the change.
+	// game.coach: { step, done, said }. A changed text is another game, so it starts afresh.
+
+	var toldHelp = '';
+	var NO_IDEA = 'It\'s hard to say where to look this time. Read the task at the top of the file once more, or ask your teacher.';
+	function canCoach() {
+		return COACH && !!game && game.status === 'ok' && !!game.exercise && !!game.tried && !!game.result && !!game.result.started && !!game.result.first;
+	}
+	function askCoach() {
+		if (!canCoach()) return;
+		if (!game.coach) game.coach = { step: 0, done: false, said: null };
+		game.coach.step = 1;
+		schedule();
+		render();
+	}
+	// said: what coach.js found, or null when it can't tell.
+	function coached(said) {
+		if (!game.coach) return;
+		game.coach.done = true;
+		game.coach.said = said && said.begun ? said : null;
+	}
+	function coachSteps(said) { return !said ? 1 : said.after === null || said.after === undefined ? 2 : 3; }
+	// The words of the step just asked for, for screen readers.
+	function coachWords(c) {
+		if (!c.done) return 'Looking through your rules\u2026';
+		if (!c.said) return NO_IDEA;
+		if (c.step === 1) return c.said.hints[0];
+		if (c.step === 2) return c.said.hints[1];
+		return 'It says: ' + c.said.before + '. It could be: ' + c.said.after;
+	}
+	function fillCoach(c, box) {
+		var part = box.appendChild(make('div', 'live-coach')), s = c.said, row = make('div', 'live-row');
+		if (!c.done) say('live-quiet', 'Looking through your rules\u2026', part);
+		else if (!s) say('live-text', NO_IDEA, part);
+		else {
+			if (s.kind === 'line' && s.about) say('live-quiet', 'About this one: ' + s.about.name + '.', part);
+			s.hints.slice(0, c.step).forEach(function (t) { say('live-text', t, part); });
+			if (c.step > 2) {
+				var fix = part.appendChild(make('div', 'live-fix'));
+				var one = function (label, code) {
+					var p = fix.appendChild(make('div', ''));
+					p.appendChild(make('span', 'live-quiet', label));
+					if (code) p.appendChild(make('code', '', code));
+				};
+				one('Line ' + s.line + ' says ', s.before);
+				// Mostly the line as it could be, but some changes are told in words.
+				s.after.split('\n').forEach(function (t) {
+					var own = /^and (.*) on a line of its own$/.exec(t);
+					if (own) one('and a new line ', own[1]);
+					else if (/^(Take this line out|Put this rule )/.test(t)) one(t);
+					else one('It could be ', t);
+				});
+			}
+			if (s.kind === 'line' && !s.all) say('live-quiet', 'This helps, but there may be more to do after it.', part);
+			if (s.line) button(row, 'coachline', 'Go to line ' + s.line, function () { goTo(s.line); });
+		}
+		// One button in the same place for the next step, so that the keyboard stays on it.
+		var over = c.done && c.step >= coachSteps(s);
+		var b = button(row, 'coach', !c.done ? 'Looking\u2026' : over ? 'Hide this' : c.step === 1 ? 'Tell me more' : 'Show me the change', function () {
+			if (!c.done) return;
+			c.step = over ? 0 : c.step + 1;
+			render();
+		});
+		if (!c.done) b.setAttribute('aria-disabled', 'true');
+		part.appendChild(row);
 	}
 
 	function problemSignature(list) {
@@ -1244,6 +1334,9 @@ var LiveUI = (function () {
 			if (!/^level-/.test(e.kind || '')) return true;
 			return !(l && wordsFor(game, l.key).sign === 'impossible');
 		});
+		// While the coach is pointing at a line, nothing else points somewhere else, or gives the answer away.
+		var c = canCoach() && game.coach;
+		if (c && c.step && c.said) return { list: list.filter(function (e) { return /^level-/.test(e.kind || '') || c.said.line && e.line === c.said.line; }), lead: false };
 		var at = list.findIndex(function (e) {
 			if (!(e.confidence >= 0.5) || /^level-/.test(e.kind || '')) return false;
 			return levels.length && no === levels.length || !won && /^(rule-nothing|no-arrow-left|no-arrow-right)$/.test(e.kind);
@@ -1327,7 +1420,7 @@ var LiveUI = (function () {
 		var about = back && sameLines(said.list[problemStep] || said.list[0], back);
 		if (about) said.lead = true;
 		var exercise = !painted && game.status === 'ok' && game.exercise;
-		var sig = JSON.stringify([name, w, back, shown.length, a.hints && a.hints.length, a.waitingHint, canUse ? 1 : 0, warn, note, levels.length, said.lead, said.list.length ? problemSignature(said.list) : 0, exercise && [game.result, exerciseOpen]]);
+		var sig = JSON.stringify([name, w, back, shown.length, a.hints && a.hints.length, a.waitingHint, canUse ? 1 : 0, warn, note, levels.length, said.lead, said.list.length ? problemSignature(said.list) : 0, exercise && [game.result, exerciseOpen, canCoach(), game.coach]]);
 		drawBody(sig, function () {
 			if (exercise) fillExercise(false);
 			if (said.lead) fillProblem(said.list, false, true, about && back);
@@ -1752,7 +1845,7 @@ var LiveUI = (function () {
 			return {
 				on: on, kind: kind, workers: pool.length, blocked: blocked, status: game && game.status, selected: selected,
 				read: !!textIsRead(), showing: show ? show.at : null,
-				explained: !!game && !!game.explained, exercise: game && game.exercise ? { id: game.exercise, tried: !!game.tried, result: game.result } : null,
+				explained: !!game && !!game.explained, exercise: game && game.exercise ? { id: game.exercise, tried: !!game.tried, result: game.result, coach: game.coach || null } : null,
 				problem: problemShown && Object.assign({}, problemShown),
 				painted: painted && { words: wordsFor(painted.game, painted.key), differs: painted.differs },
 				beside: Array.from(chips.values()).map(function (c) { var at = c.mark.find(); return { line: at ? at.line + 2 : 0, text: c.text || '' }; }),

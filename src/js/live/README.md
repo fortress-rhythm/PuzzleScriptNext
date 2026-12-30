@@ -12,6 +12,7 @@ merge. It is plain scripts: no build step, no install.
 | `insight.js` | Hints and unintended-shortcut warnings, from search results | `LiveInsight` |
 | `explain.js` | Plain-words explanations of broken games | `LiveExplain` |
 | `exercises.js` | The course drills' cases, tried on the player's rules. Made by `tools/live/build-exercises.js` | `LiveExercises` |
+| `coach.js` | Where to look when an exercise's check fails, found by trying small changes | `LiveCoach` |
 | `history.js` | Which changed lines broke a game that worked, found by trying | `LiveHistory` |
 | `worker.js` | Runs all of the above off the main thread, with its own copy of the engine files | |
 | `ui.js`, `../../css/live.css` | The panel in the editor | `LiveUI` |
@@ -246,7 +247,7 @@ To the worker:
                                                    // room: how many times the usual memory. Search for about ms. level: {width, height, objects}, for a board being
                                                    // painted. The same key again carries on where that search stopped
     {type:'insight', id, key, what, levelIndex | level, result}   // what: 'hints', 'shortcuts', 'why' (why it can't be won), 'explain' (what is wrong with
-                                                   // the game), 'exercise' (how much of a course drill works) or 'undo' (what broke it; `about` holds the job for `LiveHistory.steps`); key: any for these two.
+                                                   // the game), 'exercise' (how much of a course drill works) 'coach' (where to look in it: list is one object, or [] when it can't tell) or 'undo' (what broke it; `about` holds the job for `LiveHistory.steps`); key: any for these.
                                                    // budget: ms, for 'explain'
     {type:'stop'}
 
@@ -295,6 +296,10 @@ or its checker:
 
     node tools/live/build-exercises.js            // write exercises.js again
     node tools/live/build-exercises.js --check    // is it up to date, and does it agree with drills/check.js on every starter and answer
+
+While something in it fails, "Where should I look?" runs `LiveCoach.steps` in the worker, only when pressed. It
+shows one step at a time: where, then why, then the change. Meanwhile the explainer's remarks about other lines
+stay away. `COACH = false` in `ui.js` switches it off.
 
 ## Text tools
 

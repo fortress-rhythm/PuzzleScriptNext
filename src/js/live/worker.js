@@ -11,7 +11,7 @@ var LIVE_FILES = [
 	'storagewrapper.js', 'globalVariables.js', 'debug.js', 'font.js', 'rng.js', 'riffwave.js', 'sfxr.js',
 	'codemirror/stringstream.js', 'colors.js', 'engine.js', 'parser.js', 'compiler.js', 'soundbar.js',
 ];
-var LIVE_OPTIONAL = ['live/fast_engine.js', 'live/solver.js', 'live/insight.js', 'live/explain.js', 'live/exercises.js', 'live/history.js'];
+var LIVE_OPTIONAL = ['live/fast_engine.js', 'live/solver.js', 'live/insight.js', 'live/explain.js', 'live/exercises.js', 'live/coach.js', 'live/history.js'];
 
 // What the engine files expect to find and the checker has no use for.
 var lastDownTarget = null, canvas = null, forceRegenImages = false;
@@ -331,6 +331,12 @@ var LiveWorker = (function () {
 		if (m.what === 'exercise') {
 			if (game && typeof LiveExercises !== 'undefined' && LiveExercises.find(game.source)) {
 				checking = { out: out, steps: tryExercise(game.source) };
+				again();
+				return;
+			}
+		} else if (m.what === 'coach') {
+			if (game && typeof LiveCoach !== 'undefined' && typeof LiveExercises !== 'undefined') {
+				checking = { out: out, steps: LiveCoach.steps(game.source, { compile: compileSource, FastEngine: FastEngine, exercises: LiveExercises }) };
 				again();
 				return;
 			}
