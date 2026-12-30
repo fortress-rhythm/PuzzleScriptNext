@@ -25,12 +25,18 @@ var LiveExplain = (function () {
 
 	// The answer may not depend on how fast the computer is. So the time spent is
 	// reckoned from the work done (key presses played, versions compiled), in
-	// what would be milliseconds on an ordinary laptop. The real clock is only
-	// looked at to stop when the time allowed has really run out.
-	const clock = { work: 0, end: Infinity };
+	// what would be milliseconds on an ordinary laptop. The real clock is only an
+	// emergency brake, far beyond that, for a computer many times slower.
+	const clock = { work: 0, most: Infinity, end: Infinity, tick: 0, late: false };
 	const spend = ms => { clock.work += ms; };
-	const spentSoFar = () => Date.now() > clock.end ? Infinity : clock.work;
-	const WORK = 750;
+	const over = () => { if (clock.late || clock.work > clock.most) return true; if (Date.now() > clock.end) clock.late = true; return clock.late; };
+	const spentSoFar = () => over() ? Infinity : clock.work;
+	const workFor = budget => Math.max(60, Math.min(800, budget * 0.6));
+	let WORK = 800;
+	// what it costs to compile a text and read it, and to play one key
+	const sizeOf = state => state && state.rules ? state.rules.concat(state.lateRules || []).reduce((n, g) => n + (g.length || 1), 0) : 0;
+	const costOfText = (length, rules) => 1 + length * 0.0012 + rules * 0.08;
+	const costOfKey = (cells, rules) => 0.001 + cells * 0.00008 + rules * 0.00003;
 
 	// ------------------------------------------------------------------ words
 
@@ -1392,9 +1398,9 @@ var LiveExplain = (function () {
 		const fair = maps.length === m.maps.length;
 
 		function load(width, height, objects) {
-			if (Date.now() > clock.end) throw new Error('stopped');
+			if (over()) throw new Error('stopped');
 			spend(0.02 + 0.0005 * state.rules.length);
-			w = width; h = height; COST = EACH * Math.max(1, w * h / 80);
+			w = width; h = height; COST = costOf(w * h);
 			board = program.board(w, h);
 			let luck = 1; // the same luck every time
 			board.setRandom(() => { luck = Math.imul(luck, 48271) >>> 0; return luck / 4294967296; });
@@ -1423,8 +1429,9 @@ var LiveExplain = (function () {
 		const find = i => { const out = []; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (has(x, y, i)) out.push([x, y]); return out; };
 		// One key press, with any "again" turns after it.
 		// Reckoned from the size of the game; again turns can't be counted from outside.
-		const EACH = (0.002 + 0.00002 * state.rules.length) * (m.rules.some(r => r.commands && r.commands.some(c => c[0] === 'again')) ? 2.5 : 1);
-		let COST = EACH;
+		const AGAIN = m.rules.some(r => r.commands && r.commands.some(c => c[0] === 'again')) ? 2 : 1, size0 = sizeOf(state);
+		const costOf = cells => costOfKey(cells, size0) * AGAIN;
+		let COST = costOf(80);
 		function press(d) {
 			spend(COST);
 			const f = board.move(d);
@@ -1511,6 +1518,40 @@ var LiveExplain = (function () {
 			}
 			return out;
 		}
+		// A level as it looks when it opens, as names.
+		function opening(k, all) {
+			const q = maps[k];
+			if (!q || maps.length !== all) return null;
+			load(q.width, q.height, q.objects);
+			const cells = [], at = [...id];
+			for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) cells.push(at.filter(([o, i]) => has(x, y, i)).map(([o]) => o));
+			return { w, h, cells };
+		}
+		// Plays one key on a scene given by names, and says what is where afterwards.
+		function play(s) {
+			if (over()) throw new Error('stopped');
+			const size = s.w * s.h;
+			if (!board || w !== s.w || h !== s.h) { w = s.w; h = s.h; board = program.board(w, h); COST = costOf(size); }
+			if (s.key > 3 && !program.inputs.includes(4)) return null;
+			spend(COST * 1.3);
+			const out = new Int32Array(size * S);
+			for (let k = 0; k < size; k++) {
+				const at = (k % w) * h + Math.floor(k / w), c = s.cells[k];
+				let floor = false;
+				for (const o of c) { const i = id.get(o) !== undefined ? id.get(o) : byName(o); if (i === undefined) continue; if (layerOf(i) === state.backgroundlayer) floor = true; out[at * S + (i >> 5)] |= 1 << (i & 31); }
+				if (!floor) out[at * S + (bg >> 5)] |= 1 << (bg & 31);
+			}
+			let luck = 1;
+			board.setRandom(() => { luck = Math.imul(luck, 48271) >>> 0; return luck / 4294967296; });
+			board.load(out); start = out;
+			const f = board.move(s.key);
+			if (f & STOP) return null;
+			const has = (k, o) => { const i = byName(o); return i !== undefined && (board.objects[((k % w) * h + Math.floor(k / w)) * S + (i >> 5)] >>> (i & 31) & 1) === 1; };
+			return { restart: !!(f & F.RESTART), cancel: !!(f & F.CANCEL), win: !!(f & F.WIN), has, count: o => { let n = 0; for (let k = 0; k < size; k++) if (has(k, o)) n++; return n; } };
+		}
+		const named = new Map();
+		for (const [o, i] of id) named.set(o.key, i);
+		const byName = o => named.get(o.key);
 		// What each key does from one position, as text to compare.
 		function look(p) {
 			if (!board || w !== p.w || h !== p.h) { w = p.w; h = p.h; board = program.board(w, h); }
@@ -1582,7 +1623,7 @@ var LiveExplain = (function () {
 			}
 			return false;
 		}
-		return { setLevel, set, press, solve, openRoom, won, scene, id, find, winnable, explore, look, hangs, restless, apart };
+		return { setLevel, set, press, solve, openRoom, won, scene, id, find, winnable, explore, look, hangs, restless, apart, play, opening };
 	}
 
 
@@ -1741,7 +1782,9 @@ var LiveExplain = (function () {
 				const deadly = enemy && DEADLY.test(m.low(enemy.name));
 				if (!onRight) {
 					const { g, c, x } = findCell(r.lhs, y => y.dir !== 'no' && isPlayerName(m, y.name));
-					say('player-gone', becomes && !enemy ? 0.6 : deadly ? 0.35 : enemy ? 0.9 : 0.94, 'The player disappears', x.name + ' is on the left side of this rule but not on the right. Whatever isn\'t on the right side is removed, so ' + (enemy ? 'the player vanishes as soon as it meets ' + enemy.name : 'the player vanishes as soon as this rule happens') + '. Write ' + x.name + ' on the right side as well.', r.rhs[g] && r.rhs[g][c] ? edited(r, k => { k.rhs[g][c].unshift({ dir: x.dir, name: x.name }); }) : {}).check = { gone: enemy && m.meaning(enemy.name) ? m.meaning(enemy.name).objs[0] : true };
+					const odd = flatR.length === 1 && becomes && flatL.length > 1 && !(m.meaning(becomes.name) || { objs: [] }).objs.some(o => m.players.has(o) || o.layer === ((m.meaning(x.name) || { objs: [{}] }).objs[0] || {}).layer && !m.notesAt) && r.rhs[g] && r.rhs[g][c] && r.rhs[g][c].includes(becomes) && !r.commands.length;
+					if (odd) say('player-gone', 0.95, x.name + ' disappears in this rule', x.name + ' is on the left side, but on the right side it says ' + becomes.name + ' instead. Whatever isn\'t on the right side is removed, so ' + x.name + ' vanishes and there is ' + (/^[aeiou]/i.test(becomes.name) ? 'an ' : 'a ') + becomes.name + ' in its place. Write ' + x.name + ' there.', edited(r, k => { const y = k.rhs[g][c].find(q => q.name === becomes.name); y.name = x.name; })).check = { gone: true };
+					else say('player-gone', becomes && !enemy ? 0.6 : deadly ? 0.35 : enemy ? 0.9 : 0.94, 'The player disappears', x.name + ' is on the left side of this rule but not on the right. Whatever isn\'t on the right side is removed, so ' + (enemy ? 'the player vanishes as soon as it meets ' + enemy.name : 'the player vanishes as soon as this rule happens') + '. Write ' + x.name + ' on the right side as well.', r.rhs[g] && r.rhs[g][c] ? edited(r, k => { k.rhs[g][c].unshift({ dir: x.dir, name: x.name }); }) : {}).check = { gone: enemy && m.meaning(enemy.name) ? m.meaning(enemy.name).objs[0] : true };
 				}
 			}
 
@@ -2011,7 +2054,9 @@ var LiveExplain = (function () {
 		const wall = m.wallByName;
 		if (wall && player && wall.layer !== null && wall.layer !== player.layer && !stops(player, wall) && !m.floor.has(wall)) {
 			const target = m.layers[player.layer];
-			S('wall-layer', lineOf(wall), m.wall || !m.layers[player.layer].objs.some(o => WALLISH.test(o.key)) ? 0.94 : 0.4, 'The player can walk through ' + wall.name, 'Things only bump into each other when they are on the same line of COLLISIONLAYERS. ' + wall.name + ' is on this line, and ' + player.name + ' is on line ' + target.line + ', so ' + player.name + ' walks straight through. Put them on the same line: ' + (raw(target.line).trim().replace(/[\s,]*$/, '') + ', ' + wall.name) + '.', Object.assign({ fixLine: target.line, related: [{ line: target.line, text: player.name + ' is here' }], check: { walk: wall } }, joinLayer(wall, target)));
+			const lonely = target.objs.every(o => m.players.has(o)) && m.layers[wall.layer].objs.length > 1; // it is the player who is on the wrong line
+			if (lonely) S('wall-layer', lineOf(wall), 0.94, 'The player can walk through ' + wall.name, 'Things only bump into each other when they are on the same line of COLLISIONLAYERS. ' + list(m.layers[wall.layer].objs.slice(0, 4).map(o => o.name)) + ' are on this line, but ' + player.name + ' is alone on line ' + target.line + ', so ' + player.name + ' walks straight through. Put ' + target.names.join(', ') + ' on this line too.', { related: [{ line: target.line, text: player.name + ' is here' }], check: { walk: wall }, edit: lines => { const out = lines.slice(); out[lineOf(wall) - 1] = target.names.join(', ') + ', ' + raw(lineOf(wall)).trim(); out[target.line - 1] = ''; return out; } });
+			else S('wall-layer', lineOf(wall), m.wall || !m.layers[player.layer].objs.some(o => WALLISH.test(o.key)) ? 0.94 : 0.4, 'The player can walk through ' + wall.name, 'Things only bump into each other when they are on the same line of COLLISIONLAYERS. ' + wall.name + ' is on this line, and ' + player.name + ' is on line ' + target.line + ', so ' + player.name + ' walks straight through. Put them on the same line: ' + (raw(target.line).trim().replace(/[\s,]*$/, '') + ', ' + wall.name) + '.', Object.assign({ fixLine: target.line, related: [{ line: target.line, text: player.name + ' is here' }], check: { walk: wall } }, joinLayer(wall, target)));
 		}
 		// doors that don't stop anybody
 		const halts = (who, what) => m.rules.some(r => !r.special && r.lhs.flat(2).some(x => x.dir && x.dir !== 'no' && (m.meaning(x.name) || { objs: [] }).objs.includes(who)) && r.lhs.flat(2).some(x => (m.meaning(x.name) || { objs: [] }).objs.includes(what))
@@ -2372,10 +2417,12 @@ var LiveExplain = (function () {
 		m.headTalk = [m.prelude.title || '', ...at.slice(0, first)].flat().filter(x => typeof x === 'string' && x).join(' . ');
 	}
 	// a name the way people write it in a sentence: LockedDoor, "locked doors"
+	const ODD = { mouse: 'mouse|mice', man: 'man|men', child: 'child|children', person: 'person|people', goose: 'goose|geese', foot: 'foot|feet', fairy: 'fairy|fairies' };
 	function spoken(name) {
 		const words = String(name).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_\-]+/g, ' ').replace(/\d+/g, ' ').trim().toLowerCase().split(/\s+/).filter(Boolean);
 		if (!words.length || words.join('').length < 2) return null;
 		const last = words.pop();
+		if (ODD[last]) return words.map(esc).concat('(?:' + ODD[last] + ')').join('[\\s-]*');
 		const end = esc(last.replace(/(y|ies)$/, '')) + (/y$|ies$/.test(last) ? '(?:y|ies|ys)' : /f$/.test(last) ? '' : '(?:s|es)?');
 		return words.map(esc).concat(/f$/.test(last) ? '(?:' + esc(last) + 's?|' + esc(last.slice(0, -1)) + 'ves)' : /s$/.test(last) && last.length > 3 ? esc(last.slice(0, -1)) + '(?:s|es)?' : end).join('[\\s-]*');
 	}
@@ -2941,8 +2988,8 @@ var LiveExplain = (function () {
 			const r = rules.find(q => q.late && q.rhs.length && !q.lhs.flat(2).some(x => me(x.name) || x.dir && x.dir !== 'no') && q.rhs.flat(2).some(x => x.dir !== 'no' && objsOf(x.name).length && !q.lhs.flat(2).some(y => low(y.name) === low(x.name) && y.dir !== 'no') && objsOf(x.name).every(o => !m.drawnAnywhere.has(o))) && maps.some(l => q.lhs.flat(2).filter(y => y.dir !== 'no').every(y => l.count(y.name) || objsOf(y.name).some(o => m.floor.has(o)))));
 			if (r) {
 				const x = r.rhs.flat(2).find(q => q.dir !== 'no' && objsOf(q.name).length && objsOf(q.name).every(o => !m.drawnAnywhere.has(o)));
-				const told = /dark|fog|shadow|light|water|beam|laser/i.test(x.name) || new RegExp('(from the (start|beginning)|at the start|right away|straight away|everywhere|the rest)').test(all);
-				S('switch-start', Math.max(1, m.raw.findIndex(t => /^\s*(author|title)\b/i.test(t)) + 1), told ? 0.92 : 0.42, 'There is no ' + x.name + ' until the first key press', 'Line ' + r.line + ' makes ' + x.name + ', but rules only run after a key is pressed. So when a level opens, there is none yet. Add this line at the top:  run_rules_on_level_start', { edit: lines => { const out = lines.slice(), at = m.raw.findIndex(t => /^\s*author\b/i.test(t)) + 1 || m.raw.findIndex(t => /^\s*title\b/i.test(t)) + 1; out.splice(at, 0, 'run_rules_on_level_start'); return out; }, related: [{ line: r.line, text: 'the rule that makes it' }] });
+				const told = new RegExp('(from the (start|beginning)|at the start|right away|straight away|everywhere|the rest)').test(all);
+				S('switch-start', Math.max(1, m.raw.findIndex(t => /^\s*(author|title)\b/i.test(t)) + 1), told ? 0.92 : 0.2, 'There is no ' + x.name + ' until the first key press', 'Line ' + r.line + ' makes ' + x.name + ', but rules only run after a key is pressed. So when a level opens, there is none yet. Add this line at the top:  run_rules_on_level_start', { edit: lines => { const out = lines.slice(), at = m.raw.findIndex(t => /^\s*author\b/i.test(t)) + 1 || m.raw.findIndex(t => /^\s*title\b/i.test(t)) + 1; out.splice(at, 0, 'run_rules_on_level_start'); return out; }, related: [{ line: r.line, text: 'the rule that makes it' }] });
 			}
 		}
 		m.emptyWin = m.wins.some(w => w.kind === 'no' && !w.b && me(w.a));
@@ -3072,7 +3119,7 @@ var LiveExplain = (function () {
 			// a rule that ought to take it away leaves it
 			if (w.kind === 'no' && !w.b && A.every(o => !m.removed.has(o))) {
 				const r = rules.find(q => q.lhs.flat(2).some(x => me(x.name)) && q.lhs.some((g, i) => g.some((c, k) => yes(c).some(x => low(x.name) === low(w.a) || objsOf(x.name).every(o => A.includes(o))) && q.rhs[i] && yes(q.rhs[i][k] || []).some(x => !x.dir && objsOf(x.name).every(o => A.includes(o))))) && !q.commands.length);
-				if (r && (!r.rhs.length || r.rhs.flat(2).some(x => me(x.name))) && !book.notes.some(q => q.line === r.line && /^(player-gone|two-brackets)$/.test(q.kind) && q.confidence > 0.9)) S('thing-left', r.line, 0.95, w.a + ' stays where it is', 'You win when every ' + w.a + ' is gone. But this rule has ' + w.a + ' on the right side too, and whatever is on the right side stays. Take it out there.', Object.assign(edited(r, c => { c.rhs = c.rhs.map(g => g.map(q => q.filter(x => !objsOf(x.name).length || !objsOf(x.name).every(o => A.includes(o))))); }), { related: [{ line: w.line, text: 'the win condition' }] }));
+				if (r && !A.every(o => m.players.has(o)) && (!r.rhs.length || r.rhs.flat(2).some(x => me(x.name))) && !book.notes.some(q => q.line === r.line && /^(player-gone|two-brackets)$/.test(q.kind) && q.confidence > 0.9)) S('thing-left', r.line, 0.95, w.a + ' stays where it is', 'You win when every ' + w.a + ' is gone. But this rule has ' + w.a + ' on the right side too, and whatever is on the right side stays. Take it out there.', Object.assign(edited(r, c => { c.rhs = c.rhs.map(g => g.map(q => q.filter(x => !objsOf(x.name).length || !objsOf(x.name).every(o => A.includes(o))))); }), { related: [{ line: w.line, text: 'the win condition' }] }));
 			}
 			// one thing in every level that nothing uses, and the player should end up on something
 			const lone = things.filter(o => !inWins(o) && !inRules(o) && o !== m.wall && !WALLISH.test(o.key) && !m.players.has(o) && [...m.players].every(p => p.layer !== o.layer) && maps.every(l => l.has.get(o) === 1));
@@ -3145,7 +3192,7 @@ var LiveExplain = (function () {
 		// ---- "No X" about something that nothing takes away, or X that has to go somewhere but only ever goes away
 		for (const w of m.wins) {
 			const A = objsOf(w.a), gone = things.filter(o => m.removed.has(o) && !solidWith(o) && !m.players.has(o) && !A.includes(o) && maps.every(l => l.has.has(o)) && !inWins(o));
-			if (w.kind === 'no' && !w.b && A.length && A.every(o => !m.removed.has(o) && m.drawnAnywhere.has(o)) && gone.length === 1 && !rules.some(r => r.lhs.flat(2).some(x => x.dir !== 'no' && me(x.name)) && r.lhs.flat(2).some(x => x.dir !== 'no' && low(x.name) === low(w.a)) && r.rhs.flat(2).some(x => low(x.name) === low(w.a))))
+			if (w.kind === 'no' && !w.b && A.length && A.every(o => !m.removed.has(o) && m.drawnAnywhere.has(o)) && rules.some(r => r.names.some(x => objsOf(x.name).some(o => A.includes(o)))) && gone.length === 1 && !rules.some(r => r.lhs.flat(2).some(x => x.dir !== 'no' && me(x.name)) && r.lhs.flat(2).some(x => x.dir !== 'no' && low(x.name) === low(w.a)) && r.rhs.flat(2).some(x => low(x.name) === low(w.a))))
 				S('win-never', w.line, 0.95, 'Nothing ever removes ' + w.a, 'So ' + cut(raw(w.line)) + ' can never be true. What your rules take away is ' + gone[0].name + '. Did you mean  No ' + gone[0].name + ' ?', { after: swapWord(raw(w.line), w.a, gone[0].name) });
 			if (w.kind === 'all' && w.b && A.length && A.every(o => m.removed.has(o) && !m.moved.has(o) && !m.madeByRules.has(o)) && solidWith(A[0]) && !rules.some(r => r.lhs.flat(2).some(x => x.dir === '>' && me(x.name)) && r.lhs.flat(2).some(x => x.dir !== 'no' && objsOf(x.name).some(o => A.includes(o)))) && !objsOf(w.b).some(o => m.moved.has(o) || m.madeByRules.has(o)))
 				S('win-wrong-thing', w.line, 0.95, w.a + ' never gets there', 'Your rules make ' + w.a + ' disappear, but none of them moves it. So it can\'t be on ' + w.b + '. To win when they are all gone, write  No ' + w.a + ' .', { after: raw(w.line).replace(/\ball\b.*?\bon\s+\S+/i, 'No ' + w.a) });
@@ -3260,7 +3307,7 @@ var LiveExplain = (function () {
 					const like = rules.find(q => q !== r && G.some(o => o !== fit[0] && q.lhs.flat(2).some(z => low(z.name) === o.key) && q.lhs.flat(2).some(z => low(z.name) !== o.key && low(z.name) !== low(y.name) && wordsOf(z.name).some(k => wordsOf(o.name).includes(k)))));
 					if (!like) continue;
 					damp(null, /^rule-order$/, 0.4);
-					S('wrong-object', r.line, 0.95, 'Any ' + spoken(G[0].name).split(' ').pop() + ' will do here', x.name + ' means ' + list(G.map(o => o.name), 'or') + '. So every one of them works for ' + y.name + '. The rule on line ' + like.line + ' names just one, and this one should too: write ' + fit[0].name + '.', { after: swapWord(raw(r.line), x.name, fit[0].name), related: [{ line: like.line, text: 'names just one' }] });
+					S('wrong-object', r.line, 0.95, x.name + ' is too many things here', x.name + ' means ' + list(G.map(o => o.name), 'or') + '. So every one of them works for ' + y.name + '. The rule on line ' + like.line + ' names just one, and this one should too: write ' + fit[0].name + '.', { after: swapWord(raw(r.line), x.name, fit[0].name), related: [{ line: like.line, text: 'names just one' }] });
 				}
 			}
 			// ---- the two sides don't add up: something comes from nowhere, or was moving on one side only
@@ -3271,7 +3318,7 @@ var LiveExplain = (function () {
 				const put = (x, dir) => edited(r, c => { c.lhs[gi][ci].unshift({ dir, name: x.name }); });
 				if (after && !actor && L.length && !L.some(x => rules.some(q => q !== r && q.lhs.flat(2).some(y => me(y.name)) && q.rhs.flat(2).some(y => y.dir !== 'no' && low(y.name) === low(x.name)))) && [...m.players].some(p => m.drawnAnywhere.has(p)) && !has(r, 'restart')) {
 					spot(after);
-					const what = L[0].name, d = !r.late && after.dir && !['no', 'stationary'].includes(after.dir) ? after.dir : '';
+					const what = L[0].name, d = r.late ? '' : after.dir && !['no', 'stationary'].includes(after.dir) ? after.dir : r.lhs[gi].length === 2 ? '>' : '';
 					S('no-player-left', r.line, 0.95, after.name + ' is missing on the left side', 'The left side only looks for ' + what + '. So for every ' + what + ' in the level this makes a new ' + after.name + ', wherever the player is. Write ' + (d ? d + ' ' : '') + after.name + ' on the left side too.', put(after, d));
 				} else if (actor && !r.late) {
 					const born = R.find(x => !me(x.name) && ['>', '<', '^', 'v'].includes(x.dir) && !onLeft(x.name) && !spot(x).length);
@@ -3310,13 +3357,16 @@ var LiveExplain = (function () {
 			if (r.late && r.lhs.length === 1 && cells.length === 1 && L.length === 1 && me(L[0].name) && !cells.flat().some(x => x.dir === 'no') && r.commands.some(c => ['restart', 'cancel'].includes(c[0])))
 				S('no-thing-left', r.line, 0.95, 'This happens at every step', 'The rule only looks for ' + L[0].name + ', and the player is always there. So the game goes back after every key press. Write what the player has to touch in the same square, next to ' + L[0].name + '.');
 			// ---- "again" where something should happen
-			if (r.commands.length === 1 && has(r, 'again') && !r.rhs.flat(2).length && L.some(x => me(x.name)) && L.some(x => !me(x.name)))
-				S('rule-nothing', r.line, 0.92, 'This rule does nothing you can see', 'When ' + list(L.map(x => x.name), 'and') + ' meet, it only asks for another turn: that is all the word again does. If the player should lose there, write restart. If it should stop the player, write cancel.');
+			if (r.commands.length === 1 && has(r, 'again') && !r.rhs.flat(2).length && L.length && !(L.some(x => me(x.name)) && rules.some(q => q !== r && [...q.lhs, ...q.rhs].flat(2).some(x => x.dir && x.dir !== 'no') && L.some(x => !me(x.name) && q.lhs.flat(2).some(y => low(y.name) === low(x.name)))))) {
+				const words = [note, m.headTalk, ...m.levelTalk.map(l => l.text)].join(' . ').toLowerCase(), other = L.filter(x => !me(x.name)).map(x => x.name), stop = AVOID.test(words) ? false : SAYS.blocked.test(note.toLowerCase()) || NOTDO.test(note.toLowerCase());
+				const lose = !stop && (SAYS.restart.test(words) || SAYS.lost.test(words) || AVOID.test(words) || other.some(n => DEADLY.test(low(n)))), want = stop ? 'cancel' : lose ? 'restart' : null;
+				S('rule-nothing', r.line, 0.93, 'The word "again" does nothing here', (L.length > 1 ? 'When ' + list(L.map(x => x.name), 'and') + ' meet, ' : 'When there is a ' + L[0].name + ', ') + 'this rule only asks for another turn: that is all the word again does. ' + (want ? 'To ' + (stop ? 'stop the move' : 'begin the level again') + ', write ' + want + ' there.' : 'If the player should lose there, write restart. If it should stop the player, write cancel.'), Object.assign({ sure: true }, want ? edited(r, c => { c.commands = [[want]]; }) : {})).only = true;
+			}
 			// ---- pushes on by itself: nothing on the left is moving
 			if (!r.late && cells.length === 2 && !L.some(x => x.dir || me(x.name)) && yes(cells[0]).length === 1 && yes(cells[1]).length === 1 && r.rhs.length === 1 && r.rhs[0].length === 2 && !r.prefix.some(p => /^(up|down|left|right|random)$/.test(p)) && !r.commands.length) {
 				const a = yes(r.rhs[0][0]), b = yes(r.rhs[0][1]), p = yes(cells[0])[0], q = yes(cells[1])[0];
 				if (a.length === 1 && b.length === 1 && a[0].dir === '>' && b[0].dir === '>' && low(a[0].name) === low(p.name) && low(b[0].name) === low(q.name))
-					S('no-arrow-left', r.line, 0.94, 'Nobody has to push here', 'On the left side nothing is moving. So as soon as ' + (low(p.name) === low(q.name) ? 'two ' + spoken(p.name) + 's are' : p.name + ' and ' + q.name + ' are') + ' side by side, they set off by themselves at every key press. Write > in front of the first ' + p.name + ', and it only happens when that one is pushed.', edited(r, c => { yes(c.lhs[0][0])[0].dir = '>'; }));
+					S('no-arrow-left', r.line, 0.94, 'Nobody has to push here', 'On the left side nothing is moving. So as soon as ' + (low(p.name) === low(q.name) ? 'one ' + p.name + ' and another are' : p.name + ' and ' + q.name + ' are') + ' side by side, they set off by themselves at every key press. Write > in front of the first ' + p.name + ', and it only happens when that one is pushed.', edited(r, c => { yes(c.lhs[0][0])[0].dir = '>'; }));
 			}
 			// ---- the pot goes away together with the first carrot
 			if (cells.length === 1 && L.length === 2 && !L.some(x => me(x.name) || x.dir) && !R.length && r.rhs.length === 1 && !r.commands.length) for (const [A, B] of [L, L.slice().reverse()]) {
@@ -3709,6 +3759,756 @@ var LiveExplain = (function () {
 	}
 
 
+	// ------------------------------------------------- what the maker promises
+	// One list of promises, read from the notes, the messages, the title and the names,
+	// each of which can be tried out on small scenes. A finding counts when the promise is
+	// broken now and kept after the correction.
+
+	const ACTS = [
+		['restart', /\b(restarts?|back (to|at) (the )?(very )?(start|beginning)|starts? (again|over|the level)|lose[sd]?|dies?|dead|die|killed?|kills? (you|me|him|her|the player)|game over|caught|catch(es)? (you|me)|gets? (you|me)|drown(s|ed)?)\b/],
+		['swap', /\b(swap(s|ped|ping)? (places|with|round)|(change|trade)s? places)\b/],
+		['become', /\b(turn(s|ed|ing)? (back )?(in)?to|becomes?|chang(e|es|ed|ing) (back )?(in)?to|(is|are) replaced by|opens? into|hatch(es)? into|grows? into|makes?)\b/],
+		['gone', /\b(eat(s|en|ing)?|ate|collect(s|ed|ing)?|pick(s|ed|ing)?( \w+)?( \w+)? up|pick up|pick(s|ed|ing)?|steal(s|ing)?|grab(s|bed|bing)?|gather(s|ed)?|squash(es|ed)?|crush(es|ed)?|smash(es|ed)?|break(s|ing)?|broken|destroy(s|ed)?|melt(s|ed|ing)?|pop(s|ped|ping)?|burn(s|ed|t)?( up| away)?|clean(s|ed)?( up)?|clear(s|ed)?( up)?|sweep(s)?|vanish(es|ed)?|disappear(s|ed)?|remov(e|es|ed)|goes away|go away|gone|chop(s|ped)?|cut(s)?|dig(s)?|drink(s)?|take(s|n)?|tak(e|ing)|open(s|ed|ing)?|unlock(s|ed)?|snuff(s|ed)?|blow(s|n)? out|blows? up|explodes?|kills?)\b/],
+		['pull', /\b(pull(s|ed|ing)?|drag(s|ged|ging)?|tow(s|ed|ing)?|follow(s|ed|ing)?|trail(s|ed|ing)?|comes? (along|with))\b/],
+		['push', /\b(push(es|ed|ing)?|shov(e|es|ed|ing)|nudg(e|es|ed|ing)|kick(s|ed|ing)?|roll(s|ed|ing)?|knock(s|ed|ing)?)\b/],
+		['fall', /\b(falls?|falling|fell|drops? down|dropping|sinks?|gravity|tumbles?|comes? down)\b/],
+		['rise', /\b(rises?|floats? up|flies up|goes up)\b/],
+		['go', /\b(slides?|moves?|walks?|crawls?|runs?|flies|fly|flows?|shoots? off|drifts?|creeps?|rolls?|travels?|goes|go|comes?|blows?|steps?|swims?|hops?|jumps?|pushes|carries|carry)\b/],
+		['spread', /\b(spreads?|grows?|multipl(y|ies)|floods?|fills? up)\b/],
+	];
+	const AVOID = /\b(don'?t (touch|step on|go near|bump into|get (caught|too close))|avoid|beware( of)?|watch out for|keep away from|stay away from|out of (the )?(\w+'?s? )?reach|look out for|mind the)\b/;
+	const NOTDO = /\b(can'?t|cannot|can not|won'?t|doesn'?t|don'?t|never|nobody|nothing|no ?one|not|isn'?t|aren'?t|stops?|blocks?|unable|too heavy)\b/;
+	const PRESSX = /(\bpress(es|ing)? (the )?(x|space|action)\b|\b(action|x|space) ?(key|button|bar)\b|\bspace ?bar\b|\b(hit|with|use|tap) x\b|\bx (is|to|does|makes|for|sets|switches|turns|blows|lights|fires|shoots|drops|puts|opens)\b)/;
+
+	function readPromises(m) {
+		if (m.promises) return m.promises;
+		readNotes(m);
+		const out = m.promises = [], low = m.low;
+		const things = [...m.objectMap.values()].filter(o => !o.phantom && !m.floor.has(o));
+		const groups = [...m.legendMap.values()].filter(e => e.key.length > 1 && !e.alias && e.op !== 'and');
+		const words = [];
+		const word = (name, objs, k) => { const s = spoken(name); if (s && objs.length) words.push({ re: new RegExp('(?<![a-z])' + s + '(?![a-z])', 'gi'), objs, name, k }); };
+		for (const o of things) word(o.name, [o], 3);
+		for (const e of groups) { const g = m.meaning(e.shown); if (g && !g.objs.some(o => m.floor.has(o))) word(e.shown, g.objs, 3); }
+		// "the gate" for ShutGate and OpenGate
+		const parts = new Map();
+		for (const o of things) { const w = String(o.name).replace(/([a-z])([A-Z])/g, '$1 $2').split(/[\s_\d]+/).filter(x => x.length > 2); if (w.length > 1 || /\d/.test(o.name)) for (const x of w) { const k = x.toLowerCase(); (parts.get(k) || parts.set(k, []).get(k)).push(o); } }
+		for (const [k, objs] of parts) if (!things.some(o => o.key === k) && !/^(red|blue|green|yellow|big|small|open|shut|closed|left|right|up|down|top|full|empty|lit|was|new|old|on|off|the|has|with)$/.test(k)) word(k, objs, 2);
+		const me = [...m.players];
+		const mentions = t => {
+			const found = [];
+			for (const w of words) for (const x of t.matchAll(w.re)) found.push({ at: x.index, end: x.index + x[0].length, objs: w.objs, name: w.name, k: w.k });
+			for (const x of t.matchAll(/\b(you|i|me|we|the player|nobody|yourself|myself)\b/gi)) found.push({ at: x.index, end: x.index + x[0].length, objs: me, name: x[0], me: true, k: 1 });
+			found.sort((a, b) => a.at - b.at || b.end - b.at - (a.end - a.at) || b.k - a.k);
+			const keep = [];
+			for (const f of found) if (!keep.length || f.at >= keep[keep.length - 1].end) { f.me = f.me || f.objs.length > 0 && f.objs.every(o => m.players.has(o)); keep.push(f); }
+			return keep;
+		};
+		const usesX = m.rules.some(r => !r.special && r.lhs.flat(2).some(x => x.dir === 'action'));
+		const read = (text, line, rules) => {
+			const whole = text.toLowerCase(), pressed = PRESSX.test(whole);
+			let subject = null;
+			for (const s of text.split(/[.!?;:]+/)) {
+				if (!s.trim()) continue;
+				const bits = s.replace(/\b(left|right|up|down) and (left|right|up|down)\b/gi, '$1 or $2').split(/,|\b(?:and|but|then|so|while|because|where|before|after)\b/i);
+				let trigger = null;
+				if (/\b(against|one[- ]way|the wrong way|(this|that) way only)\b/i.test(s) && NOTDO.test(s.toLowerCase())) continue; // depends on the way you come from
+				for (const bit of bits) {
+					const cut = bit.search(/\b(when|if|whenever|once|every time|each time|as soon as|by)\b/i), after = cut >= 0 ? bit.slice(cut) : '';
+					const t = cut === 0 ? bit : cut > 0 ? bit.slice(0, cut) : bit;
+					const l = t.toLowerCase(), M = mentions(t);
+					if (cut === 0) { trigger = { text: l, M }; if (!/\b(it|you|they|the)\b.*\b(it|they|the)\b/.test(l)) { const f = M.find(x => !x.me); if (f) subject = f; continue; } }
+					const wide = after ? { text: after.toLowerCase(), M: mentions(after) } : trigger;
+					const flee = AVOID.exec(l);
+					if (flee) { const x = M.find(q => !q.me); if (x && (x.at >= flee.index || /reach/.test(flee[0]))) { add({ act: 'restart', what: x.objs, soft: true }, 0.6); subject = x; } continue; }
+					const no = NOTDO.test(l);
+					const along = /\bonly (ever )?(\w+ )?(\w+ )?(along|on|over|inside|in)\b/.exec(l) || /\b(can'?t|never|won'?t|doesn'?t|don'?t) (leave|come off|go off|get off|roll off)\b/.exec(l) || /\b(stays?|kept|stuck) (on|in|inside)\b/.exec(l);
+					if (along) { const a = M.filter(x => x.end <= along.index && !x.me).pop() || (/\b(it|they)\b/.test(l.slice(0, along.index)) ? subject : null), b = M.find(x => x.at >= along.index && !x.me); if (a && b && a.objs !== b.objs) { add({ act: 'confine', what: a.objs, by: b.objs }, 0.8); subject = a; } if (along[0].startsWith('only') || a) continue; }
+					let hit = null;
+					for (const [act, re] of ACTS) { const x = re.exec(l); if (x && (!hit || act === 'restart' && !no)) { hit = { act, at: x.index, end: x.index + x[0].length, word: x[0] }; if (act !== 'gone') break; } }
+					const nouns = M.filter(x => !hit || x.end <= hit.at || x.at >= hit.at + 1);
+					if (!hit) { const f = nouns.filter(x => !x.me); if (f.length) subject = f[0]; if (/\b(solid|like a wall)\b/.test(l) && f.length && !no) add({ act: 'block', who: me, what: f[0].objs }, 0.8); continue; }
+					// "dough in the oven": it is the dough that does it
+					let before = nouns.filter((x, i, all) => x.end <= hit.at && !(i && /\b(in|on|onto|into|next to|beside|under|over|near|of|with|from|by|against)( the| a| an| your| its)?\s*$/.test(l.slice(0, x.at)))).pop() || (/\b(it|they|them|which|that)\b/.test(l.slice(0, hit.at)) || hit.at < 2 && /s$/.test(hit.word.split(' ')[0]) ? subject && Object.assign({}, subject, { carried: true }) : null);
+					const PREP = /\b(behind|in|on|onto|under|to|from|with|at|near|beside|next|until|for|off|over|by|through|without)\b/, NEAR0 = nouns.find(x => x.at >= hit.end), NEAR = NEAR0 && subject && /^\s*(it|them)\b/.test(l.slice(hit.end, NEAR0.at)) ? null : NEAR0; // "shove it into the dump"
+					const next = (NEAR && !(hit.act === 'gone' && PREP.test(l.slice(hit.end, NEAR.at)) && !/\bup$/.test(hit.word) && !/\b(of|the)\b.*\bof\b/.test(l)) ? NEAR : null) || (/\b(it|them)\b/.test(l.slice(hit.end)) ? subject : null), second = nouns.filter(x => x.at >= hit.end)[1] || null;
+					const passive = /\b(gets?|is|are|be|been|get|being)\s+(\w+\s+)?$/.test(l.slice(0, hit.at)) || /\b(\w+ed|eaten|broken|taken)\b/.test(hit.word) && !next;
+					const f = nouns.filter(x => !x.me); if (f.length) subject = f[0];
+					const at = { with: (wide ? wide.M : []).concat(M), blind: !!wide && !wide.M.some(q => !q.me) && !/every (time|step|turn|move)|each (time|step|turn|move)|\b(walk|step|move|bump|press|push|touch)/.test(wide.text), all: wide ? /\b(every|all|no more|none|last|both)\b/.test(wide.text) : false, press: pressed, touch: !pressed && /\b(walk(s|ing)?|bump(s|ing)?|run(s|ning)?|touch(es|ing)?) (in)?to\b|\btouch(es|ing)?\b|\bwalk(s|ing)? against\b/.test(s.toLowerCase()), said: s.trim(), line, rules };
+					const go = p => add(Object.assign(p, at), 0.8);
+					function add(p, k) { p.sure = k; p.line = p.line || line; p.rules = p.rules || rules; p.said = p.said || s.trim(); p.with = p.with || []; p.press = pressed; out.push(p); }
+					if (no) {
+						// somebody can't go somewhere
+						const who = before || (/\bnobody\b/.test(l) ? { objs: me } : null);
+						if (who && next && /\b(walk|go|pass|get|move|cross|enter|leave|climb|swim|step|push|roll|fly|drive|run|squeeze)\b/.test(l) && !wide && !/\b(until|without|unless|first|yet|again|only|back|all|off|see|leave|out of)\b/.test(l) && who.objs !== next.objs)
+							go({ act: 'block', who: who.objs, what: next.objs });
+						continue;
+					}
+					if (hit.act === 'restart') { const x = before && !before.me ? before : next && !next.me ? next : wide && wide.M.find(q => !q.me); if (x && !x.me) go({ act: 'restart', what: x.objs }); }
+					else if (hit.act === 'gone') {
+						const x = passive || !next && before && /\b(melt|pop|vanish|disappear|burn|break|open|go|goes|gone|explode)/.test(hit.word) ? before : next && !next.me ? next : !next && before && !before.me && /open|melt|pop|vanish|disappear|gone|away/.test(hit.word) ? before : null;
+						const by = x === before ? next : before;
+						if (x && x.carried && /open/.test(hit.word)) continue;
+						if (x && !x.me) go({ act: 'gone', what: x.objs, by: by ? by.objs : null, open: /open|unlock/.test(hit.word), exact: x.k > 2 && !x.carried, any: x.k < 3 });
+					}
+					else if (hit.act === 'become') { const x = before, y = next; if (x && y && x.objs !== y.objs && (!y.me || x.me) && !y.objs.every(o => x.objs.includes(o))) { if (!/make/.test(hit.word)) go({ act: 'become', what: x.objs, to: y.objs }); } }
+					else if (hit.act === 'swap') { const x = [before, next].find(q => q && !q.me); if (x) go({ act: 'swap', what: x.objs }); }
+					else {
+						// something moves
+						const dir = [['down', /\b(down(wards?)?)\b/], ['up', /\b(up(wards?)?)\b/], ['left', /\b(to the |goes |go |moves? )?left\b/], ['right', /\b(to the |goes |go |moves? )?right(?! (next|away|after|there|behind|beside|by|in|on|at|now))\b/]].filter(x => x[1].test(l)).map(x => x[0]);
+						const far = /\b(until|all the way|keeps?|as far as|shoots? off|forever|non-?stop|by itself|by themselves|on (its|their) own)\b/.test(s.toLowerCase()), one = /\b(one|a|1|single) (more )?(square|step|space|tile|cell|closer|further)\b/.test(s.toLowerCase());
+						const rel = /\bopposite\b/.test(l) ? 'opposite' : /\b(closer|towards?|nearer) ?(to )?(you|me|the player)?/.test(l) && /(closer|towards?|nearer)/.test(l) ? 'toward' : /\b(further|farther) (away)?|away from (you|me)\b/.test(l) ? 'away' : /\bsame (way|direction)\b/.test(l) ? 'same' : null;
+						let x = hit.act === 'push' || hit.act === 'pull' && !/follow|trail|come/.test(hit.word) ? passive ? before : next && !next.me ? next : before && !before.me && !/push|shov|nudg|kick|knock/.test(hit.word) ? before : null : before && !before.me ? before : next && !next.me && /blow|push|carr/.test(hit.word) ? next : null;
+						if (!x || x.me) continue;
+						const p = { what: x.objs, exact: x.k > 2, far, one: one && !far, dir: dir.length === 1 ? dir[0] : null, rel };
+						const axis = !p.rel && (/\b(sideways|side to side|horizontal(ly)?|left (and|or) right|right (and|or) left|left\/right)\b/.test(s.toLowerCase()) ? 'h' : /\b(vertical(ly)?|up (and|or) down|down (and|or) up|up\/down)\b/.test(s.toLowerCase()) ? 'v' : null);
+						if (axis) { p.act = 'axis'; p.axis = axis; p.dir = null; go(p); continue; }
+						if (hit.act === 'fall' || hit.act === 'rise') { p.act = 'drift'; p.dir = hit.act === 'fall' ? 'down' : 'up'; if (/\b(in|into|through|down) (a|the|any) (hole|pit|water|gap)/.test(l)) continue; go(p); }
+						else if (hit.act === 'push') { if (/^(go|roll)/.test(hit.word) && !next) continue; p.act = before && !before.me && !passive && before !== x ? 'drift' : 'push'; if (p.act === 'drift' && !p.dir) continue; go(p); }
+						else if (hit.act === 'pull') { p.act = 'pull'; go(p); }
+						else if (hit.act === 'go') { if (p.dir) { p.act = 'drift'; go(p); } else if (rel) { p.act = 'rel'; go(p); } else if (far) { p.act = 'far'; go(p); } }
+						else if (hit.act === 'spread') { p.act = 'spread'; go(p); }
+					}
+				}
+			}
+		};
+		// notes speak about the rules they stand by; messages about the whole game
+		const seen = new Set(), rs = m.rules.filter(r => !r.special);
+		let last = null;
+		for (const r of rs) {
+			const n = m.noteFor(r.line);
+			if (n) { if (!seen.has(n)) { seen.add(n); last = { text: n, line: r.line, rules: [r.line] }; read(n, r.line, last.rules); } }
+			else if (last && last.end === r.line - 1) last.rules.push(r.line);
+			else last = null;
+			if (last) last.end = r.line;
+		}
+		// a note with no rule under it: the rule may never have been written
+		const near = new Set(), end = m.sectionLine.winconditions || m.raw.length;
+		for (const r of rs) { near.add(r.line); for (let i = r.line - 1; i > 0 && m.notesAt[i - 1] !== undefined && !/->/.test(m.raw[i - 1]) && (m.notesAt[i - 1] || !m.raw[i - 1].trim()); i--) if (m.notesAt[i - 1] && seen.has(m.noteFor(r.line))) near.add(i); }
+		if (m.sectionLine.rules) for (let i = m.sectionLine.rules; i < end - 1; i++) if (m.notesAt[i] && !/->/.test(m.raw[i]) && !near.has(i + 1)) read(m.notesAt[i], i + 1, []);
+		for (const t of m.levelTalk) read(t.text, null, []);
+		const top = m.notesAt.slice(0, (m.sectionLine.objects || 1) - 1).filter(Boolean).join(' . ');
+		if (top) read(top, null, []);
+		if (!usesX) for (const p of out) p.press = false;
+		// once is enough
+		const key = p => [p.act, p.what.map(o => o.key), (p.to || []).map(o => o.key), (p.who || []).map(o => o.key), p.dir, p.rel, p.press].join('/');
+		const had = new Set();
+		m.promises = out.filter(p => { const k = key(p); if (had.has(k)) return false; had.add(k); return p.what.length && p.what.length <= 8 && !(p.who && p.who.some(o => p.what.includes(o))); }).slice(0, 14);
+		m.promises.forEach((p, i) => { p.id = i; });
+		return m.promises;
+	}
+
+	// The scenes a promise is tried on: the levels as they start, with the things it is
+	// about put next to each other. Kept as names, so that any version of the game can play them.
+	function scenesFor(m, p, starts) {
+		const out = [], MOST = 64, D = [[0, -1], [-1, 0], [0, 1], [1, 0]]; // up, left, down, right, as the engine counts
+		const layer = o => o.layer, same = (a, b) => a.layer === b.layer;
+		const others = ['gone', 'become', 'restart', 'drift', 'far', 'rel'].includes(p.act) ? [...new Set([...(p.by || []), ...p.with.filter(x => !x.me).flatMap(x => x.objs)])].filter(o => !m.players.has(o) && !p.what.includes(o) && !(p.to || []).includes(o)).slice(0, 4) : [];
+		for (const s of starts) {
+			const { w, h } = s, at = (x, y) => y * w + x, inside = (x, y) => x >= 0 && y >= 0 && x < w && y < h;
+			const where = o => { const l = []; s.cells.forEach((c, i) => { if (c.includes(o)) l.push(i); }); return l; };
+			const pc = s.cells.findIndex(c => c.some(o => m.players.has(o)));
+			if (pc < 0) continue;
+			const P = s.cells[pc].find(o => m.players.has(o)), body = [P];
+			const without = (cells, o, i) => { const c = cells.slice(); c[i] = c[i].filter(x => x !== o); return c; };
+			const put = (cells, o, i) => { if (cells[i].some(x => same(x, o) && !m.floor.has(x))) return null; const c = cells.slice(); c[i] = c[i].concat(o); return c; };
+			const add = (cells, key, more) => { if (cells && out.length < MOST * 3) out.push(Object.assign({ w, h, cells, key }, more)); };
+			const subjects = p.act === 'block' ? p.who : [P];
+			for (const X of p.what) {
+				let spots = where(X), base = s.cells;
+				if (!spots.length) {
+					// not drawn yet: put one on a free square
+					const free = s.cells.findIndex((c, i) => { const x = i % w, y = (i - x) / w; return x > 1 && y > 1 && x < w - 2 && y < h - 2 && c.every(o => m.floor.has(o)); });
+					const spot = free >= 0 ? free : s.cells.findIndex((c, i) => i !== pc && !c.some(o => o === m.wall || same(o, X)) && (() => { const x = i % w; return x > 1 && x < w - 2; })());
+					if (spot < 0) continue;
+					base = put(s.cells, X, spot); if (!base) continue; spots = [spot];
+				}
+				let mine = 0;
+				for (const t of spots.slice(0, 4)) {
+					const x = t % w, y = (t - x) / w;
+					if (['drift', 'spread', 'far', 'rel', 'gone', 'become'].includes(p.act)) for (const k of p.act === 'gone' || p.act === 'become' ? [3, 1, 4] : [0, 1, 2, 3, 4]) add(base, k, { t, X });
+					if ((p.act === 'drift' || p.act === 'far') && t === spots[0]) { // with room to go
+						const bare = i => base[i].every(o => m.floor.has(o)), lift = without(base, X, t);
+						for (const [dx, dy] of p.dir ? [D[{ up: 0, left: 1, down: 2, right: 3 }[p.dir]]] : D) {
+							const i = base.findIndex((c, i) => { const a = i % w, b = (i - a) / w; return [0, 1, 2].every(n => inside(a + n * dx, b + n * dy) && bare(at(a + n * dx, b + n * dy))) && Math.abs(i - pc) > 1 && Math.abs(i - pc) !== w; });
+							if (i >= 0) for (const k of [3, 1, 4]) add(put(lift, X, i), k, { t: i, X });
+						}
+						for (const Z of others) for (const z of where(Z).slice(0, 2)) D.forEach(([dx, dy]) => { const a = z % w + 2 * dx, b = (z - z % w) / w + 2 * dy; if (inside(a, b) && bare(at(a, b)) && bare(at(a - dx, b - dy))) for (const k of [3, 1]) add(put(lift, X, at(a, b)), k, { t: at(a, b), X }); });
+					}
+					if (p.act === 'confine') D.forEach(([dx, dy], k) => {
+						// on the edge of the track, pushed off it
+						for (const z of s.cells.map((c, i) => c.some(o => p.by.includes(o)) ? i : -1).filter(i => i >= 0)) {
+							const a = z % w, b = (z - a) / w; if (mine > 14 || !inside(a + dx, b + dy) || !inside(a - dx, b - dy)) continue;
+							const n = at(a + dx, b + dy); if (s.cells[n].some(o => !m.floor.has(o))) continue;
+							const c = put(z === t ? base : without(base, X, t), X, z), d = z === t ? base : c, e = d && put(without(d, P, pc), P, at(a - dx, b - dy));
+							if (e) { add(e, k, { t: z, X, near: true, to: n }); mine++; }
+						}
+					});
+					if (p.act === 'confine') continue;
+					if (!same(P, X)) { const on = put(without(base, P, pc), P, t); for (const k of [0, 1, 2, 3, 4]) add(on, k, { t, X, met: true, on: true }); }
+					D.forEach(([dx, dy], k) => {
+						// the player on one side, walking (or pressing X) towards it; and away from it
+						const from = at(x - dx, y - dy), to = inside(x + dx, y + dy) ? at(x + dx, y + dy) : -1;
+						if (!inside(x - dx, y - dy) || mine > 14) return;
+						const who = p.act === 'block' && !subjects.includes(P) ? subjects.find(o => where(o).length) || subjects[0] : null;
+						if (who) {
+							// something pushed against it
+							if (!inside(x - 2 * dx, y - 2 * dy)) return;
+							let c = where(who).length ? without(base, who, where(who)[0]) : base;
+							c = put(c, who, from); c = c && put(without(c, P, pc), P, at(x - 2 * dx, y - 2 * dy));
+							add(c, k, { t, X, who }); mine++;
+							return;
+						}
+						const c = from === pc ? base : put(without(base, P, pc), P, from);
+						if (!c) return;
+						mine++;
+						add(c, k, { t, X, near: true, to, from });
+						add(c, 4, { t, X, near: true, to, from });
+						if (p.act === 'pull') add(c, (k + 2) % 4, { t, X, near: true, back: true, from });
+						if (p.act === 'rel' && inside(x - 2 * dx, y - 2 * dy)) { const f = at(x - 2 * dx, y - 2 * dy), z = put(without(base, P, pc), P, f); if (z && base[from].every(o => m.floor.has(o) || !same(o, X))) add(z, 4, { t, X, from: f, to }); }
+					});
+					// what it meets, on the same square, or next to it with the player behind it
+					for (const Z of others) {
+						const zs = where(Z), src = zs.length ? without(base, Z, zs[0]) : base;
+						if (zs.length) for (const [k, [dx, dy]] of D.entries()) { const a = zs[0] % w - dx, b = (zs[0] - zs[0] % w) / w - dy; if (inside(a, b)) { const c = put(without(base, P, pc), P, at(a, b)); add(c, k, { t, X, met: true, byZ: true }); add(c, 4, { t, X, met: true, byZ: true }); } }
+						if (p.all) { const none = base.map(c => c.filter(o => o !== Z)); D.forEach(([dx, dy], k) => { if (inside(x - dx, y - dy)) add(put(without(none, P, pc), P, at(x - dx, y - dy)), k, { t, X, near: true, met: true, from: at(x - dx, y - dy), to: -1 }); }); }
+						if (!same(Z, X)) for (const k of [0, 4, 3]) add(put(src, Z, t), k, { t, X, met: true });
+						D.slice(1, 4).forEach(([dx, dy], k) => {
+							if (!inside(x - dx, y - dy) || !inside(x - 2 * dx, y - 2 * dy)) return;
+							const a = put(src, Z, at(x - dx, y - dy)); if (!a) return;
+							add(a, 4, { t, X, met: true });
+							const b = put(without(a, P, pc), P, at(x - 2 * dx, y - 2 * dy)); add(b, k + 1, { t, X, met: true });
+						});
+						if (zs.length) { // and the other way about: X pushed onto Z
+							const z = zs[0], zx = z % w, zy = (z - zx) / w;
+							D.forEach(([dx, dy], k) => {
+								if (!inside(zx - dx, zy - dy) || !inside(zx - 2 * dx, zy - 2 * dy)) return;
+								const f = at(zx - dx, zy - dy), a = put(without(base, X, t), X, f), b = a && put(without(a, P, pc), P, at(zx - 2 * dx, zy - 2 * dy));
+								add(b, k, { t: f, X, met: true });
+							});
+							const on = !same(X, Z) && put(without(base, X, t), X, z); if (on) add(on, 4, { t: z, X, met: true }); if (on) add(on, 0, { t: z, X, met: true });
+						}
+					}
+				}
+			}
+		}
+		// a fair choice from all of them
+		if (out.length <= MOST) return out;
+		const step = out.length / MOST;
+		return Array.from({ length: MOST }, (_, i) => out[Math.floor(i * step)]);
+	}
+	// Positions to start from: how the levels begin.
+	function startsOf(m, sim) {
+		const maps = m.maps.filter(l => l.rows.length > 1).slice(0, 3);
+		if (sim && sim.opening) try { const out = maps.map(l => sim.opening(m.maps.indexOf(l), m.maps.length)).filter(s => s && s.w * s.h <= 600).map(s => ({ w: s.w, h: s.h, cells: s.cells.map(c => c.map(o => m.objectMap.get(o.key)).filter(Boolean)) })); if (out.length) return out; } catch (e) { /* as drawn, then */ }
+		return m.maps.filter(l => l.rows.length > 1).slice(0, 3).map(l => {
+			const w = Math.max(...l.rows.map(r => r.length)), h = l.rows.length, cells = [];
+			for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const g = m.glyph(l.rows[y][x] || '.'); cells.push(g ? (g.op === 'and' || g.objs.length === 1 ? g.objs : [g.objs[0]]) : []); }
+			return { w, h, cells };
+		}).filter(s => s.w * s.h <= 600);
+	}
+	// Does this version of the game keep the promise? true, false, or null for can't tell.
+	function keepsPromise(m, sim, p) {
+		if (!p.scenes) p.scenes = scenesFor(m, p, m.starts = m.starts || startsOf(m, sim));
+		const S = p.scenes, D = [[0, -1], [-1, 0], [0, 1], [1, 0]], WAY = { up: 0, left: 1, down: 2, right: 3 };
+		if (!S.length) return null;
+		const P = [...m.players], members = new Map(p.what.map(o => [o, { yes: 0, no: 0 }]));
+		const meDir = p.press && !['drift', 'spread'].includes(p.act);
+		for (const s of S) {
+			const e = members.get(s.X);
+			if (meDir && p.act !== 'block' && s.key !== 4) { if (s.near) { const a = sim.play(s); if (a && outcome(s, a) === true) e.walks = (e.walks || 0) + 1; } continue; }
+			const a = sim.play(s);
+			if (!a) continue;
+			const r = outcome(s, a);
+			if (r === true) e.yes++; else if (r === false) e.no++; else if (r === 'still') e.still = (e.still || 0) + 1;
+		}
+		let sum = null, tried = 0;
+		for (const [o, e] of members) {
+			if (!e.yes && !e.no && !e.still) continue;
+			if (p.act === 'confine' && !e.no && !e.yes) continue;
+			tried++;
+			const good = ['block', 'drift', 'axis'].includes(p.act) || p.rel ? e.yes > 0 && !e.no : p.act === 'far' && p.touch ? e.yes > e.no : e.yes > 0;
+			if (p.any && e.yes) { sum = true; break; }
+			if (p.act === 'block' || p.act === 'confine' ? e.no > 0 : !good) sum = false; else if (sum === null) sum = true;
+		}
+		return tried ? sum : null;
+
+		function outcome(s, a) {
+			const { t, X, w, h } = s, x = t % w, y = (t - x) / w, here = a.has(t, X);
+			const lostIt = () => !here && a.count(X) < s.cells.reduce((n, c) => n + c.includes(X), 0);
+			const moved = () => { // where it went, in squares
+				if (here) return [0, 0];
+				for (let n = 1; n < Math.max(w, h); n++) for (const [dx, dy] of D) { const i = x + dx * n, j = y + dy * n; if (i < 0 || j < 0 || i >= w || j >= h) continue; const q = j * w + i; if (a.has(q, X) && !s.cells[q].includes(X)) return [dx * n, dy * n]; }
+				return null;
+			};
+			const gone = () => lostIt() ? 'still' : null;
+			const pushed = () => s.key < 4 && s.cells.some((c, i) => c.some(o => m.players.has(o)) && (() => { const a = i % w, b = (i - a) / w; const [dx, dy] = D[s.key]; return [-1, 1, 2].some(n => a + n * dx === x && b + n * dy === y); })());
+			const free = (i, j) => i >= 0 && j >= 0 && i < w && j < h && !s.cells[j * w + i].some(o => o.layer === X.layer && !m.floor.has(o));
+			switch (p.act) {
+			case 'gone': if (a.restart) return null; return a.count(X) < s.cells.reduce((n, c) => n + c.includes(X), 0);
+			case 'confine': if (a.restart || a.cancel) return true; return a.has(s.to, X) ? false : true;
+			case 'become': return a.restart ? null : a.count(X) < s.cells.reduce((n, c) => n + c.includes(X), 0) && p.to.some(o => a.count(o) > s.cells.reduce((n, c) => n + c.includes(o), 0));
+			case 'restart': return !!s.near && s.key !== 4 && (a.restart || !P.some(o => a.count(o))) ? true : s.near ? false : a.restart || !P.some(o => a.count(o)) ? true : null;
+			case 'block': {
+				const who = s.who || null;
+				if (s.key === 4) return null;
+				if (who) return a.has(t, who) ? false : true;
+				return s.near ? !P.some(o => a.has(t, o)) : null;
+			}
+			case 'axis': { if (!s.near || s.key === 4 && !p.press || s.to < 0) return null; const [dx, dy] = D[s.key === 4 ? wayOf(s) : s.key], v = moved(), along = p.axis === 'h' ? dx : dy; if (!v || !free(x + dx, y + dy)) return null; if (along) return v[0] || v[1] ? true : 'still'; return v[0] || v[1] ? false : null; }
+			case 'push': { if (!s.near || s.key === 4 && !p.press || s.to < 0) return null; const [dx, dy] = D[s.key === 4 ? wayOf(s) : s.key]; if (!free(x + dx, y + dy)) return null; const v = moved(); return !!v && Math.sign(v[0]) === dx && Math.sign(v[1]) === dy && (!p.one || Math.abs(v[0] + v[1]) === 1) && (!p.far || !free(x + 2 * dx, y + 2 * dy) || Math.abs(v[0] + v[1]) > 1); }
+			case 'pull': { if (!s.back) return null; const [dx, dy] = D[s.key], fx = s.from % w, fy = (s.from - fx) / w; if (!free(fx + dx, fy + dy)) return null; const v = moved(); return !!v && v[0] === dx && v[1] === dy; }
+			case 'drift': { if (s.near || pushed()) return null; const [dx, dy] = D[WAY[p.dir]], v = moved(); if (!v) return gone(); if (!v[0] && !v[1]) return free(x + dx, y + dy) && s.cells[(y + dy) * w + x + dx].every(o => m.floor.has(o)) ? 'still' : null; if (Math.sign(v[0]) !== dx || Math.sign(v[1]) !== dy) return false; return p.far && free(x + 2 * dx, y + 2 * dy) && Math.abs(v[0] + v[1]) < 2 ? false : p.one && !p.far && Math.abs(v[0] + v[1]) > 1 ? false : true; }
+			case 'far': { if (p.dir && pushed()) return null; const v = moved(); if (!v) return gone(); if (!v[0] && !v[1]) return p.touch && s.near && s.key === D.findIndex(([i, j]) => s.from === (y - j) * w + x - i) && free(x + D[s.key][0], y + D[s.key][1]) ? false : null; const dx = Math.sign(v[0]), dy = Math.sign(v[1]), n = Math.abs(v[0] + v[1]); return n > 1 ? true : free(x + 2 * dx, y + 2 * dy) ? false : null; }
+			case 'rel': {
+				const v = moved(); if (!v) return gone();
+				if (p.rel === 'opposite' || p.rel === 'same') { if (s.key === 4) return null; const k = p.rel === 'same' ? 1 : -1, [dx, dy] = D[s.key]; if (!free(x + k * dx, y + k * dy)) return null; return Math.sign(v[0]) === k * dx && Math.sign(v[1]) === k * dy; }
+				if (s.from === undefined) return null;
+				const fx = s.from % w, fy = (s.from - fx) / w, k = p.rel === 'toward' ? -1 : 1, dx = k * Math.sign(x - fx), dy = k * Math.sign(y - fy);
+				if (!free(x + dx, y + dy) || (x + dx === fx && y + dy === fy)) return null;
+				return Math.sign(v[0]) === dx && Math.sign(v[1]) === dy && (!p.one || Math.abs(v[0] + v[1]) === 1);
+			}
+			case 'spread': return a.count(X) > s.cells.reduce((n, c) => n + c.includes(X), 0);
+			case 'swap': if (!s.near || s.key === 4) return null; return P.some(o => a.has(t, o)) && a.has(s.from, X);
+			}
+			return null;
+		}
+		function wayOf(s) { const { w, t, from } = s, d = t - from; return d === 1 ? 3 : d === -1 ? 1 : d === w ? 2 : 0; }
+	}
+	// How well does this version keep what was promised? A list, one answer for each promise.
+	function promisesKept(m, v) {
+		if (v.kept) return v.kept;
+		const list = readPromises(m);
+		if (!v.sim || !v.sim.play) return null;
+		return v.kept = list.map(p => { try { const k = keepsPromise(m, v.sim, p); return k === false && p.blind ? null : k; } catch (e) { if (/stopped/.test(e.message)) return null; throw e; } });
+	}
+
+	// Every small change near a rule that could make a promise come true. cost: how far-fetched.
+	function changesFor(m, p) {
+		const out = [], raw = m.raw, seen = new Set([raw.join('\n')]), D4 = ['up', 'down', 'left', 'right'];
+		const objsOf = n => (m.meaning(n) || { objs: [] }).objs, isMe = n => isPlayerName(m, n);
+		const about = new Set([...p.what, ...(p.to || []), ...(p.by || []), ...(p.who || []), ...p.with.flatMap(x => x.objs)]);
+		const real = m.rules.filter(r => !r.special && r.line);
+		const speaks = r => r.names.some(x => objsOf(x.name).some(o => p.what.includes(o)));
+		let near = p.rules.length ? real.filter(r => p.rules.includes(r.line)) : real.filter(speaks);
+		if (!near.length && real.length <= 4) near = real;
+		const rest = real.filter(r => !near.includes(r) && speaks(r)).slice(0, 4);
+		const groups = [...m.legendMap.values()].filter(e => e.key.length > 1 && !e.alias && e.op !== 'and');
+		const me = (() => { const n = new Map(); for (const r of real) for (const x of r.names) if (isMe(x.name)) n.set(x.name, (n.get(x.name) || 0) + 1); return [...n].sort((a, b) => b[1] - a[1]).map(x => x[0])[0] || (m.players.size === 1 ? [...m.players][0].name : 'Player'); })();
+		const pool = [...new Set([...about].filter(o => !m.players.has(o)).map(o => o.name).concat(groups.filter(e => objsOf(e.shown).some(o => about.has(o) && !m.players.has(o))).map(e => e.shown)))].slice(0, 7);
+		const exact = n => about.size && objsOf(n).some(o => about.has(o));
+		const write = (r, c) => { const t = raw[r.line - 1], tail = (t.match(/\s*(\/\/.*|\([^()]*\))\s*$/) || [''])[0]; return t.match(/^\s*/)[0] + ruleText(c) + (/->/.test(tail) ? '' : tail); };
+		const put = (kind, cost, line, lines, title, text, more) => { const k = lines.join('\n'); if (seen.has(k)) return; seen.add(k); out.push(Object.assign({ kind, cost, line, lines, title, text }, more)); };
+		for (const r of near.concat(rest)) {
+			const far = near.includes(r) ? 0 : 0.35;
+			const edit = (kind, cost, change, title, text) => { const c = copyRule(r); if (change(c) === false) return; c.late = c.prefix.includes('late'); const t = write(r, c); if (t.replace(/\s+/g, ' ') === raw[r.line - 1].replace(/\s+/g, ' ')) return; put(kind, cost + far, r.line, raw.map((q, i) => i === r.line - 1 ? t : q), title, text + ' Write:  ' + ruleText(c)); };
+			const motion = ['push', 'pull', 'drift', 'far', 'rel'].includes(p.act);
+			const cells = [];
+			for (const side of ['lhs', 'rhs']) r[side].forEach((row, g) => row.forEach((cell, c) => cell.forEach((x, k) => { if (x.name !== '...') cells.push({ side, g, c, k, x }); })));
+			const at = (c, q) => c[q.side][q.g][q.c][q.k], twin = q => cells.find(z => z.side !== q.side && z.g === q.g && z.c === q.c && m.low(z.x.name) === m.low(q.x.name) && z.x.dir !== 'no');
+			const moving = cells.some(q => q.x.dir && !['no', 'stationary'].includes(q.x.dir)), two = r.lhs.length === 1 && r.lhs[0].length === 2 && r.rhs.length === 1 && r.rhs[0].length === 2;
+			const cmds = r.commands.map(c => c[0]);
+			// how it starts
+			for (const q of cells) if (q.side === 'lhs' && isMe(q.x.name) && q.x.dir !== 'no') {
+				const n = q.x.name, both = d => c => { at(c, q).dir = d; const t = twin(q); if (t && t.x.dir) at(c, t).dir = d; };
+				if (q.x.dir === 'action') { edit('action-word', 0.9, both('>'), '"action" means the X key', 'The rule on this line waits for the X key ("action ' + n + '"), so walking there does nothing. "> ' + n + '" means the player is walking.'); edit('action-word', 0.95, c => { at(c, q).dir = '>'; c.rhs.flat(2).forEach(x => { if (isMe(x.name) && (!x.dir || x.dir === 'action')) x.dir = '>'; }); }, '"action" means the X key', 'The rule on this line waits for the X key ("action ' + n + '"), so walking there does nothing. "> ' + n + '" means the player is walking.'); }
+				else if (p.press) { edit('action-word', 0.8, both('action'), 'This rule doesn\'t wait for the X key', 'Nothing in the rule asks for the X key. In a rule, the X key is called action.'); }
+				if (!q.x.dir && !r.late) edit('no-arrow-left', 1, c => { at(c, q).dir = '>'; }, 'This rule doesn\'t wait for the player to walk', 'There is no arrow in front of ' + n + ' on the left side, so the rule doesn\'t ask which way the player walks.');
+				if (['>', '<'].includes(q.x.dir)) edit('arrow-wrong', 1, c => { const d = q.x.dir === '>' ? '<' : '>'; c.lhs.concat(c.rhs).flat(2).forEach(x => { if (x.dir === q.x.dir) x.dir = d; }); }, 'The arrows point the wrong way', '"' + q.x.dir + '" means walking ' + (q.x.dir === '>' ? 'towards the next square, "<" means walking away from it.' : 'away from the next square, ">" means walking towards it.'));
+			}
+			// arrows
+			for (const q of cells) if (q.x.dir !== 'no' && q.x.dir !== 'action') {
+				const n = q.x.name, side = q.side === 'lhs' ? 'left' : 'right';
+				for (const d of ['>', '<', '^', 'v', '']) if (d !== q.x.dir) {
+					if (r.late && d || q.side === 'lhs' && d && !q.x.dir && !objsOf(n).some(o => m.moved.has(o)) || 'ˆ^v'.includes(d) && d && !p.dir) continue;
+					const kind = !d ? 'arrow-extra' : q.x.dir ? 'arrow-wrong' : q.side === 'rhs' ? 'no-arrow-right' : 'no-arrow-left';
+					edit(kind, (exact(n) ? 0.9 : isMe(n) ? 1.05 : 1.2) + ('^v'.includes(d) && d ? 0.3 : 0), c => { at(c, q).dir = d; },
+						!d ? 'The ' + q.x.dir + ' in front of ' + n + ' is too much' : q.x.dir ? 'The arrow on ' + n + ' points the wrong way' : n + ' has no arrow on the ' + side + ' side',
+						!d ? (q.side === 'lhs' ? 'On the left side, "' + q.x.dir + ' ' + n + '" only fits while ' + n + ' is moving.' : 'On the right side, "' + q.x.dir + ' ' + n + '" gives it another push.') + ' Without the arrow it works.'
+							: q.x.dir ? 'On the ' + side + ' side it says "' + q.x.dir + ' ' + n + '".' : q.side === 'rhs' ? 'Without an arrow on the right side, ' + n + ' stays where it is.' : 'The rule doesn\'t say that ' + n + ' has to be moving.');
+				}
+				if (q.side === 'rhs' && p.dir) for (const d of [p.dir]) if (q.x.dir !== d) edit(q.x.dir ? 'direction-wrong' : 'no-arrow-right', exact(n) ? 1 : 1.3, c => { at(c, q).dir = d; }, n + ' doesn\'t go ' + d, 'The arrows turn with the rule, so they don\'t always mean what they look like. The word ' + d + ' does.');
+			}
+			// words in front
+			const dirs = r.prefix.filter(x => D4.includes(x) || x === 'horizontal' || x === 'vertical');
+			if (p.dir) for (const d of [p.dir]) if (!dirs.includes(d)) edit('direction-wrong', 0.8, c => { c.prefix = c.prefix.filter(x => !dirs.includes(x)).concat(d); }, dirs.length ? 'This rule works in the wrong direction' : 'This rule works in every direction', dirs.length ? 'The word ' + dirs[0] + ' in front makes it work ' + ({ horizontal: 'left and right', vertical: 'up and down' }[dirs[0]] || dirs[0]) + '. It should be ' + d + '.' : 'With no direction in front, a rule works up, down, left and right. Put ' + d + ' in front.');
+			if (p.axis) for (const d of [p.axis === 'h' ? 'horizontal' : 'vertical']) if (!dirs.includes(d)) edit('direction-wrong', 0.7, c => { c.prefix = c.prefix.filter(x => !dirs.includes(x)).concat(d); }, dirs.length ? 'This rule works in the wrong direction' : 'This rule works in every direction', dirs.length ? 'The word ' + dirs[0] + ' in front makes it work ' + ({ horizontal: 'left and right', vertical: 'up and down' }[dirs[0]] || 'only ' + dirs[0]) + '. For ' + (p.axis === 'h' ? 'left and right' : 'up and down') + ' the word is ' + d + '.' : 'With no direction in front, a rule works up, down, left and right. Put ' + d + ' in front.');
+			if (dirs.length && !p.dir) edit('one-direction', 1, c => { c.prefix = c.prefix.filter(x => !dirs.includes(x)); }, 'This rule only works ' + ({ horizontal: 'left and right', vertical: 'up and down' }[dirs[0]] || 'going ' + dirs[0]), 'The word ' + dirs[0] + ' in front limits it. Without that word it works every way.');
+			if (r.late) edit('late-extra', 1, c => { c.prefix = c.prefix.filter(x => x !== 'late'); }, 'This rule may not want "late"', 'A late rule runs after everything has moved, and that is too late here.');
+			else if (!moving) edit('late-missing', 0.8, c => { c.prefix.unshift('late'); }, 'This rule needs the word "late"', 'Rules run before anything has moved. This one is about where things have ended up, so it needs late in front.');
+			// words at the end
+			if (!cmds.includes('again') && (p.far || p.act === 'drift')) edit('again-missing', p.far ? 0.7 : 1.2, c => { c.commands.push(['again']); }, 'This happens only once for each key press', 'A rule runs once per key press, so it goes one step and waits for the next key. The word again at the end makes it carry on by itself.');
+			if (cmds.includes('again') && p.one) edit('again-extra', 0.8, c => { c.commands = c.commands.filter(x => x[0] !== 'again'); }, '"again" makes it keep going', 'The word again at the end makes the rule carry on without a key press.');
+			if (p.act === 'restart') { if (!cmds.includes('restart')) edit('command-wrong', 0.7, c => { c.commands = [['restart']]; c.rhs = []; }, cmds.length ? '"' + cmds[0] + '" doesn\'t begin the level again' : 'Nothing starts the level again', (cmds.length ? 'The rule ends with ' + cmds[0] + '. ' : '') + 'To begin the level again, a rule ends with restart.'); }
+			if (p.act === 'block' && cmds.length && !cmds.includes('cancel')) edit('command-wrong', 0.7, c => { c.commands = [['cancel']]; c.rhs = []; }, '"' + cmds[0] + '" doesn\'t stop the move', 'The rule ends with ' + cmds[0] + '. The word for "don\'t let this move happen" is cancel.');
+			if (p.act !== 'block' && p.act !== 'restart' && (cmds.includes('cancel') || cmds.includes('restart'))) edit('command-extra', 1.1, c => { c.commands = c.commands.filter(x => !['cancel', 'restart'].includes(x[0])); }, '"' + (cmds.includes('cancel') ? 'cancel' : 'restart') + '" takes it all back', 'That word undoes everything the rule does.');
+			// names
+			for (const q of cells) if (!isMe(q.x.name) || q.side === 'lhs' && p.act !== 'block') for (const n of pool) if (m.low(n) !== m.low(q.x.name) && !isMe(n)) {
+				if (isMe(q.x.name) && cells.filter(z => isMe(z.x.name) && z.side === 'lhs').length < 2) continue;
+				const old = q.x.name, said = exact(old), W = said ? 0.5 : 0;
+				if (q.side === 'lhs' || !twin(q)) edit('wrong-object', 1.05 + W, c => { for (const x of c.lhs.concat(c.rhs).flat(2)) if (m.low(x.name) === m.low(old)) x.name = n; }, 'This rule is about ' + old + ', not ' + n, 'It says ' + old + ' where ' + n + ' should be.');
+				edit('wrong-object', 1.15 + W, c => { at(c, q).name = n; }, 'One name in this rule is wrong', 'On the ' + (q.side === 'lhs' ? 'left' : 'right') + ' side it says ' + old + '. That should be ' + n + '.');
+			}
+			// too little, too much
+			for (const q of cells) {
+				const n = q.x.name, t = twin(q);
+				if (q.x.dir === 'no') { edit('no-extra', 1.1, c => { c[q.side][q.g][q.c].splice(q.k, 1); }, 'The "no ' + n + '" stops this rule', 'It only happens where there is no ' + n + '. Take "no ' + n + '" out.'); edit('no-extra', 1.1, c => { at(c, q).dir = ''; }, 'The "no" in front of ' + n + ' turns this rule round', 'With no, the rule happens only where there is no ' + n + '.'); continue; }
+				if (q.side === 'rhs' && t && !isMe(n)) edit('thing-left', exact(n) ? 0.8 : 1.2, c => { c.rhs[q.g][q.c].splice(q.k, 1); }, n + ' is still there afterwards', n + ' is on the right side too, and whatever is on the right side stays. Take it out there.');
+				if (q.side === 'lhs' && !t && r.rhs.length && r.rhs[q.g] && r.rhs[q.g][q.c]) edit(isMe(n) ? 'player-gone' : 'thing-gone', isMe(n) ? 0.9 : 1.1, c => { c.rhs[q.g][q.c].unshift({ dir: q.x.dir === 'stationary' ? '' : q.x.dir, name: n }); }, n + ' disappears in this rule', n + ' is on the left side but not on the right. Whatever isn\'t on the right side is taken away.');
+				if (motion && q.side === 'lhs' && !t && r.rhs.length && r.rhs[q.g] && r.rhs[q.g][q.c] && p.what.some(o => objsOf(n).includes(o))) for (const d of ['>', '<', p.dir]) if (d) edit('thing-gone', 0.95, c => { c.rhs[q.g][q.c].unshift({ dir: d, name: n }); }, n + ' disappears in this rule', n + ' is on the left side but not on the right. Whatever isn\'t on the right side is taken away.');
+				if (q.side === 'rhs' && !t && r.lhs[q.g] && r.lhs[q.g][q.c] && !cells.some(z => z.side === 'lhs' && m.low(z.x.name) === m.low(n) && z.x.dir !== 'no')) edit(isMe(n) ? 'no-player-left' : 'no-thing-left', isMe(n) ? 0.85 : 1.1, c => { c.lhs[q.g][q.c].unshift({ dir: ['>', '<', 'action'].includes(q.x.dir) || !isMe(n) ? q.x.dir : r.late || p.act === 'gone' && r.lhs[q.g].length === 1 ? '' : p.press ? 'action' : '>', name: n }); }, n + ' is missing on the left side', 'The left side doesn\'t mention ' + n + ', so the rule happens without it, and makes a new one.');
+				if (cells.filter(z => z.side === 'lhs').length > 1 && q.side === 'lhs' && !isMe(n)) edit('condition-extra', 1.35, c => { c.lhs[q.g][q.c].splice(q.k, 1); if (t) c.rhs[t.g][t.c].splice(t.k, 1); }, 'This rule also wants ' + n, 'It only happens when ' + n + ' is there. Take it out.');
+			}
+			for (const n of [...pool, ...(cells.some(q => q.side === 'lhs' && isMe(q.x.name)) ? [] : [me])]) if (!cells.some(q => m.low(q.x.name) === m.low(n))) r.lhs.forEach((row, g) => row.forEach((cell, c) => {
+				if (cell.some(x => x.name === '...')) return;
+				const d = isMe(n) ? (r.late || !row[1] ? '' : p.press ? 'action' : '>') : '';
+				edit(isMe(n) ? 'no-player-left' : 'condition-missing', 1.05, e => { e.lhs[g][c].push({ dir: d, name: n }); if (e.rhs[g] && e.rhs[g][c]) e.rhs[g][c].push({ dir: d, name: n }); }, 'This rule never checks for ' + n, n + ' isn\'t in this rule, so the rule doesn\'t wait for it.');
+				if (!isMe(n)) { edit('thing-left', 1.1, e => { e.lhs[g][c].push({ dir: '', name: n }); }, n + ' is missing in this rule', 'The rule is meant to take ' + n + ' away, but ' + n + ' isn\'t on the left side.'); if (r.rhs[g] && r.rhs[g][c]) edit('thing-not-made', 1.1, e => { e.rhs[g][c].push({ dir: '', name: n }); }, 'This rule never makes ' + n, n + ' isn\'t on the right side, so it doesn\'t appear.');
+					edit('condition-missing', 1.2, e => { e.lhs[g][c].push({ dir: 'no', name: n }); }, 'This rule never checks for ' + n, 'It should only happen where there is no ' + n + '.'); }
+			}));
+			// squares
+			if (r.lhs.length === 1 && !r.lhs[0].some(c => c.some(x => x.name === '...')) && r.lhs[0].length === 2 && r.rhs.length <= 1) edit('far-missing', 1, c => { for (const s of ['lhs', 'rhs']) if (c[s].length) c[s][0].splice(1, 0, [{ dir: '...', name: '...' }]); }, 'This only works on the square next door', 'The | means the very next square. For any distance in a straight line, write three dots between them.');
+			if (r.lhs.length === 1 && r.lhs[0].length === 3 && r.lhs[0][1].some(x => x.name === '...')) edit('dots-extra', 1, c => { for (const s of ['lhs', 'rhs']) if (c[s].length) c[s][0].splice(1, 1); }, 'This works from any distance', 'The three dots mean "any number of squares in between".');
+			if (two || r.lhs.length === 1 && r.lhs[0].length === 2 && !r.rhs.length) if (!moving) for (const late of [true, false]) edit('next-to', 1, c => { for (const s of ['lhs', 'rhs']) if (c[s].length) c[s][0] = [c[s][0].flat()]; if (late && !r.late) c.prefix.unshift('late'); }, 'This happens next door, not on the same square', 'The | means the square next door. For things on the same square, put the names together with no | between them.');
+			if (r.lhs.length === 1 && r.lhs[0].length === 1 && r.lhs[0][0].length === 2 && r.rhs.length <= 1) edit('cells-together', 0.95, c => { const L = c.lhs[0][0], k = 1, A = L.slice(0, k), B = L.slice(k); c.lhs[0] = [A, B]; if (c.rhs.length) { const b = new Set(B.map(x => m.low(x.name))); c.rhs[0] = [c.rhs[0][0].filter(x => !b.has(m.low(x.name))), c.rhs[0][0].filter(x => b.has(m.low(x.name)))]; } }, 'These are never on one square', 'With both names together, the rule waits for them to share a square. For next to each other, put a | between them.');
+			if (r.plus) edit('plus-extra', 1.1, c => { c.plus = false; }, 'The + ties two rules together', 'A + joins this rule to the one above, and the two repeat together until nothing changes.');
+			// the rule next door
+			const i = real.indexOf(r);
+			for (const j of [i - 1, i + 1]) { const o = real[j]; if (!o || o.plus || r.plus || o.late !== r.late || (real[Math.max(i, j) + 1] || {}).plus) continue; if (!o.names.some(x => r.names.some(y => m.low(x.name) === m.low(y.name) && !isMe(x.name)))) continue; put('rule-order', 1.15 + far, r.line, raw.map((q, k) => k === r.line - 1 ? raw[o.line - 1] : k === o.line - 1 ? raw[r.line - 1] : q), 'These two rules are in the wrong order', 'Rules run from top to bottom. The ' + (j < i ? 'one above' : 'one below') + ' has to come ' + (j < i ? 'after' : 'before') + ' this one. Swap the two lines.', { related: [o.line] }); }
+			// lists used in it
+			for (const q of cells) { const e = groups.find(e => m.low(e.shown) === m.low(q.x.name)); if (e && !isMe(q.x.name) && !e.names.some(isMe)) for (const o of about) if (!m.players.has(o) && !objsOf(e.shown).includes(o)) put('list-short', 0.95, e.line, raw.map((t, k) => k === e.line - 1 ? t.replace(/\s*(\(.*\)|\/\/.*)?\s*$/, x => ' or ' + o.name + x.replace(/\s+$/, '')) : t), o.name + ' is not in the list ' + e.shown, 'The rule on line ' + r.line + ' is about ' + e.shown + ', and ' + o.name + ' isn\'t one of those. Add it to the list.', { related: [r.line] }); }
+		}
+		// is there a rule for it already? then nothing is missing: at most that rule is wrong
+		const has = (side, o) => side.flat(2).some(x => x.dir !== 'no' && objsOf(x.name).includes(o));
+		const goes = r => p.what.some(o => has(r.lhs, o) && r.rhs.length && !has(r.rhs, o));
+		const stops = r => p.what.some(o => has(r.lhs, o)) && r.lhs.flat(2).some(x => isMe(x.name) && x.dir && x.dir !== 'no') && (r.commands.some(c => c[0] === 'cancel') || r.rhs.length > 0 && r.rhs.flat(2).some(x => isMe(x.name) && !x.dir));
+		const carried = r => p.what.some(o => r.rhs.flat(2).some(x => x.dir && !['no', 'stationary'].includes(x.dir) && objsOf(x.name).includes(o)));
+		const loses = r => r.commands.some(c => c[0] === 'restart') && p.what.concat(p.by || []).some(o => has(r.lhs, o));
+		const done = real.some({ gone: goes, become: goes, push: carried, pull: r => carried(r) || goes(r), restart: loses, block: stops }[p.act] || (() => false));
+		// "mind the statue", about something that only stands there, is no more than a word of advice
+		const stands = p.act === 'restart' && p.what.every(o => !m.moved.has(o) && [...m.players].every(q => q.layer === o.layer)) && !/\b(lose|lost|die|dead|dies|kill\w*|restart|start again|game over|caught|eats?|hurts?|bites?|burns?)\b/i.test(p.said);
+		// what stands in whose way
+		if (p.act === 'block' && !done) for (const who of p.who) for (const o of p.what) if (who.layer !== null && o.layer !== null && who.layer !== o.layer && who.layers.length === 1 && o.layers.length === 1) {
+			const A = m.layers[who.layer], B = m.layers[o.layer];
+			if (!A || !B) continue;
+			const join = raw.slice(); const line = B.names.length === 1 || A.names.length > 1 ? A : B, other = line === A ? B : A, mover = line === A ? o : who;
+			const left = other.names.filter(n => m.low(n) !== mover.key);
+			if (left.length < other.names.length) { join[line.line - 1] = raw[line.line - 1].replace(/\s*$/, ', ' + mover.name); join[other.line - 1] = left.length ? left.join(', ') : null;
+				put('wall-layer', 0.8, other.line, join, who.name + ' can walk through ' + o.name, 'Things only bump into each other when they are on the same line of COLLISIONLAYERS. ' + who.name + ' and ' + o.name + ' are on different lines. Put them on one line.', { related: [line.line] }); }
+		}
+		// a rule that was never written
+		if (!done && !stands && p.rules.length < 2) {
+			const X = p.what.length === 1 ? p.what[0].name : (groups.find(e => { const g = objsOf(e.shown); return g.length === p.what.length && g.every(o => p.what.includes(o)); }) || p.what[0]).shown || p.what[0].name;
+			const o = p.what[0], P0 = [...m.players][0], bump = P0.layer === o.layer, Y = (p.by || p.with.filter(x => !x.me).flatMap(x => x.objs)).filter(q => !m.players.has(q) && !p.what.includes(q))[0];
+			const made = [];
+			const drop = (to) => { if (p.press) made.push('[ action ' + me + ' | ' + X + ' ] -> [ action ' + me + ' | ' + to + ' ]'); else if (Y && p.act !== 'swap') { if (Y.layer !== o.layer) made.push('late [ ' + X + ' ' + Y.name + ' ] -> [ ' + (to ? to + ' ' : '') + Y.name + ' ]'); else made.push('late [ ' + X + ' | ' + Y.name + ' ] -> [ ' + to + ' | ' + Y.name + ' ]'); } if (!p.press && (!Y || p.by)) made.push(bump ? '[ > ' + me + ' | ' + X + ' ] -> [ > ' + me + ' | ' + to + ' ]' : 'late [ ' + me + ' ' + X + ' ] -> [ ' + me + (to ? ' ' + to : '') + ' ]'); };
+			if (p.act === 'gone' && !p.open) drop('');
+			if (p.act === 'gone' && p.open && Y) made.push('[ > ' + me + ' | ' + X + ' ] [ ' + Y.name + ' ] -> [ > ' + me + ' | ] [ ]');
+			if (p.act === 'become' && p.to.length === 1) drop(p.to[0].name);
+			if (p.act === 'push') made.push('[ > ' + me + ' | ' + X + ' ] -> [ > ' + me + ' | > ' + X + ' ]');
+			if (p.act === 'pull') made.push('[ < ' + me + ' | ' + X + ' ] -> [ < ' + me + ' | < ' + X + ' ]');
+			if (p.act === 'restart') made.push(bump ? '[ > ' + me + ' | ' + X + ' ] -> restart' : 'late [ ' + me + ' ' + X + ' ] -> restart');
+			if (p.act === 'block' && p.who.every(o => m.players.has(o)) && !bump) made.push('[ > ' + me + ' | ' + X + ' ] -> [ ' + me + ' | ' + X + ' ]');
+			const covered = real.some(r => speaks(r) && (!Y || p.act === 'block' || r.names.some(x => objsOf(x.name).includes(Y))));
+			const head = m.sectionLine.rules;
+			let after = p.line || (real.length ? real[real.length - 1].line : null);
+			if (!after && head) { after = head; while (/^\s*=+\s*$/.test(raw[after] || '')) after++; }
+			if (after) for (const t of made) put('rule-missing', (covered ? 1.3 : 0.75) + (p.rules.length ? 0.1 : 0), after, raw.flatMap((q, i) => i === after - 1 ? [q, t] : [q]), 'No rule does this yet', (covered ? '' : 'No rule says what happens with ' + X + '. ') + 'Add this rule:  ' + t);
+		}
+		return out.sort((a, b) => a.cost - b.cost);
+	}
+
+	// A sentence often leaves something out ("a key opens the door", for the key you hold).
+	// Does a rule do what it says, once everything that rule asks for is there, and is
+	// that no more than the sentence speaks of? Then the promise isn't broken.
+	function onItsOwnTerms(m, sim, p) {
+		if (!['gone', 'become', 'restart', 'push', 'pull'].includes(p.act)) return false;
+		const objsOf = n => (m.meaning(n) || { objs: [] }).objs, D = [[0, -1], [-1, 0], [0, 1], [1, 0]], said = ' ' + p.said.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ') + ' ';
+		const parts = o => String(o.name).replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[\s_\d]+/).filter(w => w.length > 2);
+		const named = o => p.what.includes(o) || (p.by || []).includes(o) || m.players.has(o) || m.floor.has(o) || parts(o).some(w => said.includes(' ' + w));
+		for (const r of m.rules) {
+			if (r.special || !r.line || r.lhs.length > 3) continue;
+			const wants = r.lhs.flat(2).filter(x => x.dir !== 'no' && x.name !== '...');
+			if (!wants.some(x => objsOf(x.name).some(o => p.what.includes(o))) || !wants.every(x => objsOf(x.name).some(named))) continue;
+			for (const s of (m.starts || []).slice(0, 2)) for (let k = 0; k < 4; k++) {
+				const cells = s.cells.map(c => c.slice()), used = new Set();
+				const plays = wants.some(x => isPlayerName(m, x.name)), [dx, dy] = D[k];
+				if (plays) for (let i = 0; i < cells.length; i++) cells[i] = cells[i].filter(o => !m.players.has(o));
+				let key = 4, X = null, fits = true;
+				for (const row of r.lhs) {
+					const line = row.filter(c => !c.some(x => x.name === '...'));
+					let spot = null;
+					for (let i = 0; i < cells.length && !spot; i++) {
+						const x = i % s.w, y = (i - x) / s.w, q = line.map((c, n) => [x + n * dx, y + n * dy]);
+						if (!q.every(([a, b]) => a > 0 && b > 0 && a < s.w - 1 && b < s.h - 1)) continue;
+						const at = q.map(([a, b]) => b * s.w + a);
+						if (at.every(j => !used.has(j) && cells[j].every(o => m.floor.has(o)))) spot = at;
+					}
+					if (!spot) { fits = false; break; }
+					line.forEach((c, n) => { used.add(spot[n]); for (const x of c) if (x.dir !== 'no') {
+						const of = objsOf(x.name), o = of.find(o => p.what.includes(o)) || of.find(named) || of[0];
+						if (!o) continue;
+						if (p.what.includes(o)) X = o;
+						cells[spot[n]] = cells[spot[n]].filter(z => z.layer !== o.layer).concat(o);
+						if (isPlayerName(m, x.name)) key = x.dir === '>' ? k : x.dir === '<' ? (k + 2) % 4 : 4;
+					} });
+				}
+				if (!fits || !X) continue;
+				const a = sim.play({ w: s.w, h: s.h, cells, key });
+				if (!a) continue;
+				const had = cells.reduce((n, c) => n + c.includes(X), 0), same = cells.every((c, i) => c.includes(X) === a.has(i, X));
+				if (p.act === 'restart' ? a.restart || plays && ![...m.players].some(o => a.count(o)) : p.act === 'push' || p.act === 'pull' ? a.count(X) === had && !same : a.count(X) < had) return true;
+			}
+		}
+		return false;
+	}
+	// intent.js reads sentences too, and better. When it is loaded, what it finds broken
+	// is looked at in the same way. Only when asked for (options.intent): on 400 broken
+	// practice games it found nothing that the reader in here hadn't.
+	function secondReader(m, base, mine, wanted) {
+		if (!wanted || typeof LiveIntent === 'undefined' || !base.made) return [];
+		const engine = typeof FastEngine !== 'undefined' ? FastEngine : typeof require === 'function' ? require('./fast_engine.js') : null, options = { FastEngine: engine };
+		let first, asked;
+		try { first = LiveIntent.check(m.raw.join('\n'), base.made, options); } catch (e) { return []; }
+		spend((first.work || 0) * 0.16);
+		if (!first.broken.length) return [];
+		try { asked = LiveIntent.prepare(m.raw.join('\n'), base.made, Object.assign({ promises: first.broken }, options)); } catch (e) { return []; }
+		const things = l => [].concat(l || []).map(n => m.objectMap.get(m.low(n))).filter(Boolean);
+		const ACT = { lose: 'restart', move: 'drift', push: 'push', pull: 'pull', swap: 'swap', block: 'block', gone: 'gone', become: 'become', spread: 'spread', make: 'make', leave: 'make', pass: 'pass' };
+		return first.broken.map((q, i) => {
+			const by = things(q.by), what = q.act === 'lose' && by.length ? by : things(q.what), not = q.not && q.act === 'push' ? 'still' : null;
+			if (!what.length || !ACT[q.act] || q.confidence < 0.6 || q.not && !not) return null;
+			if (mine.some(p => p.said.trim() === q.said.trim() || q.said.includes(p.said.trim()))) return null; // found already
+			const p = { id: 'i' + i, act: q.rel ? 'rel' : q.far && q.act === 'move' ? 'far' : not || ACT[q.act], what, to: things(q.to), by: by.length ? by : undefined, who: q.who ? things(q.who) : [...m.players], with: by.length ? [{ objs: by, me: false }] : [], rules: q.lines && q.lines.length ? q.lines : [], line: q.line, dir: q.dir, axis: q.axis, press: q.when === 'press' || q.press, one: q.one, far: q.far, rel: q.rel, said: q.said, sure: q.confidence, broken: true };
+			if (onItsOwnTerms(m, base.sim, p)) return null;
+			p.holds = v => { spend(2); if (!v.made) return false; v.asked = v.asked || asked.check(v.made); return v.asked[i] === true; };
+			return p;
+		}).filter(Boolean);
+	}
+	// Looks for the smallest change that makes each broken promise come true, and none of the others false.
+	function promiseFindings(m, book, bench, wantsIntent) {
+		const base = bench.open(m.raw);
+		if (!base.sim || m.exercise || unwritten(m)) return;
+		const now = promisesKept(m, base);
+		if (!now) return;
+		const list = m.promises.map(p => Object.assign(p, { broken: now[p.id] === false && !onItsOwnTerms(m, base.sim, p), holds: (v, then) => then[p.id] === true })), end = spentSoFar() + WORK * 0.3;
+		list.push(...secondReader(m, base, list.filter(p => p.broken), wantsIntent));
+		for (const p of list) {
+			if (!p.broken || spentSoFar() > end) continue;
+			const found = [];
+			let best = Infinity, n = 0;
+			for (const c of changesFor(m, p)) {
+				if (bench.spent() || spentSoFar() > end || c.cost > best + 0.35 || ++n > 90) break;
+				const lines = c.lines.filter(x => x !== null), v = bench.open(lines);
+				if (!v.sim || v.warnings.length > base.warnings.length) continue;
+				const then = promisesKept(m, v);
+				if (!then || !p.holds(v, then) || then.some((k, i) => k === false && now[i] === true)) continue;
+				const more = then.filter((k, i) => k === true && now[i] === false).length;
+				found.push(Object.assign(c, { v, now: lines, score: c.cost - 0.15 * (more - 1) }));
+				best = Math.min(best, c.cost);
+				if (found.length > 5) break;
+			}
+			// among those, the ones that don't spoil a level, and rather those that rescue one
+			for (const c of found) { const g = levelGain(bench, base, c.v); const worse = () => (c.v.levels || []).some((r, i) => ['impossible', 'already'].includes(r.status) && ((base.levels || [])[i] || {}).status === 'won'); c.score += g === null ? 0.05 : g < 0 ? (['block', 'restart', 'confine'].includes(p.act) && !worse() ? 0 : 2) : g > 0 ? -0.3 : 0; }
+			found.sort((a, b) => a.score - b.score);
+			const c = found[0];
+			if (!c || c.score > 2) continue;
+			const rival = found.find(q => q !== c && q.line !== c.line), close = rival ? rival.score - c.score : 1;
+			const conf = (p.rules.length ? 0.9 : 0.84) * (p.sure < 0.7 ? 0.85 : 1) * (c.score > 1.2 ? 0.85 : 1) * (close < 0.1 ? 0.75 : close < 0.25 ? 0.88 : 1);
+			const words = p.said.replace(/\s+/g, ' ').trim(), short = words.length > 90 ? words.slice(0, 88).replace(/\s\S*$/, '') + ' ...' : words;
+			const note = book.add('silent', c.kind, c.line, conf, c.title, 'You write "' + short + '", but that doesn\'t happen when you play. ' + c.text, { intent: true, related: c.related, edit: () => c.now });
+			note.proved = true; note.promise = p.id;
+		}
+	}
+
+	// What the drawing and the lists give away before any words are read.
+	// Rules that come in sets, one for each colour or direction: the odd one out is a slip.
+	function siblingFindings(m, book) {
+		const rules = m.rules.filter(r => !r.special && r.line), low = m.low;
+		const names = new Set([...m.objectMap.keys(), ...m.legendMap.keys()]);
+		const cut = n => String(n).replace(/([a-z])([A-Z])/g, '$1 $2').split(/[\s_]+/).filter(Boolean).map(x => x.toLowerCase());
+		const words = r => ruleText(r).match(/->|\.\.\.|[\w]+|[^\s\w]/g) || [];
+		const sets = [['up', 'down', 'left', 'right'], ['red', 'blue', 'green', 'yellow', 'orange', 'purple', 'pink', 'white', 'black', 'brown', 'gold', 'silver'], ['a', 'b', 'c'], ['one', 'two', 'three'], ['small', 'medium', 'big', 'large'], ['1', '2']];
+		const table = new Map(rules.map(r => [r, words(r)])), texts = new Set(rules.map(r => table.get(r).join(' ').toLowerCase()));
+		const tell = (r, want, model) => {
+			const A = table.get(r).map(x => x.toLowerCase()), B = want.map(x => x.toLowerCase());
+			let p = 0; while (p < A.length && p < B.length && A[p] === B[p]) p++;
+			let q = 0; while (q < A.length - p && q < B.length - p && A[A.length - 1 - q] === B[B.length - 1 - q]) q++;
+			const a = A.slice(p, A.length - q), b = B.slice(p, B.length - q);
+			return { a, b, B, n: a.concat(b).some(w => /^[v^<>]$/.test(w)) ? 99 : a.length + b.length };
+		};
+		for (const s of rules) {
+			const W = table.get(s), found = new Map();
+			for (const set of sets) for (const x of set) {
+				const hit = W.filter(w => cut(w).includes(x) || w.toLowerCase() === x);
+				if (!hit.some(w => names.has(low(w)))) continue;
+				if (set[0] === 'up' && new Set(W.flatMap(cut).filter(w => set.includes(w))).size > 1) continue; // two directions in one rule: no telling which goes with which
+				for (const y of set) if (y !== x) {
+					let whole = true;
+					const want = W.map(w => {
+						if (w.toLowerCase() === x) return y;
+						if (!cut(w).includes(x)) return w;
+						const v = w.replace(new RegExp(x, 'i'), z => z[0] === z[0].toUpperCase() ? y[0].toUpperCase() + y.slice(1) : y);
+						if (!names.has(low(v))) whole = false;
+						return v;
+					});
+					if (whole && !texts.has(want.join(' ').toLowerCase())) found.set(y, want);
+				}
+			}
+			for (const [y, want] of found) {
+				const near = rules.filter(r => r !== s && r.commands.length === s.commands.length).map(r => ({ r, d: tell(r, want) })).filter(q => q.d.n <= 2 && q.d.B.some(w => cut(w).includes(y)) && table.get(q.r).some(w => cut(w).includes(y)));
+				if (near.length !== 1) continue;
+				const { r, d } = near[0];
+				// both could be the odd one: a third of the set decides, or the one with something missing is it
+				const third = rules.some(q => q !== r && q !== s && tell(q, W).n <= 6 && table.get(q).length === W.length);
+				if (table.get(r).length >= want.length && !third && !(d.a.length === 1 && d.b.length === 1 && !d.b.some(w => cut(w).includes(y)))) continue;
+				const at = m.raw[r.line - 1], tail = (at.match(/\s*(\/\/.*|\([^()]*\))\s*$/) || [''])[0], text = want.join(' ').replace(/ (?=\])/g, ' ');
+				const has = d.b.filter(w => /\w/.test(w)), extra = d.a.filter(w => /\w/.test(w)), show = w => { const q = want.find(z => z.toLowerCase() === w); return q || w; };
+				const n = book.add('silent', 'odd-one-out', r.line, 0.95, 'This rule is not like the one on line ' + s.line, 'The two rules do the same job, one for ' + ([...W].map(cut).flat().find(w => sets.some(z => z.includes(w) && z.includes(y))) || 'one') + ' and one for ' + y + '. But ' + (d.b.length && d.a.length ? 'here it says "' + d.a.map(w => table.get(r).find(z => z.toLowerCase() === w) || w).join(' ') + '" where the other has "' + d.b.map(show).join(' ') + '".' : d.b.length ? '"' + d.b.map(show).join(' ') + '" is missing here.' : '"' + d.a.join(' ') + '" is too much here.') + ' Write:  ' + text, { after: at.match(/^\s*/)[0] + text + (/->/.test(tail) ? '' : tail), related: [{ line: s.line, text: 'the other one' }], intent: true, sure: true });
+				n.proved = true; void has; void extra;
+				return;
+			}
+		}
+	}
+	// A list that was made and is used nowhere: some rule was meant to use it.
+	function idleListFindings(m, book) {
+		const low = m.low, used = new Set([...m.uses.filter(u => u.where !== 'legend').map(u => low(u.name)), ...[...m.legendMap.values()].flatMap(e => e.names.map(low))]);
+		if (m.rules.length > 14) return;
+		const lists = [...m.legendMap.values()].filter(e => e.key.length > 1 && !e.alias && e.op === 'or' && !used.has(e.key) && !/^(player|background)$/.test(e.key));
+		if (lists.length !== 1) return;
+		const e = lists[0], G = m.meaning(e.shown);
+		if (!G) return;
+		const spots = [];
+		for (const r of m.rules) if (!r.special && r.line) r.lhs.forEach((row, g) => row.forEach((cell, c) => cell.forEach((x, k) => {
+			if (x.dir !== 'no') return;
+			const o = m.meaning(x.name);
+			if (!o || !o.objs.every(z => G.objs.includes(z)) || o.objs.length >= G.objs.length) return;
+			spots.push({ r, g, c, k, x, self: row.some((q, i) => i !== c && q.some(y => y.dir !== 'no' && low(y.name) === low(x.name))) });
+		})));
+		const t = spots.find(q => q.self) || spots.length === 1 && spots[0];
+		if (!t) return;
+		const c = copyRule(t.r); c.lhs[t.g][t.c][t.k].name = e.shown;
+		const at = m.raw[t.r.line - 1], tail = (at.match(/\s*(\/\/.*|\([^()]*\))\s*$/) || [''])[0];
+		const rest = G.objs.filter(o => !m.meaning(t.x.name).objs.includes(o)).slice(0, 3).map(o => o.name);
+		book.add('silent', 'member-for-group', t.r.line, t.self ? 0.92 : 0.8, 'This rule only looks out for ' + t.x.name, 'You made a list called ' + e.shown + ', but nothing uses it. This rule checks for "no ' + t.x.name + '", so it takes no notice of ' + list(rest) + '. Write "no ' + e.shown + '" there.', { after: at.match(/^\s*/)[0] + ruleText(c) + (/->/.test(tail) ? '' : tail), related: [{ line: e.line, text: 'the list ' + e.shown }], intent: true, sure: true }).proved = true;
+	}
+	// The X key: in a rule, but never spoken of
+	function silentKey(m, book) {
+		readNotes(m);
+		const acts = m.rules.filter(r => !r.special && r.lhs.flat(2).some(x => x.dir === 'action'));
+		const talk = [m.headTalk, ...m.notesAt, ...m.levelTalk.map(l => l.text)].join(' ');
+		if (acts.length !== 1 || !talk.trim() || !m.levelTalk.length && !m.notesAt.some(Boolean) || /(\bx\b|action|space|press|button|\bkey\b)/i.test(talk) || m.rules.length > 14) return;
+		const r = acts[0], who = r.lhs.flat(2).find(x => x.dir === 'action').name, off = m.prelude.noaction !== undefined;
+		if (!isPlayerName(m, who) || !r.lhs.some(row => row.length > 1) && !off) return;
+		const c = copyRule(r);
+		c.lhs.flat(2).forEach(x => { if (x.dir === 'action') x.dir = '>'; });
+		const other = c.lhs.some((row, g) => row.some((cell, i) => i && cell.length && c.rhs[g] && (!c.rhs[g][i].length || c.rhs[g][i].some(x => x.dir === '>'))));
+		c.rhs.flat(2).forEach(x => { if (x.dir === 'action' || !x.dir && isPlayerName(m, x.name) && other) x.dir = '>'; });
+		const at = m.raw[r.line - 1], tail = (at.match(/\s*(\/\/.*|\([^()]*\))\s*$/) || [''])[0];
+		if (off) for (const n of book.notes) if (n.kind === 'switch-action') n.confidence *= 0.7;
+		book.add('silent', 'action-word', r.line, off ? 0.93 : 0.8, '"action" means the X key', 'This rule waits for the X key ("action ' + who + '"), but you never say that the player has to press X' + (off ? ', and noaction at the top turns that key off' : '') + '. If it should happen by walking, write "> ' + who + '".', { after: at.match(/^\s*/)[0] + ruleText(c) + (/->/.test(tail) ? '' : tail), intent: true, sure: true }).proved = true;
+	}
+	// Counting what is drawn against what the win condition asks for.
+	function countFindings(m, book) {
+		const objsOf = n => (m.meaning(n) || { objs: [] }).objs, low = m.low, maps = m.maps.filter(l => l.rows.length > 1);
+		if (!maps.length) return;
+		const S = (kind, w, k, title, text, after) => { if (!book.notes.some(q => q.line === w.line && q.kind === kind)) book.add('silent', kind, w.line, k, title, text, { after, intent: true, sure: true }).proved = true; };
+		const swap = (w, a, b) => swapWord(m.raw[w.line - 1], a, b);
+		for (const w of m.wins) {
+			const A = objsOf(w.a), B = w.b ? objsOf(w.b) : [];
+			if (w.kind === 'some' && w.b && A.length && B.length && !A.concat(B).some(o => m.players.has(o)) && maps.every(l => l.count(w.a) > 1 && l.count(w.a) === l.count(w.b)))
+				S('win-some', w, 0.88, 'One ' + w.a + ' is enough to win', 'Some means "at least one", so the level is won as soon as a single ' + w.a + ' is on ' + w.b + '. But you drew as many ' + w.b + ' as ' + w.a + ', one for each. For that the word is All.', swap(w, m.raw[w.line - 1].trim().split(/\s+/)[0], 'All'));
+			if (w.kind === 'no' && !w.b && A.length === 1) {
+				// a tool that is used up together with something else
+				const takes = m.rules.filter(r => !r.special && r.rhs.length && r.lhs.flat(2).some(x => x.dir !== 'no' && objsOf(x.name).includes(A[0])) && !r.rhs.flat(2).some(x => x.dir !== 'no' && objsOf(x.name).includes(A[0])));
+				const partner = r => { const g = r.lhs.flat(2).filter(x => x.dir !== 'no' && x.name !== '...' && !objsOf(x.name).includes(A[0]) && !isPlayerName(m, x.name) && objsOf(x.name).length && !r.rhs.flat(2).some(y => low(y.name) === low(x.name))); return g.length === 1 ? g[0].name : null; };
+				const Y = takes.length === 1 && partner(takes[0]);
+				if (Y && maps.every(l => l.count(Y) > 0 && l.count(w.a) > l.count(Y)) && !m.wins.some(q => q !== w && [q.a, q.b].some(n => n && low(n) === low(Y))))
+					S('win-wrong-thing', w, 0.93, 'There is always a ' + w.a + ' left over', 'Each ' + w.a + ' goes together with one ' + Y + ' (line ' + takes[0].line + '), and you drew more ' + w.a + ' than ' + Y + '. So "No ' + w.a + '" can never be true. Did you mean  No ' + Y + ' ?', swap(w, w.a, Y));
+			}
+		}
+	}
+	function structureFindings(m, book, bench) {
+		siblingFindings(m, book); idleListFindings(m, book); silentKey(m, book); countFindings(m, book);
+		const base = bench.open(m.raw), S = (...a) => book.add('silent', ...a);
+		if (!base.sim || m.exercise || unwritten(m) || !m.wins.length) return;
+		const objsOf = n => (m.meaning(n) || { objs: [] }).objs, raw = m.raw;
+		const before = bench.levels(base);
+		if (!before || !before.length) return;
+		const fine = r => r.status === 'won' && r.moves > 2, good = list => list && list.length && list.every(fine);
+		const talked = new Set([...m.wins.flatMap(q => [q.a, q.b]), ...m.rules.filter(r => !r.special).flatMap(r => [...r.lhs, ...r.rhs].flat(2).map(x => x.name))].filter(Boolean).flatMap(objsOf));
+		const talkedInRules = new Set(m.rules.filter(r => !r.special).flatMap(r => r.names.map(x => x.name)).flatMap(objsOf));
+		const idle = [...m.drawnAnywhere].filter(o => !talked.has(o) && o !== m.wall && !m.floor.has(o) && !WALLISH.test(o.key) && o.layer !== null && !m.players.has(o) && !/floor|ground|grass|path|water|decor|sky/.test(o.key));
+		// the win condition: is there a small change that makes every level a real puzzle?
+		if (!before.some(fine)) {
+			const said = (m.notesAt || []).join(' ') + ' ' + (m.levelTalk || []).map(l => l.text).join(' ');
+			const tries = [];
+			for (const w of m.wins) {
+				const add = (kind, k, after, title, text) => { if (after.trim() !== raw[w.line - 1].trim()) tries.push({ kind, k, w, after, title, text }); }, quote = '"' + raw[w.line - 1].trim().replace(/\s*\(.*$/, '') + '"';
+				for (const n of [w.a, w.b].filter(Boolean)) for (const o of idle) add('win-wrong-thing', idle.length === 1 ? 0.95 : 0.88, swapWord(raw[w.line - 1], n, o.name), 'Nothing uses ' + o.name, 'You drew ' + o.name + ' in your levels, but no rule and no win condition mentions it. With ' + quote + ' your levels can\'t be played properly. With ' + o.name + ' in place of ' + n + ' they can.');
+				for (const e of winEdits(m, w)) if (/reversed|wrong-word/.test(e.kind)) if (before.every(r => r.status === 'already') || !book.notes.some(q => q.confidence >= 0.6 && !/^win-/.test(q.kind))) add(e.kind, (e.kind === 'win-reversed' ? 0.92 : 0.9) * (before.every(r => r.status === 'already') ? 1 : 0.8), e.after, before.every(r => r.status === 'already') ? 'This win condition is true before you start' : e.title, before.every(r => r.status === 'already') ? 'With ' + quote + ' every level is won before the first move. Did you mean  ' + e.after.trim() + ' ?' : e.text(e.after));
+			}
+			const works = [];
+			for (const t of tries.slice(0, 24)) {
+				if (bench.spent()) break;
+				const v = bench.open(raw.map((q, i) => i === t.w.line - 1 ? t.after : q));
+				if (!v.sim || v.warnings.length) continue;
+				if (good(bench.levels(v))) works.push(t);
+			}
+			works.sort((a, b) => b.k - a.k);
+			const t = works[0];
+			if (t) { if (t.k > 0.9) for (const q of book.notes) if (/^(same-layer|win-|wrong-object|no-push-rule)/.test(q.kind)) q.confidence *= 0.8; const n = S(t.kind, t.w.line, t.k * (works.length > 1 && works[1].k === t.k ? 0.9 : 1), t.title, t.text, { after: t.after, intent: true }); n.proved = true; }
+		}
+		// "No X", and not one rule about X: the rule was never written
+		for (const w of m.wins) if (w.kind === 'no' && !w.b && !before.some(r => r.status === 'won')) {
+			const A = objsOf(w.a);
+			if (!A.length || A.some(o => talkedInRules.has(o) || m.players.has(o) || !m.drawnAnywhere.has(o) || o === m.wall)) continue;
+			const P = [...m.players][0], me = m.players.size === 1 ? P.name : 'Player', bump = P.layer === A[0].layer, last = m.rules.filter(r => !r.special && r.line).pop();
+			if (!last || book.notes.some(n => n.kind === 'rule-missing' && n.confidence > 0.6)) continue;
+			const rule = bump ? '[ > ' + me + ' | ' + w.a + ' ] -> [ > ' + me + ' | ]' : 'late [ ' + me + ' ' + w.a + ' ] -> [ ' + me + ' ]';
+			const lines = raw.flatMap((q, i) => i === last.line - 1 ? [q, rule] : [q]), v = bench.open(lines), after = v.sim && !v.warnings.length && bench.levels(v);
+			if (!after || after.some(r => r.status === 'impossible')) continue;
+			const n = S('rule-missing', last.line, 0.93, 'No rule takes ' + w.a + ' away', 'You win when every ' + w.a + ' is gone, but no rule says anything about ' + w.a + '. Add one, for when the player ' + (bump ? 'walks into it' : 'steps on it') + ':  ' + rule, { edit: () => lines, related: [{ line: w.line, text: 'the win condition' }], intent: true });
+			n.proved = true;
+			for (const q of book.notes) if (q !== n && /^(win-never|win-absent|win-wrong)/.test(q.kind)) q.confidence *= 0.6;
+		}
+		// two letters changed round: the levels say which way they were meant
+		const letters = [...m.legendMap.values()].filter(e => e.key.length === 1 && e.line && !e.alias && m.maps.some(l => l.rows.some(q => [...q].some(ch => m.low(ch) === e.key))) && e.key !== '.' );
+		if (!before.some(fine)) {
+			const pairs = [];
+			for (let i = 0; i < letters.length; i++) for (let j = 0; j < i; j++) {
+				const a = letters[j], b = letters[i], A = objsOf(a.shown), B = objsOf(b.shown);
+				if (a.names.length !== 1 || b.names.length !== 1 || A.includes(m.wall) && B.every(o => m.floor.has(o))) continue;
+				const ini = (e, f) => m.low(f.names[0])[0] === e.key ? 1 : 0, now = ini(a, a) + ini(b, b), then = ini(a, b) + ini(b, a);
+				if (then < now || now && then === now || /[a-z]/.test(a.key + b.key) && then === 0) continue;
+				pairs.push({ a, b, k: then - now });
+			}
+			pairs.sort((x, y) => y.k - x.k);
+			const works = [];
+			for (const { a, b, k } of pairs.slice(0, 10)) {
+				if (bench.spent()) break;
+				const v = bench.open(raw.map((q, i) => i === a.line - 1 ? swapWord(q, a.names[0], b.names[0]) : i === b.line - 1 ? swapWord(q, b.names[0], a.names[0]) : q));
+				if (v.sim && !v.warnings.length && good(bench.levels(v))) works.push({ a, b, k, lines: v.lines });
+			}
+			const t = works[0];
+			if (t && !(works[1] && works[1].k === t.k)) S('legend-swapped', t.a.line, t.k > 0 ? 0.95 : 0.85, 'These two letters look swapped', t.a.shown + ' stands for ' + t.a.names[0] + ' and ' + t.b.shown + ' for ' + t.b.names[0] + '. Drawn like that, your levels can\'t be won. With the two names changed round they can.', { edit: () => t.lines, related: [{ line: t.b.line, text: 'the other letter' }], intent: true }).proved = true;
+		}
+		// a level with one player too many and nothing of what the others have
+		if (m.players.size === 1 && m.maps.length) for (const l of m.maps) {
+			const P = [...m.players][0], n = l.has.get(P) || 0;
+			if (n !== 2 || m.maps.some(q => q !== l && (q.has.get(P) || 0) !== 1)) continue;
+			const needed = [...new Set(m.wins.flatMap(w => [w.a, w.b]).filter(Boolean).flatMap(objsOf))].filter(o => !m.players.has(o) && !m.floor.has(o) && m.drawnAnywhere.has(o) && !(l.has.get(o) || 0));
+			if (needed.length !== 1) continue;
+			const X = needed[0], letter = [...m.legendMap.values()].find(e => e.key.length === 1 && e.names.length === 1 && objsOf(e.shown).length === 1 && objsOf(e.shown)[0] === X);
+			if (!letter) continue;
+			const spots = [];
+			l.rows.forEach((row, y) => [...row].forEach((ch, x) => { const g = m.glyph(ch); if (g && g.objs.includes(P)) spots.push([x, y, ch]); }));
+			const fixes = spots.map(([x, y]) => ({ line: l.line + y, lines: raw.map((q, i) => i === l.line + y - 1 ? q.slice(0, x) + letter.shown + q.slice(x + 1) : q) }));
+			const ok = fixes.filter(f => { const v = bench.open(f.lines); const r = v.sim && bench.levels(v); return r && r.every(q => q.status !== 'impossible' && q.status !== 'already'); }), f = ok[ok.length - 1];
+			if (f) S('level-letter', f.line, 0.93, 'One of the two players should be ' + X.name, (m.maps.length > 1 ? 'Level ' + l.number : 'The level') + ' has two players and no ' + X.name + '. The letter ' + letter.shown + ' is ' + X.name + ', so one ' + spots[0][2] + ' was probably meant to be ' + letter.shown + '.', { edit: () => f.lines, intent: true }).proved = true;
+		}
+	}
+
 	// ------------------------------------------------------- trying corrections
 
 	// Turns "these lines became those lines" into a fix the editor can carry out:
@@ -3755,11 +4555,11 @@ var LiveExplain = (function () {
 		bench.open = lines => {
 			const text = lines.join('\n');
 			if (seen.has(text)) return seen.get(text);
-			if (Date.now() > clock.end && text !== m.raw.join('\n')) return { lines, errors: null, warnings: [], sim: null, m: null, levels: null, late: true };
+			if (over() && text !== m.raw.join('\n')) return { lines, errors: null, warnings: [], sim: null, m: null, levels: null, late: true };
 			let made = text === m.raw.join('\n') ? compiled : null;
-			if (!made) spend(1 + text.length * 0.0004);
+			if (!made) spend(costOfText(text.length, clock.rules || 0));
 			try { made = made || compile && compile(text); } catch (e) { made = null; }
-			const v = { lines, errors: made ? made.errors || [] : null, warnings: made ? made.warnings || [] : [], sim: null, m: null, levels: null };
+			const v = { lines, made, errors: made ? made.errors || [] : null, warnings: made ? made.warnings || [] : [], sim: null, m: null, levels: null };
 			if (made && !v.errors.length && made.state) {
 				v.m = readGame(text); nameThings(v.m);
 				if (!v.m.advanced) { studyGame(v.m); v.sim = makeSim(v.m, made.state); }
@@ -4397,13 +5197,16 @@ var LiveExplain = (function () {
 		if (n.weighed) return;
 		n.weighed = true;
 		const was = n.was, then = n.then;
+		if (n.gain && then[0] !== 'x') { n.confidence = Math.max(n.confidence, 0.85); return; } // a promise is broken now and kept with the correction
+		if (n.promise !== undefined && !n.fix) n.confidence *= 0.55; // read from a sentence, and nothing tried bears it out
 		if (was === 'W' && NEVER.test(n.kind)) n.confidence *= 0.3;
 		else if (was === 'W' && n.kind === 'never-moving') n.confidence *= 0.6;
 		else if (was === 'S' && NEVER.test(n.kind) && !/^level/.test(n.kind)) n.confidence *= 0.5;
 		if (was === 'L' && n.kind === 'level-stuck' && then !== 'W') n.confidence *= 0.75; // no level can be won: look at the rules
 		if (was === 'W' && /^Neither /.test(n.title)) n.confidence *= 0.3;
-		if (was === 'W' && n.kind === 'rule-nothing' && !n.fix) n.confidence *= 0.5; // true, but it does no harm
-		if (was === 'U' && n.kind === 'no-push-rule') n.confidence *= 0.75;
+		if (was === 'W' && n.kind === 'rule-nothing' && !n.fix && !n.only) n.confidence *= 0.5; // true, but it does no harm
+		if (was === 'U' && n.kind === 'no-push-rule') n.confidence *= 0.65;
+		if (was === 'U' && n.kind === 'win-reversed') n.confidence *= 0.6; // nobody knows yet whether the levels can be won as they are
 		if (was !== 'L' && then !== 'W' && /to win it is/.test(n.text) || was === 'W' && /to win it is/.test(n.text)) n.confidence *= 0.3;
 		if (was === 'W' && /^thing-(left|gone)$/.test(n.kind)) n.confidence *= 0.7;
 		if (then[0] === 'x') n.confidence *= then === 'xU' && /^no-(thing|player)-left$/.test(n.kind) ? 0.9 : n.intent || then === 'xL' ? 0.5 : 0.8;
@@ -4460,6 +5263,15 @@ var LiveExplain = (function () {
 				if (again.some(e => e.kind === n.kind && e.confidence >= 0.5 && Math.abs(e.line - n.line) <= 1)) good = false;
 			}
 			n.then = v.errors === null || v.errors.length ? 'E' : standing(bench, v);
+			if (good && !complained && v.sim && base.sim) {
+				// what the notes and messages promise: kept before, kept after?
+				let a = null, b = null;
+				try { a = promisesKept(m, base); b = promisesKept(m, v); } catch (e) { if (!/stopped/.test(e.message)) throw e; }
+				if (a && b) {
+					n.gain = b.filter((k, i) => k === true && a[i] === false).length;
+					if (b.some((k, i) => k === false && a[i] === true) && !/^(win-|level|already)/.test(n.kind)) good = false;
+				}
+			}
 			if (!good) { delete n.fix; n.unproved = true; n.then = 'x' + n.then; }
 		}
 	}
@@ -4475,6 +5287,8 @@ var LiveExplain = (function () {
 		if (!sim) return;
 		m.sim = sim;
 		checkByPlaying(m, book, sim, options.compile);
+		try { structureFindings(m, book, options.bench); } catch (e) { if (options.debug && !/stopped|levels differ/.test(e.message)) throw e; }
+		try { promiseFindings(m, book, options.bench, options.intent); } catch (e) { if (options.debug && !/stopped|levels differ/.test(e.message)) throw e; }
 		const maps = m.maps.filter(l => l.rows.length > 1).slice(0, 3);
 		if (!maps.length) return;
 		try { playFindings(m, book, sim, options.bench); } catch (e) { if (options.debug && !/stopped|levels differ/.test(e.message)) throw e; }
@@ -4661,8 +5475,8 @@ var LiveExplain = (function () {
 		nameThings(m);
 		const book = makeNotebook(m, compiled);
 		const complained = errors.length > 0;
-		const began = options.again ? clock.work : 0, budget = WORK;
-		if (!options.again) { clock.work = 0; clock.end = Date.now() + (options.budget || 1000) * 0.95; }
+		const began = options.again ? clock.work : 0; let budget = WORK;
+		if (!options.again) { clock.work = 0; clock.late = false; clock.rules = sizeOf(compiled.state); WORK = options.work || workFor(options.budget || 1000); clock.most = WORK; clock.end = Date.now() + Math.max(300, (options.budget || 1000) * 1.8); budget = WORK; }
 		options = Object.assign({}, options, { state: compiled.state, until: options.again ? 0 : began + budget * 0.75 });
 		const bench = options.bench = makeLab(m, compiled, options);
 		const { notes } = book;
@@ -4759,6 +5573,6 @@ var LiveExplain = (function () {
 		return out;
 	}
 
-	return { explain, clock, readGame, nameThings, makeSim };
+	return { explain, clock, readGame, nameThings, studyGame, makeSim, readPromises, promisesKept };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = LiveExplain;

@@ -43,7 +43,19 @@ const engine = makeEngine(`
 	}
 `);
 const compileSource = src => engine('__compile')(src);
-const explain = (src, options) => LiveExplain.explain(src, compileSource(src), Object.assign({ debug: true, compile: compileSource, budget: Number(process.env.BUDGET) || 1000 }, options));
+// What a student sees comes out of the editor's own worker. The same question is asked of
+// explain.js here, where a crash inside it is not swallowed; the two must agree.
+const { ask } = require('./worker-path.js');
+const STRANGE = /\\|\(\?|\?:|\.\*|\[a-z|\bundefined\b|\[object|\bNaN\b|\)\?|\$\{/; // pieces of code in a sentence
+let apart = 0, odd = 0;
+function explain(src, options) {
+	const here = explainHere(src, options), there = ask(src, Number(process.env.BUDGET) || 1500);
+	const short = l => JSON.stringify(l.map(n => [n.line, n.kind, Math.round(n.confidence * 1000), n.title, n.fix]));
+	if (there.failed || short(there.list) !== short(here)) { apart++; console.log('  APART: the worker says something else', there.failed || '', (there.list[0] || {}).title || 'nothing', '|', (here[0] || {}).title || 'nothing'); }
+	for (const n of there.list) for (const t of [n.title, n.text].concat((n.related || []).map(q => q.text))) if (STRANGE.test(t || '')) { odd++; console.log('  ODD WORDS:', t); }
+	return there.list;
+}
+const explainHere = (src, options) => LiveExplain.explain(src, compileSource(src), Object.assign({ debug: true, compile: compileSource, budget: Number(process.env.BUDGET) || 1500 }, options));
 
 function base(name) {
 	const file = [path.join(DIR, 'bases', name + '.txt'), path.join(ROOT, name)].find(f => fs.existsSync(f));
@@ -170,6 +182,7 @@ function main(argv) {
 		if (!flag('--tuned')) cases('Set-aside cases', load(/^set-aside/), flag('-v'));
 	}
 	if (!flag('--tuned')) alarms();
+	console.log(`Worker and node apart: ${apart}. Texts with pieces of code in them: ${odd}.`);
 }
 module.exports = { compileSource, explain, build, score };
 if (require.main === module) main(process.argv.slice(2));
