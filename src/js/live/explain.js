@@ -2644,7 +2644,7 @@ var LiveExplain = (function () {
 					const mineSaid = parts.filter(z => saysName(z, q.x.name) || others.length === 1 && /\b(it|them|they)\b/.test(z));
 					if (tw && !moves.some(z => z.side === 'rhs' && z.x === tw.x) && mineSaid.some(z => goesAway(z, q.x.name, others.length === 1 || new RegExp('^\\W*\\S*\\s*').test(''))) && !SAYS.stays.test(t) && !(promised && SAYS.become.test(t)))
 						S('thing-left', r.line, 0.88 * k, q.x.name + ' is still there afterwards', 'Your note says ' + said(note, SAYS.away) + '. But ' + q.x.name + ' is on the right side too, and whatever is on the right side stays. Take ' + q.x.name + ' out of the right side.', edited(r, c => { c.rhs[tw.g][tw.c].splice(tw.i, 1); }));
-					if (!tw && !elsewhere(q) && !r.lhs[q.g][q.c].some(x => x.dir === 'no') && !((r.rhs[q.g] || [])[q.c] || []).some(x => x.dir !== 'no' && !r.lhs[q.g][q.c].some(y => m.low(y.name) === m.low(x.name))) && parts.some(z => saysName(z, q.x.name) && new RegExp(spoken(q.x.name) + '(?:(?!\\b(?:i|you|me|player|gone|disappears?)\\b)[^,.;]){0,18}\\b(stays?|remains?|is still|isn\'?t (used|gone)|is kept|doesn\'?t (go|dis|break|vanish))', 'i').test(z))) S('thing-gone', r.line, 0.88 * k, q.x.name + ' disappears', 'Your note says ' + said(note, SAYS.stays) + '. But ' + q.x.name + ' is missing from the right side, and whatever is missing there is removed. Write it on the right side too.', edited(r, c => { c.rhs[q.g][q.c].push({ dir: '', name: q.x.name }); }));
+					if (!tw && !elsewhere(q) && !r.lhs[q.g][q.c].some(x => x.dir === 'no') && !((r.rhs[q.g] || [])[q.c] || []).some(x => x.dir !== 'no' && !r.lhs[q.g][q.c].some(y => m.low(y.name) === m.low(x.name))) && parts.some(z => saysName(z, q.x.name) && new RegExp(spoken(q.x.name) + '(?:(?!\\b(?:i|you|me|player|gone|disappears?)\\b)[^,.;]){0,18}\\b(stays?|remains?|is still|isn\'?t (used|gone)|is kept|doesn\'?t (go|dis|break|vanish))', 'i').test(z))) S('thing-gone', r.line, 0.88 * k, q.x.name + ' disappears', 'Your note says ' + said(note, SAYS.stays) + '. But ' + q.x.name + ' is missing from the right side, and whatever is missing there is removed. Write it on the right side too.', edited(r, c => { if (c.rhs[q.g] && c.rhs[q.g][q.c]) c.rhs[q.g][q.c].push({ dir: '', name: q.x.name }); }));
 				}
 			}
 
@@ -5075,20 +5075,20 @@ var LiveExplain = (function () {
 				// 'away', 'stays', or null when neither the rule nor the words tell.
 				const fate = (long, short, x) => {
 					if (!short.join('').trim()) return undefined; // an empty [ ]: all of it goes, as the note says already
-					const dirs = c => [...c.matchAll(/([<>^])\s+([\p{L}\p{N}_]+)/gu)].map(q => low(q[2])), going = long.flatMap(dirs), on = short.flatMap(dirs);
-					const left = short.flatMap(names); // "> Player | Hole" to "Player": it is stopped, and nothing else happens
-					if (going.length && left.length === going.length && left.every(z => going.includes(z)) && !on.length) return 'stays';
-					const AWAY = /\b(vanish|disappear|gone|remov|collect|pick(s|ed|ing)? (it |them )?up|takes?\b|eats?\b|eaten|fill|break|destroy|sinks?\b|sunk|turns? \w+ ?\w* into|turns? into|becomes?|opens\b|smash|melt|burn|used up|cut|dig|crush|kill)/i, STAYS = /\b(stays?|remains?|blocks?|can ?not|can'?t|never|stops?|without|don'?t|doesn'?t|won'?t)\b/i;
+					// "Girl Bones" for two squares: the | is what is missing
+					if (short.some(c => names(c).length > 1 && names(c).some(a => !long.some(w => names(w).includes(a))))) return undefined;
+					const AWAY = /\b(vanish|disappear|gone|remov|collect|pick(s|ed|ing)? (it |them )?up|takes?\b|eats?\b|eaten|fill|break|destroy|sinks?\b|sunk|turns? \w+ ?\w* into|turns? into|becomes?|opens\b|smash|squash|squish|crack|melt|burn|used up|cut|dig|crush|kill)/i, STAYS = /\b(stays?|remains?|blocks?|can ?not|can'?t|never|stops?|without|don'?t|doesn'?t|won'?t)\b/i;
+					if (m.wins.some(w => new RegExp('^\\s*no\\s+' + esc(x) + '\\s*$', 'i').test(src[w.line - 1]))) return 'away'; // it has to go for you to win
 					const others = [...new Set(long.flatMap(names))].filter(z => z !== low(x)), objects = m.objects.filter(o => o.line && !m.floor.has(o) && low(o.name) !== low(x));
-					for (const text of [near, m.headTalk || '']) {
+					for (const text of [near, src.slice(0, Math.max(0, (m.sectionLine.objects || 1) - 1)).join(' ')]) {
 						const said = text.split(/(?<=[.!?;])\s+|\s+-\s+/).filter(q => saysName(q, x)), both = said.filter(q => others.some(z => saysName(q, known(z) || z))), alone = said.filter(q => !objects.some(o => saysName(q, o.name)));
 						for (const list of [text === near ? said : both, alone]) {
-							const a = list.some(q => AWAY.test(q)), b = list.some(q => STAYS.test(q));
+							const a = list.some(q => AWAY.test(q) && !STAYS.test(q)), b = list.some(q => STAYS.test(q) && !AWAY.test(q));
 							if (a !== b) return a ? 'away' : 'stays';
 							if (a) break;
 						}
 					}
-					return m.wins.some(w => new RegExp('^\\s*no\\s+' + esc(x) + '\\s*$', 'i').test(src[w.line - 1])) ? 'away' : null;
+					return null;
 				};
 				const names = c => words(c).filter(x => known(x) && !new RegExp('\\bno\\s+' + esc(x) + '\\b', 'i').test(c)).map(low);
 				const fit = (a, b) => { let v = 0; a.forEach((c, i) => { const x = names(c), y = names(b[i] || ''); v += c === '...' || b[i] === '...' ? (c === b[i] ? 1 : -1) : x.length && y.length ? (x.some(z => y.includes(z)) ? 1 : 0.4) : !x.length && !y.length ? 0.9 : 0.5; }); return v / Math.max(1, a.length); };
@@ -5134,7 +5134,7 @@ var LiveExplain = (function () {
 							for (let j = 0; j <= short.length; j++) {
 								const z = short.slice(); z.splice(j, 0, ''); if (z.length !== long.length) continue;
 								const will = right && gone1(j) ? fate(long, short, long[j]) : undefined, tilt = will === 'away' ? 0.15 : will === 'stays' ? -0.2 : 0, open = will === null ? { open: known(long[j]) } : null;
-								const gone = names(long[j]), there = gone.length && short.some((c, q) => names(c).includes(gone[0]) && !(q === j && c === long[q])) ? 0.14 : 0; // it only changed places
+								const gone = names(long[j]), there = gone.length && short.some((c, q) => names(c).includes(gone[0]) && names(c).join() !== names(long[q] || '').join()) ? 0.14 : 0; // it only changed places
 								// a new thing comes where the one it replaces was
 								const swap = z.some((c, q) => names(c).some(a => !long.some(w => names(w).includes(a)) && names(long[q]).some(b => (m.meaning(a) || { objs: [] }).objs.some(o => (m.meaning(b) || { objs: [] }).objs.some(p => p.layer === o.layer))))) ? 0.2 : 0;
 								base(v(z), 0.42 + 0.48 * fit(z, long) + there + tilt + swap - (gone.length && !right ? 0.1 : 0), gone.length && right ? 'For a square that ends up empty, keep the | and leave the space blank. If ' + known(gone[0]) + ' should still be there, write it again.' : 'For an empty square, keep the | and leave the space blank.', Object.assign({ text, fate: will }, open));
