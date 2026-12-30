@@ -7,7 +7,8 @@
 //   --level N    put the cursor in level N (1 is the first; messages don't count)
 //   --hint K     press Hint K times
 //   --press B    press a button of the panel by its name: More (opens all that is folded), Next, Show where,
-//                What is this?  Can be given more than once
+//                What is this?, Where should I look?, Tell me more, Show me the change.
+//                Can be given more than once
 //
 // It opens the real editor in Chromium, loads the game, waits 3 seconds and reads the
 // page, so it can't differ from what a student sees. Runs wait for each other.
@@ -21,7 +22,7 @@ catch (e) { playwright = require(path.join(execFileSync('npm', ['root', '-g']).t
 
 const SRC = path.join(__dirname, '..', '..', 'src'), PORT = 8067;
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' };
-const MAY_PRESS = ['More', 'Next', 'Back to the first', 'Show where', 'What is this?'];
+const MAY_PRESS = ['More', 'Next', 'Back to the first', 'Show where', 'What is this?', 'Where should I look?', 'Tell me more', 'Show me the change'];
 const usage = 'node tools/live/panel-text.js game.txt [--level N] [--hint K] [--press "Next"]';
 const { file, options } = command(usage, { level: 'number', hint: 'number', press: 'list' });
 const game = read(file);
@@ -105,6 +106,7 @@ function panelText() {
 			if (!await b.count()) return false;
 			await b.evaluate(e => e.click());
 			await sleep(500);
+			for (let i = 0; i < 80 && /Looking through your rules/.test(await page.textContent('#livePanel')); i++) await sleep(250);
 			return true;
 		};
 		const missed = [];
