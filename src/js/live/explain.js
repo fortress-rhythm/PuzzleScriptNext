@@ -5195,7 +5195,7 @@ var LiveExplain = (function () {
 	// How sure to be of a note once its advice has been tried. was: can the levels be
 	// won now (W all, S some, L none, U not known); then: and after the change.
 	const NEVER = /^(no-push-rule|win-never|win-absent|goal-blocked|level-stuck|level-count|win-reversed|same-layer|no-arrow-right|goal-no-effect)$/;
-	const ADVICE = /^(Write|Put|Add|Change|Take|Move|Did you mean|Draw|Swap|Let|To |Turn|Give|Use|Either|Open|For |Make|Choose|If )/;
+	const ADVICE = /^(Write|Put|Add|Change|Take|Move|Did you mean|Draw|Swap|Let|To |Turn|Give|Use|Either|Open|For |Make|Choose|If |Do the same )/;
 	function weigh(n) {
 		if (n.weighed) return;
 		n.weighed = true;
@@ -5234,12 +5234,17 @@ var LiveExplain = (function () {
 	function adds(m, bench, base, v, n) {
 		const r = m.rules.find(q => q.line === n.line);
 		if (!r || !r.rhs.length || r.rhs.flat(2).some(x => x.dir && !['no', 'stationary'].includes(x.dir))) return true;
+		const seen = differ(base, base, v);
+		return seen === null || seen;
+	}
+	// Do two versions of the game ever play differently? Null when it can't be told.
+	function differ(base, one, other) {
 		try {
 			for (const l of base.m.maps.filter(q => q.rows.length > 1).slice(0, 3)) for (const p of [...base.sim.explore(l, 80), ...base.sim.explore(base.sim.openRoom(l, base.m.wall), 60)]) {
-				const a = base.sim.look(p), b = v.sim.look(p);
+				const a = one.sim.look(p), b = other.sim.look(p);
 				if (a.some((t, i) => t !== b[i])) return true;
 			}
-		} catch (e) { if (/stopped|levels differ/.test(e.message)) return true; throw e; }
+		} catch (e) { if (/stopped|levels differ/.test(e.message)) return null; throw e; }
 		return false;
 	}
 	// Said before the line to write, which has no full stop of its own.
@@ -5279,15 +5284,23 @@ var LiveExplain = (function () {
 				const end = is.startsWith(was) && is.slice(was.length).trim(), start = is.endsWith(was) && is.slice(0, is.length - was.length).trim(), put = word.test(end) ? end : word.test(start) ? start : null;
 				const real = m.rules.filter(q => !q.special && q.line), at = real.findIndex(q => q.line === n.fix.line);
 				if (!put || at < 0) return;
-				const shape = q => { const seen = new Map(); return ruleText(q).toLowerCase().replace(/\b(up|down|left|right|horizontal|vertical)\b/g, '@').replace(/[\p{L}_][\p{L}\p{N}_]*/gu, w => /^(late|again|no|stationary|moving|action|cancel|restart|win)$/.test(w) ? w : (seen.has(w) || seen.set(w, seen.size), 'n' + seen.get(w))); };
+				const shape = q => { const seen = new Map(); return ruleText(q).toLowerCase().replace(/^\+ /, '').replace(/\b(up|down|left|right|horizontal|vertical)\b/g, '@').replace(/[\p{L}_][\p{L}\p{N}_]*/gu, w => /^(late|again|no|stationary|moving|action|cancel|restart|win)$/.test(w) ? w : (seen.has(w) || seen.set(w, seen.size), 'n' + seen.get(w))); };
 				const group = [real[at]];
 				for (let i = at - 1; i >= 0 && real[i + 1].line - real[i].line === 1 && shape(real[i]) === shape(real[at]); i--) group.push(real[i]);
 				for (let i = at + 1; i < real.length && real[i].line - real[i - 1].line === 1 && shape(real[i]) === shape(real[at]); i++) group.push(real[i]);
-				const rest = group.filter(q => q !== real[at] && now[q.line - 1] === m.raw[q.line - 1]);
+				// A + ties a rule to the one above it, so the first rule of a group has none.
+				const first = Math.min(...group.map(q => q.line));
+				let rest = group.filter(q => q !== real[at] && now[q.line - 1] === m.raw[q.line - 1] && !(put === '+' && (q.plus || q.line === first)));
 				if (!rest.length || now.length !== m.raw.length) return;
-				const next = now.slice();
-				for (const q of rest) { const t = next[q.line - 1], tail = (t.match(/\s*(\/\/.*|\([^()]*\))\s*$/) || [''])[0]; next[q.line - 1] = put === end ? t.slice(0, t.length - tail.length).replace(/\s+$/, '') + ' ' + put + tail : t.replace(/^\s*/, x => x + put + ' '); }
-				const w = bench.open(next);
+				const withWord = list => { const next = now.slice(); for (const q of list) { const t = next[q.line - 1], tail = (t.match(/\s*(\/\/.*|\([^()]*\))\s*$/) || [''])[0]; next[q.line - 1] = put === end ? t.slice(0, t.length - tail.length).replace(/\s+$/, '') + ' ' + put + tail : t.replace(/^\s*/, x => x + put + ' '); } return next; };
+				// again and late: only the lines where it is seen to make a difference in play
+				if (put !== '+') {
+					const all = bench.open(withWord(rest));
+					if (!all.sim || !base.sim) return;
+					rest = rest.filter(q => { const but = bench.open(withWord(rest.filter(z => z !== q))); return but.sim && differ(base, all, but) === true; });
+					if (!rest.length) return;
+				}
+				const next = withWord(rest), w = bench.open(next);
 				if (w.late || !w.errors || w.errors.length || w.warnings.length > v.warnings.length) return;
 				const g = base.sim && w.sim ? levelGain(bench, v, w) : 0, fix = g !== null && g < 0 ? null : fixBetween(m.raw, next, n.line);
 				if (!fix) return;
