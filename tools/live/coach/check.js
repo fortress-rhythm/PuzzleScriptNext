@@ -38,7 +38,7 @@ if (require.main === module) {
 		t.attempts++;
 		if (c.errors.length) { t['does not compile']++; if (talk) console.log('ERRORS', n, a.d, c.errors.map(e => e.text).join(' ')); return; }
 		if (engine) { const d = exercises.find(src), s = exercises.steps(src, d, engine); let r; do r = s.next(); while (!r.done); const b = C.bench(d, options).run(C.readLines(src)); if (!b || b.passed !== r.value.passed) { differ++; console.log('the checks disagree', a.d, n, b && b.passed, r.value.passed); } }
-		{ const b = C.bench(exercises.find(src), options).run(C.readLines(src)); if (b && b.pass.every(Boolean)) { t['nothing wrong']++; if (talk) console.log('NOTHING WRONG', n, a.r.join(' ; ')); return; } }
+		{ const d = exercises.find(src), b = C.bench(Object.assign({}, d, { cases: d.cases.concat(d.extra || []) }), options).run(C.readLines(src)); if (b && b.pass.every(Boolean)) { t['nothing wrong']++; if (talk) console.log('NOTHING WRONG', n, a.r.join(' ; ')); return; } }
 		const u = process.cpuUsage().user, r = C.look(src, options); times.push((process.cpuUsage().user - u) / 1000);
 		if (r) tries.push(r.work);
 		const fits = r && (r.kind === 'line' ? [].concat(a.bad || []).some(b => r.before.includes(b)) : a.missing !== undefined && r.about.name.includes(a.missing)), k = !r ? 'quiet' : fits ? 'right' : 'wrong';

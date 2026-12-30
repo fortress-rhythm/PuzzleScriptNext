@@ -8,11 +8,15 @@
 //                                                 drills/check.js disagree on a starter or an answer
 //   node tools/live/build-exercises.js --check 04 my.txt 10 other.txt ...     the same, on these files too
 //
+// Each drill also gets `extra`: more checks, from coach/extra-checks.js, that drills/check.js doesn't have.
+// They don't count in passed and total. The coach uses them, and steps() says in `more` which one fails.
+//
 // drills/answers is only read by --check. Nothing from it goes into the file.
 'use strict';
 const fs = require('fs'), path = require('path');
 const { spawnSync } = require('child_process');
 const ROOT = path.join(__dirname, '..', '..'), DRILLS = path.join(ROOT, 'drills'), OUT = path.join(ROOT, 'src/js/live/exercises.js');
+const EXTRA = require('./coach/extra-checks.js');
 const read = f => fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n');
 
 // What someone has written so far: the rules and win conditions, without notes and spacing.
@@ -38,7 +42,7 @@ function build() {
 	const hooks = asWritten(take('the engine hooks', /return loadEngine\(`\n([\s\S]*?)\n\t` \+ extra\);/));
 	const drills = fs.readdirSync(DRILLS).filter(d => /^\d\d-/.test(d)).sort().map(d => {
 		const starter = read(path.join(DRILLS, d, 'starter.txt'));
-		return { id: d.slice(0, 2), title: titleOf(starter), start: written(starter), cases: JSON.parse(read(path.join(DRILLS, d, 'checks.json'))).cases };
+		return { id: d.slice(0, 2), title: titleOf(starter), start: written(starter), cases: JSON.parse(read(path.join(DRILLS, d, 'checks.json'))).cases, extra: EXTRA[d.slice(0, 2)] || [] };
 	});
 	return `// Made by tools/live/build-exercises.js from drills/. Don't edit it here: change the
 // drill and run that again. See README.md in this folder.
@@ -66,15 +70,18 @@ const titleOf = ${titleOf.toString()};
 		return DRILLS.find(d => d.title === title) || null;
 	}
 	// Runs a drill's cases, stopping for breath after each one. engine evaluates code where
-	// the engine and HOOKS are. Returns { id, started, passed, total, first: the first case that fails }.
+	// the engine and HOOKS are. Returns { id, started, passed, total, first: the first case that fails, more }.
+	// more: when all of them pass, the first of the extra checks that fails (these are not in drills/check.js).
 	function* steps(source, drill, engine) {
-		const out = { id: drill.id, started: written(source) !== drill.start, passed: 0, total: drill.cases.length, first: null };
-		for (const c of drill.cases) {
+		const out = { id: drill.id, started: written(source) !== drill.start, passed: 0, total: drill.cases.length, first: null, more: null };
+		for (const c of drill.cases.concat(drill.extra || [])) {
+			const extra = !drill.cases.includes(c);
+			if (extra && (out.first || out.more)) break;
 			let r;
 			run = engine;
 			try { r = checkCase(source, c); } catch (e) { r = { ok: false, why: 'the checker crashed: ' + e.message }; }
-			if (r.ok) out.passed++;
-			else if (!out.first) out.first = { name: c.name, map: c.map, keys: c.keys || '', expect: c.expect, why: r.why, shown: r.shown || null };
+			if (r.ok) { if (!extra) out.passed++; }
+			else if (!out.first) out[extra ? 'more' : 'first'] = { name: c.name, map: c.map, keys: c.keys || '', expect: c.expect, why: r.why, shown: r.shown || null };
 			yield;
 		}
 		return out;
@@ -107,7 +114,7 @@ function check(more) {
 		let r = null;
 		if (drill) { const s = X.steps(source, drill, makeEngine(X.HOOKS)); let n; do n = s.next(); while (!n.done); r = n.value; }
 		const ours = r && r.passed + '/' + r.total;
-		say(!!r && drill.id === id && ours === theirs && (r.first ? r.first.name : null) === theirFirst && (kind !== 'starter' || !r.started) && (kind !== 'answer' || r.started && !r.first),
+		say(!!r && drill.id === id && ours === theirs && (r.first ? r.first.name : null) === theirFirst && (kind !== 'starter' || !r.started) && (kind !== 'answer' || r.started && !r.first && !r.more),
 			`${id} ${kind || path.relative(process.cwd(), file)}: ${ours}${ours === theirs ? '' : ', but drills/check.js says ' + theirs}`);
 	}
 	console.log(bad ? bad + ' failed' : 'all good');

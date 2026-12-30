@@ -96,7 +96,15 @@ var LiveCoach = (function () {
 		const wide = Math.max(...drill.cases.map(c => c.map[0].length)), high = Math.max(...drill.cases.map(c => c.map.length));
 		const full = m => { const l = m.map(r => r + '.'.repeat(wide - r.length)); while (l.length < high) l.push('.'.repeat(wide)); return l.join('\n'); };
 		for (const c of drill.cases) { const e = Array.isArray(c.expect); at.push([maps.length, e ? maps.length + 1 : -1]); maps.push(full(c.map)); if (e) maps.push(full(c.expect)); }
-		const levels = '\nLEVELS\n\n' + maps.join('\n\n') + '\n';
+		// Only one tiny level is compiled with the game. The boards are filled in here, which is much quicker.
+		const levels = '\nLEVELS\n\n.\n', n = wide * high, maps2 = maps.map(m => m.split('\n'));
+		const fill = state => {
+			const S = state.STRIDE_OBJ, cells = {}, ground = state.layerMasks[state.backgroundlayer].data;
+			return maps2.map(m => { const out = new Int32Array(n * S); for (let x = 0; x < wide; x++) for (let y = 0; y < high; y++) {
+				const g = m[y][x], c = cells[g] || (cells[g] = (() => { const ids = state.glyphDict[g] || state.glyphDict[low(g)], d = new Int32Array(S); if (!ids) return d; for (const id of ids) if (id >= 0) d[id >> 5] |= 1 << (id & 31); if (!d.some((v, i) => v & ground[i])) d[state.backgroundid >> 5] |= 1 << (state.backgroundid & 31); return d; })());
+				for (let k = 0; k < S; k++) out[(x * high + y) * S + k] = c[k];
+			} return out; });
+		};
 		const b = { tried: 0, state: null };
 		b.run = lines => {
 			let text = '';
@@ -106,7 +114,7 @@ var LiveCoach = (function () {
 			const first = b.tried === 1;
 			let r = null;
 			const c = o.compile(text + levels);
-			if (!c.errors.length && c.state && c.state.levels.length === maps.length) {
+			if (!c.errors.length && c.state && maps2.every(m => m.every(r => [...r].every(g => c.state.glyphDict[g] || c.state.glyphDict[low(g)])))) {
 				let program = null;
 				try { program = o.FastEngine.compile(c.state); } catch (e) { program = null; }
 				if (program && !program.unsupported) { program.backend = 'js'; b.state = b.state || c.state; r = play(c.state, program, first); }
@@ -115,21 +123,21 @@ var LiveCoach = (function () {
 			return r;
 		};
 		function play(state, program, first) {
-			const S = state.STRIDE_OBJ, shown = new Int32Array(S), pass = [], miss = [], ends = [];
+			const S = state.STRIDE_OBJ, filled = fill(state), board = program.board(wide, high), shown = new Int32Array(S), pass = [], miss = [], ends = [];
 			for (const k in state.glyphDict) if (k.length === 1) for (const id of state.glyphDict[k]) if (id >= 0) shown[id >> 5] |= 1 << (id & 31);
 			let stuck = false;
 			drill.cases.forEach((c, i) => {
 				if (stuck) return;
-				const l = state.levels[at[i][0]], board = program.board(l.width, l.height);
+				const l = filled[at[i][0]];
 				let won = false, crash = false;
 				if (board.setRandom) { let s = 7; board.setRandom(() => { s = Math.imul(s ^ (s >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0; return (s >>> 0) / 4294967296; }); }
-				board.load(l.objects);
-				for (const k of c.keys || '') if (k in KEYS) { const fl = board.move(KEYS[k]); if (fl & F.WIN) won = true; if (fl & F.CRASH) crash = true; if (fl & F.LOOPED && !first) { stuck = true; b.tried += 4; return; } if (fl & F.RESTART) board.load(l.objects); }
-				const now = board.objects, n = l.width * l.height * S;
+				board.load(l);
+				for (const k of c.keys || '') if (k in KEYS) { const fl = board.move(KEYS[k]); if (fl & F.WIN) won = true; if (fl & F.CRASH) crash = true; if (fl & F.LOOPED && !first) { stuck = true; b.tried += 4; return; } if (fl & F.RESTART) board.load(l); }
+				const now = board.objects, n = wide * high * S;
 				let bad = 0, hash = won ? 1 : 2;
 				for (let k = 0; k < n; k++) hash = Math.imul(hash ^ (now[k] & shown[k % S]), 0x01000193) + (hash >>> 13) | 0;
 				if (c.expect === 'win') bad = won ? 0 : 1; else if (c.expect === 'no win') bad = won ? 1 : 0;
-				else { const want = state.levels[at[i][1]].objects; for (let k = 0; k < n; k++) if ((now[k] ^ want[k]) & shown[k % S]) bad++; }
+				else { const want = filled[at[i][1]]; for (let k = 0; k < n; k++) if ((now[k] ^ want[k]) & shown[k % S]) bad++; }
 				pass.push(!bad && !crash); miss.push(crash ? 9 : bad); ends.push(hash);
 			});
 			if (stuck) return null;          // rules that go round and round are no help, and slow
@@ -328,13 +336,9 @@ var LiveCoach = (function () {
 	}
 
 	// ---- looking ----
-	function* steps(source, options) {
-		const o = options || {}, X = o.exercises || (typeof LiveExercises !== 'undefined' ? LiveExercises : null), drill = X && X.find(source);
-		if (!drill || drill.cases.some(c => /[^ULDRXT ]/i.test(c.keys || ''))) return null;
-		const lines = readLines(source), b = bench(drill, o), base = b.run(lines), most = o.most || MOST, total = drill.cases.length;
-		if (!base || base.passed === total) return null;
-		// the words the game has
-		const state = b.state, spelled = new Map(), given = new Set(), start = new Set(drill.start.split('\n'));
+	// the words the game has, and which lines came with the exercise
+	function known(lines, drill, state) {
+		const spelled = new Map(), given = new Set(), start = new Set(drill.start.split('\n'));
 		for (const l of lines) for (const x of l.code.split(/[\s,=|[\]]+/)) if (x && !spelled.has(low(x))) spelled.set(low(x), x);
 		const name = x => spelled.get(low(x)) || x, things = Object.keys(state.objects).filter(x => low(x) !== 'background').map(name), props = new Map();
 		for (const k in state.propertiesDict || {}) if (k.length > 1 && !state.objects[k]) props.set(low(k), state.propertiesDict[k].map(low));
@@ -345,6 +349,14 @@ var LiveCoach = (function () {
 		lines.forEach((l, i) => { if (l.section === 'collisionlayers' && l.code && asGiven.includes(squash(l.code))) given.add(i); });
 		if (lines.filter(l => l.code && (l.section === 'rules' || l.section === 'winconditions')).length < drill.start.split('\n').filter(Boolean).length) begun = true;
 		const w = { groups: [...props.keys()].filter(k => k !== 'player').map(name).slice(0, 3), names: things.concat([...props.keys()].filter(k => !(k === 'player' && things.some(t => low(t) === k))).map(name)), things, props, given, player: name('player'), wall: things.find(t => low(t) === 'wall') };
+		return { w, name, start, asGiven, squash, begun };
+	}
+	function* steps(source, options) {
+		const o = options || {}, X = o.exercises || (typeof LiveExercises !== 'undefined' ? LiveExercises : null), it = X && X.find(source), drill = it && Object.assign({}, it, { cases: it.cases.concat(it.extra || []) });
+		if (!drill || drill.cases.some(c => /[^ULDRXT ]/i.test(c.keys || ''))) return null;
+		const lines = readLines(source), b = bench(drill, o), base = b.run(lines), most = o.most || MOST, total = drill.cases.length;
+		if (!base || base.passed === total) return null;
+		const state = b.state, { w, name, start, asGiven, squash, begun } = known(lines, drill, state), { things, props, given } = w;
 		// lines that came with the exercise and were changed: how about putting them back?
 		const back = [];
 		if (!TO_MEND.has(drill.id)) {
@@ -470,6 +482,6 @@ var LiveCoach = (function () {
 		return out;
 	}
 	function look(source, options) { const s = steps(source, options); let r; do r = s.next(); while (!r.done); return r.value; }
-	return { look, steps, bench, readLines, readRule, writeRule };
+	return { look, steps, bench, changes, apply, known, readLines, readRule, writeRule };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = LiveCoach;

@@ -286,6 +286,90 @@ async function main() {
 	await page.click('[data-act=exercise]');
 	check('More shows the first thing that fails, as maps', await page.$$eval('.live-maps pre', e => e.length) === 3, (await page.$eval('.live-exercise', e => e.innerText)).replace(/\n+/g, ' / '));
 	await shot(page, 'exercise');
+
+	// ---- where to look in a drill
+	{
+		const withRules = (d, rules) => fs.readFileSync(path.join(ROOT, 'drills', d, 'starter.txt'), 'utf8').replace(/\r\n/g, '\n').replace(/^RULES\n=+\n/m, m => m + '\n' + rules.join('\n') + '\n');
+		const coach = () => page.evaluate(() => (document.querySelector('.live-coach') || { innerText: '' }).innerText.replace(/\n+/g, ' / '));
+		const heard = () => page.$eval('.live-spoken', e => e.textContent);
+		const pressed = () => page.evaluate(() => document.activeElement.dataset.act + ': ' + document.activeElement.textContent);
+		const remarks = () => page.$$eval('.live-lead, .live-aside, [data-act=fix]', e => e.length);
+		const openDrill = async (d, rules) => { await tryDrill(withRules(d, rules)); await page.waitForSelector('[data-act=coach]'); };
+		const askWhere = async () => {
+			await page.focus('[data-act=coach]');
+			const from = Date.now();
+			await page.keyboard.press('Enter');
+			const at = await coach();
+			await page.waitForFunction(() => { const c = LiveUI.look().exercise.coach; return c && c.done; }, null, { timeout: 20000 });
+			await page.waitForFunction(() => !document.querySelector('[data-act=coach][aria-disabled]'));
+			return { at, ms: Date.now() - from };
+		};
+		await tryDrill(push);
+		await page.waitForTimeout(300);
+		check('an untouched drill has no Where should I look?', !await page.$('[data-act=coach]'));
+		const slip = '[ > Player | Crate ] -> [ > Player | Crate ]';
+		await openDrill('01-push', [slip]);
+		await page.waitForTimeout(3500);
+		check('nothing looks until it is asked for', (await look(page)).exercise.coach === null && !await coach());
+		check('one voice: no other remark on a drill that runs', await remarks() === 0, (await text()).replace(/\n+/g, ' / '));
+		const waited = await askWhere();
+		said = await coach();
+		const line = await page.evaluate(t => editor.getValue().split('\n').indexOf(t) + 1, slip);
+		check('where to look: says that it is looking, then the line', (/Looking/.test(waited.at) || waited.ms < 400) && said.includes('Look at line ' + line) && !/could be|What to try|has none/.test(said), waited.ms + ' ms: ' + said);
+		check('read out, and the keyboard stays on the button', /Look at line/.test(await heard()) && /^coach: Tell me more$/.test(await pressed()), await pressed());
+		await shot(page, 'coach-where');
+		await page.keyboard.press('Enter');
+		said = await coach();
+		check('Tell me more: a stronger hint, not the change', /has none/.test(said) && !/could be|What to try/.test(said) && /Show me the change/.test(await pressed()), said);
+		await page.keyboard.press('Enter');
+		said = await coach();
+		check('Show me the change: the line as it is and what to try, to read and not to press', said.includes(slip) && /It could be|What to try/.test(said) && said.includes('| > Crate ]') && !/more to do/.test(said) && await page.$$eval('.live-coach button', e => e.map(x => x.dataset.act).join()) === 'coachline,coach', said);
+		await shot(page, 'coach-change');
+		await page.keyboard.press('Enter');
+		check('Hide this folds it all away', !await coach() && /Where should I look/.test(await pressed()), await pressed());
+		await page.keyboard.press('Enter');
+		await page.waitForTimeout(100);
+		check('asked again it answers at once, from the first step', /Look at line/.test(await coach()) && !/has none/.test(await coach()));
+		// How the change is shown depends on what kind it is.
+		const kinds = await page.evaluate(() => {
+			const c = LiveUI.look().exercise.coach, was = Object.assign({}, c.said), out = [];
+			for (const [kind, after] of [['line', '[ A ] -> [ B ]'], ['advice', 'Take this line out.'], [undefined, 'Put this rule first.']]) {
+				c.step = 3; c.said.afterKind = kind; c.said.after = after;
+				LiveUI.look(); document.querySelector('[data-act=exercise]').click();
+				out.push(Array.from(document.querySelectorAll('.live-coach code')).map(x => x.textContent).slice(1).join() + '|' + /What to try: /.test(document.querySelector('.live-coach').innerText));
+			}
+			Object.assign(c.said, was); if (!was.afterKind) delete c.said.afterKind; c.step = 1;
+			document.querySelector('[data-act=exercise]').click();
+			return out;
+		});
+		check('a line is shown as code, advice as a sentence, and unmarked counts as advice', JSON.stringify(kinds) === JSON.stringify(['[ A ] -> [ B ]|false', '|true', '|true']), JSON.stringify(kinds));
+		await page.click('[data-act=coachline]');
+		check('Go to line goes there', await page.evaluate(() => editor.hasFocus() && editor.getCursor().line + 1) === line);
+		await page.evaluate(n => editor.replaceRange(' ', { line: n - 1, ch: editor.getLine(n - 1).length }, undefined, '+input'), line);
+		await until(page, s => s.read && s.exercise && s.exercise.tried && !s.exercise.coach, 15000);
+		await page.waitForTimeout(700);
+		check('a changed text starts afresh', !await coach() && !!await page.$('[data-act=coach]'));
+		// These two are set by hand, so that they hold however clever the coach gets.
+		await openDrill('01-push', [slip]);
+		await askWhere();
+		const redraw = change => page.evaluate(change => { Object.assign(LiveUI.look().exercise.coach, change.coach); Object.assign(LiveUI.look().exercise.coach.said || {}, change.said); document.querySelector('[data-act=exercise]').click(); }, change);
+		await redraw({ coach: { step: 2 }, said: { all: false } });
+		said = await coach();
+		check('a change that isn\'t everything says so, and stops at the second hint', /there may be more to do/.test(said) && /has none/.test(said) && /Hide this/.test(said) && !/Show me the change|could be|What to try/.test(said) && !!(await look(page)).exercise.coach.said.after, said);
+		await redraw({ coach: { step: 1, said: null } });
+		said = await coach();
+		check('when it can\'t tell it says so', /hard to say where to look/.test(said) && /ask your teacher/.test(said) && /Hide this/.test(said) && !await page.$('[data-act=coachline]'), said);
+		await shot(page, 'coach-lost');
+		await openDrill('03-chain-push', ['[ > Player | Crate ] -> [ > Player | > Crate ]', '[ > Player | Barrel ] -> [ > Player | > Barrel ]']);
+		await askWhere();
+		await page.keyboard.press('Enter');
+		said = await coach();
+		check('a rule that isn\'t there yet: no line and no change to show', /None of your rules does this yet/.test(said) && /Write one more rule/.test(said) && /Hide this/.test(said) && !await page.$('[data-act=coachline]'), said);
+		await shot(page, 'coach-missing');
+		await page.evaluate(x => loadGame(x), withRules('01-push', ['[ > Player | Craet ] -> [ > Player | > Craet ]']));
+		await page.waitForFunction(() => /should be Crate/.test(document.querySelector('.live-body').innerText), null, { timeout: 10000 }).catch(() => {});
+		check('a drill that doesn\'t compile is still explained, without the coach', /should be Crate/.test(await text()) && !await page.$('[data-act=coach]'), (await text()).replace(/\n+/g, ' / '));
+	}
 	await tryDrill(push.replace('Drill 01: Push', 'Drill 01: Oil rig')).catch(() => {});
 	await until(page, settled);
 	check('another game with a drill-like title gets no exercise check', !(await look(page)).exercise);

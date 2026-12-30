@@ -585,7 +585,11 @@ var LiveUI = (function () {
 		// The explanations take a little longer. Until they are here the last ones
 		// stay, unless they were about a game that ran and this one doesn't, or the
 		// other way round.
-		if (g.known) g.explained = true;
+		if (COACH && m.ok && m.exercise) {        // one voice about an exercise that runs: the coach's, when asked
+			g.explained = true;
+			g.explanations = [];
+			problemShown = null;
+		} else if (g.known) g.explained = true;
 		else if (g.wasBroken !== !m.ok) { g.explanations = []; problemShown = null; }
 		if (m.ok) {
 			good = g;
@@ -1267,14 +1271,14 @@ var LiveUI = (function () {
 		game.coach.done = true;
 		game.coach.said = said && said.begun ? said : null;
 	}
-	function coachSteps(said) { return !said ? 1 : said.after === null || said.after === undefined ? 2 : 3; }
+	function coachSteps(said) { return !said ? 1 : said.all && said.after ? 3 : 2; }
 	// The words of the step just asked for, for screen readers.
 	function coachWords(c) {
 		if (!c.done) return 'Looking through your rules\u2026';
 		if (!c.said) return NO_IDEA;
 		if (c.step === 1) return c.said.hints[0];
 		if (c.step === 2) return c.said.hints[1];
-		return 'It says: ' + c.said.before + '. It could be: ' + c.said.after;
+		return 'It says: ' + c.said.before + (c.said.afterKind === 'line' ? '. It could be: ' : '. What to try: ') + c.said.after;
 	}
 	function fillCoach(c, box) {
 		var part = box.appendChild(make('div', 'live-coach')), s = c.said, row = make('div', 'live-row');
@@ -1291,13 +1295,9 @@ var LiveUI = (function () {
 					if (code) p.appendChild(make('code', '', code));
 				};
 				one('Line ' + s.line + ' says ', s.before);
-				// Mostly the line as it could be, but some changes are told in words.
-				s.after.split('\n').forEach(function (t) {
-					var own = /^and (.*) on a line of its own$/.exec(t);
-					if (own) one('and a new line ', own[1]);
-					else if (/^(Take this line out|Put this rule )/.test(t)) one(t);
-					else one('It could be ', t);
-				});
+				// A line as it could be, or advice in words. Only to read: nobody's rules are changed for them.
+				if (s.afterKind === 'line') one('It could be ', s.after);
+				else say('live-text', 'What to try: ' + s.after, part);
 			}
 			if (s.kind === 'line' && !s.all) say('live-quiet', 'This helps, but there may be more to do after it.', part);
 			if (s.line) button(row, 'coachline', 'Go to line ' + s.line, function () { goTo(s.line); });
@@ -1334,9 +1334,6 @@ var LiveUI = (function () {
 			if (!/^level-/.test(e.kind || '')) return true;
 			return !(l && wordsFor(game, l.key).sign === 'impossible');
 		});
-		// While the coach is pointing at a line, nothing else points somewhere else, or gives the answer away.
-		var c = canCoach() && game.coach;
-		if (c && c.step && c.said) return { list: list.filter(function (e) { return /^level-/.test(e.kind || '') || c.said.line && e.line === c.said.line; }), lead: false };
 		var at = list.findIndex(function (e) {
 			if (!(e.confidence >= 0.5) || /^level-/.test(e.kind || '')) return false;
 			return levels.length && no === levels.length || !won && /^(rule-nothing|no-arrow-left|no-arrow-right)$/.test(e.kind);

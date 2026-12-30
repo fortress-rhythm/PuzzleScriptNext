@@ -298,8 +298,10 @@ or its checker:
     node tools/live/build-exercises.js --check    // is it up to date, and does it agree with drills/check.js on every starter and answer
 
 While something in it fails, "Where should I look?" runs `LiveCoach.steps` in the worker, only when pressed. It
-shows one step at a time: where, then why, then the change. Meanwhile the explainer's remarks about other lines
-stay away. `COACH = false` in `ui.js` switches it off.
+shows one step at a time: where, then why, then the change, which is only shown when it makes every check pass
+(`all`), and only to read. `afterKind` 'line' shows it as code; anything else is advice, shown as a sentence.
+The explainer says nothing about an exercise that compiles, so that there is one voice; about one that doesn't, it
+speaks as always. `COACH = false` in `ui.js` puts both back as they were without the coach.
 
 ## Text tools
 
