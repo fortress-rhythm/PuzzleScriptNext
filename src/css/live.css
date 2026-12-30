@@ -64,7 +64,7 @@
 .live-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; padding: 4px 0; }
 /* When the panel has to scroll, its buttons stay in sight. */
 .live-body .live-row { position: sticky; bottom: -10px; background: #16233a; }
-.live-body .live-lead ~ .live-row { position: static; }
+.live-body .live-lead ~ .live-row, .live-body .live-exercise ~ .live-row { position: static; }
 .live-btn { padding: 2px 12px; }
 .live-panel .live-main { background: #22609b; border-color: #22609b; color: #fff; }
 .live-panel .live-main:hover { background: #2a70b3; border-color: #8cc4ff; }

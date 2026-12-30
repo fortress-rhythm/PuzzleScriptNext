@@ -391,6 +391,7 @@ async function exercises() {
 		await askWhere();
 		said = await coach();
 		check('and the coach can be asked about it', /Look at line \d+|None of your rules|hard to say/.test(said) && await page.$$eval('.live-coach button', e => e.length > 0), said);
+		check('its next button is in sight, with nothing over it', await page.evaluate(() => { const b = document.querySelector('.live-coach [data-act=coach]'), q = b.getBoundingClientRect(); return document.elementFromPoint(q.x + q.width / 2, q.y + q.height / 2) === b; }));
 		await shot(page, 'coach-more');
 		check('read out as not done yet', await tryDrill(withRules('01-push', ['[ Player | Crate ] -> [ > Player | > Crate ] '])).then(() => page.waitForFunction(() => /All 5 checks pass, but/.test(document.querySelector('.live-spoken').textContent), null, { timeout: 8000 })).then(() => true, () => false), await heard());
 		await page.evaluate(x => loadGame(x), withRules('01-push', ['[ > Player | Craet ] -> [ > Player | > Craet ]']));
