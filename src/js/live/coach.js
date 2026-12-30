@@ -511,8 +511,20 @@ var LiveCoach = (function () {
 		const ended = new Set(off2.map(y => y[0]));
 		// the firing that did the harm: it took something away that is missing at the end, or put something where it shouldn't be
 		const harm = h => h.was.some(x => extra.some(([id, q]) => q === x.c && !bit(x.o, id) && bit(x.o2, id)) || lack.some(([id, q]) => q === x.c && bit(x.o, id) && !bit(x.o2, id)));
+		const goes = (V, id) => { const at = layerOf(id) * 8; return (V[at >> 5] >>> (at & 31)) & 31; };
+		const lookFor = n => { const k = low(n); if (state.objects[k]) return [state.objects[k].id]; const l = w.props.get(k); return l && l.every(x => state.objects[x]) ? l.map(x => state.objects[x].id) : null; };
+		const meant = (m, d) => { if (m === '>') return [d]; if (m === '<') return [BACK[d]]; if (m === '^') return [TURN[d]]; if (m === 'v') return [BACK[TURN[d]]]; if (FACES[m]) return [FACES[m]]; if (m === 'moving' || m === 'orthogonal') return [1, 2, 4, 8]; if (m === 'horizontal') return [4, 8]; if (m === 'vertical') return [1, 2]; if (m === 'parallel') return [d, BACK[d]]; if (m === 'perpendicular') return [TURN[d], BACK[TURN[d]]]; if (m === 'action') return [16]; if (m === 'stationary') return [0]; return null; };
+		// The compiler turns rules going up or left round, to go down or right. Here they are put back as they were written.
+		for (const turn of t.turns) for (const g of turn.groups) for (const h of g.hits) {
+			const k = srcOf(h.line), r = k !== undefined && readRule(lines[k].code); if (!r || r.L.flat().includes(null) || h.dir !== 2 && h.dir !== 8 || r.L.some((p, x) => !h.places[x] || p.length !== h.places[x].length)) continue;
+			const p = r.prefix.find(x => WAYS.includes(x)), fits = (P, d) => r.L.every((row, x) => row.every((cell, y) => cell.every(at => {
+				const q = P[x][y], u = h.was.find(z => z.c === q), O = u ? u.o : g.O.slice(q * S, q * S + S), V = u ? u.v : g.V.slice(q * (g.V.length / N), (q + 1) * (g.V.length / N)), l = (lookFor(at.n) || []).filter(id => bit(O, id)), m = meant(at.m, d);
+				return at.m === 'no' ? !l.length : l.length && (!m || l.some(id => m.includes(goes(V, id)) || !m[0] && !goes(V, id)));
+			}))), back = h.places.map(x => x.slice().reverse());
+			if (p === 'up' || p === 'left' || p !== 'down' && p !== 'right' && !fits(h.places, h.dir) && fits(back, BACK[h.dir])) { h.dir = BACK[h.dir]; h.places = back; }
+		}
 		// everything that happened, a short line for each turn. events: what the rules did to things that were going to move
-		const story = [], fired = new Map(), events = [], goes = (V, id) => { const at = layerOf(id) * 8; return (V[at >> 5] >>> (at & 31)) & 31; };
+		const story = [], fired = new Map(), events = [];
 		t.turns.forEach((turn, n) => {
 			let said = [], key_ = false; const told = new Set(), add = g => { for (const h of g.hits) { key_ = harm(h);
 				const d = deed(h), real = h.was.length || h.cmds.some(k => k !== 'again');
@@ -541,7 +553,6 @@ var LiveCoach = (function () {
 			return out.length <= 4 ? out : ['First ' + (story.length - l.slice(-3).reduce((x, y) => x + y.n, 0)) + ' other turns.'].concat(out.slice(-3));
 		};
 
-		const lookFor = n => { const k = low(n); if (state.objects[k]) return [state.objects[k].id]; const l = w.props.get(k); return l && l.every(x => state.objects[x]) ? l.map(x => state.objects[x].id) : null; };
 		// Squares to point at: rows and columns from 1, only those the check's own map has.
 		// They follow what the first sentence speaks of, the same thing on each board.
 		let marks = [];
@@ -613,7 +624,6 @@ var LiveCoach = (function () {
 			const bits = []; r.L.forEach((p, x) => p.forEach((cell, y) => { if (!cell) return; const q = h.places[x] && h.places[x][y]; if (q === undefined || q < 0) return; for (const at of cell) if (at.m !== 'no') { const z = named(at.n, q, f0 ? f0.O : cells); if (!bits.includes(z)) bits.push(z); } }));
 			return bits;
 		};
-		const meant = (m, d) => { if (m === '>') return [d]; if (m === '<') return [BACK[d]]; if (m === '^') return [TURN[d]]; if (m === 'v') return [BACK[TURN[d]]]; if (FACES[m]) return [FACES[m]]; if (m === 'moving' || m === 'orthogonal') return [1, 2, 4, 8]; if (m === 'horizontal') return [4, 8]; if (m === 'vertical') return [1, 2]; if (m === 'parallel') return [d, BACK[d]]; if (m === 'perpendicular') return [TURN[d], BACK[TURN[d]]]; if (m === 'action') return [16]; if (m === 'stationary') return [0]; return null; };
 		// > ^ v < turn with the direction a rule is tried in: what does such a sign mean here?
 		const PIC = { '^': 1, v: 2, '<': 4, '>': 8 }, turned_ = (r, d) => { if (!DIRS[d]) return ''; const l = r.L.flat().filter(Boolean).flat().map(at => at.m).filter(m => PIC[m] && meant(m, d)[0] !== PIC[m]), m = l.find(m => m !== '>') || l[0]; return m ? m + ' means ' + DIRS[meant(m, d)[0]] + ', not ' + DIRS[PIC[m]] + ': these signs turn with the rule.' : ''; };
 		const facing = (r, h) => {
