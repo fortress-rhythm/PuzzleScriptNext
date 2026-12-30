@@ -11,6 +11,7 @@
 //   that go after "What to try:". why: the kind of change, or 'where' when it only knows where to look.
 //   why 'given': a line that came with the exercise is gone or changed, and having it back helps. When it is gone, line is
 //   where it belongs (the line it goes above, or the heading it goes under), and after is advice.
+//   When it is gone and having it back isn't enough, hints[1] of any kind starts with that rule.
 // kind 'missing': the rule isn't there yet. line, before and after are null.
 // kind 'trace': no line is clearly to blame, so it says what the student's rules really do in the check: which of them
 //   work and what they change, or that none does and what the nearest one is waiting for. These are facts, not guesses.
@@ -814,7 +815,7 @@ var LiveCoach = (function () {
 			late: () => waits !== null ? L(waits) + ' looks at the board before anything has moved. With the word "late" in front it looks after the move, and then this check would come out right.' : timing,
 			floor: () => 'Background is in every square, also under ' + a(label((crowd || floor)[1])) + '. So line ' + (floor[0] + 1) + ' works there too. To ask for a free square, write "no" and the thing that mustn\'t be there, like [ no ' + label((crowd || floor)[1]) + ' ].',
 			crowd: crowded,
-			erased: () => 'On its left side there is ' + a(label(erased[1])) + ' in that square, and on its right side there is none in the same square. What isn\'t on the right side any more goes away. Write it there too, to keep it.',
+			erased: () => 'On its left side there is ' + a(label(erased[1])) + ' in that square, and on its right side there is none in the same square. What isn\'t on the right side any more goes away. ' + (erased[2] === undefined ? 'Write it there too, to keep it.' : 'To keep it, write ' + the(label(erased[1])) + ' there and not ' + the(label(erased[2])) + ': only one of them fits in a square.'),
 			halted: () => 'On the right side of a rule, a thing without a sign in front of it stands still if it had one on the left. To let it go on, keep the sign.' + (can(halted.stop) ? ' Should line ' + (halted.stop + 1) + ' do that here?' : ''),
 			stuck: () => (pushed ? '' : 'No rule makes that ' + label(stuck[1]) + ' move here. ') + (pick && pick.word && pick.can ? L(pick.k) + ' ' + pick.text + '.' : player.includes(stuck[0]) ? 'Which rule should move it when the ' + w.player + ' pushes?' : 'A rule only sees the squares it names. Which rule passes the push on to the next one?'),
 			later: () => L(later[0].k) + ' does nothing here: it needs ' + a(later[0].m.at.n) + ', and line ' + (srcOf(later[1].line) + 1) + ' makes one only after that. Rules run from top to bottom.',
