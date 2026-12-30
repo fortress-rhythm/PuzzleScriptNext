@@ -302,8 +302,8 @@ When all of the drill's own checks pass but one of the extra ones doesn't (`more
 same way; the count stays that of `drills/check.js`. While something fails, "Where should I look?" runs `LiveCoach.steps` in the worker, only when pressed. It
 shows one step at a time: where, then why, then the change, which is only shown when it makes every check pass
 (`all`), and only to read. `afterKind` 'line' shows it as code; anything else is advice, shown as a sentence.
-The explainer says nothing about an exercise that compiles, so that there is one voice; about one that doesn't, it
-speaks as always. `COACH = false` in `ui.js` puts both back as they were without the coach.
+The explainer and the shortcut warnings say nothing about an exercise that compiles, so that there is one voice; about one that doesn't, the
+explainer speaks as always. Until the exercise is done, the level's own line is quiet and has no tick. `COACH = false` in `ui.js` puts both back as they were without the coach.
 
 ## Text tools
 

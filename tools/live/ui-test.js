@@ -229,7 +229,7 @@ async function panel() {
 	await page.waitForTimeout(3500);
 	check('no warning once the gap is closed, and still winnable', r.s.levels[1].sign === 'won' && !/shortcut/.test(await page.$$eval('.live-chip', e => e.map(x => x.textContent).join())), r.s.levels[1].text);
 	for (const k of JSON.parse(fs.readFileSync(path.join(__dirname, 'insight-leaks.json'), 'utf8'))) {
-		await loadText(fs.readFileSync(path.join(ROOT, k.game), 'utf8').replace(k.find, () => k.put));
+		await loadText(fs.readFileSync(path.join(ROOT, k.game), 'utf8').replace(k.find, () => k.put).replace(/^title Drill \d+: /m, 'title '));     // as a game of one's own: a drill gets no warnings
 		r = await until(page, s => s.levels.some(l => l.warnings.some(w => w.kind === k.kind)), 15000);
 		const loud = l => l.warnings.some(w => !w.mild), at = r.s.levels.findIndex(loud);
 		check('leak pointed out: ' + k.note, r.ms !== null && r.s.levels.filter(loud).length === 1, `after ${r.ms} ms, level ${at + 1}: ${at >= 0 && r.s.levels[at].warnings[0].text}`);
@@ -284,7 +284,7 @@ async function exercises() {
 	}
 	check('exercise check agrees with drills/check.js on every starter and answer', differ.length === 0, differ.join('; ') || drills.length * 2 + ' games');
 	await page.waitForTimeout(300);
-	check('a finished drill says so', /This exercise is done/.test(await text()), (await text()).split('\n')[0]);
+	check('a finished drill says so', /This exercise is done/.test(await text()) && /\u2713 Winnable/.test(await text()) && /\u2713 Winnable/.test(await beside()), (await text()).split('\n')[0]);
 	const push = fs.readFileSync(path.join(ROOT, 'drills/01-push/starter.txt'), 'utf8').replace(/\r\n/g, '\n');
 	await tryDrill(push);
 	await page.waitForTimeout(300);
@@ -380,6 +380,20 @@ async function exercises() {
 		said = await coach();
 		check('a rule that isn\'t there yet: no line and no change to show', /None of your rules does this yet/.test(said) && /Write one more rule/.test(said) && /Hide this/.test(said) && !await page.$('[data-act=coachline]'), said);
 		await shot(page, 'coach-missing');
+		// The levels are given: no word on shortcuts, and a level that can be won doesn't look like a finished drill.
+		const pushed = withRules('02-pull', ['[ > Player | Crate ] -> [ > Player | > Crate ]']);
+		await tryDrill(pushed);
+		await until(page, settled);
+		await page.waitForTimeout(4000);
+		said = await text();
+		const level = () => page.evaluate(() => { const css = q => { const e = document.querySelector(q); return e && [getComputedStyle(e).fontWeight, getComputedStyle(e).fontSize, getComputedStyle(e).color].join(); }; return { level: css('.live-body > .live-line span:last-child'), exercise: css('.live-exercise .live-say') }; });
+		const look1 = await level();
+		check('no shortcut remarks in a drill', /Winnable in/.test(said) && !/over as soon|shortcut|without using/i.test(said) && !await page.$('[data-act=shortcut], [data-act=meant], .live-warn') && (await look(page)).levels.every(l => !l.warnings.length) && !/shortcut/.test(await beside()), said.replace(/\n+/g, ' / '));
+		check('its level line is quieter than the exercise line, without a tick', !/\u2713/.test(said + await beside()) && /Winnable/.test(await beside()) && !!await page.$('.live-minor') && parseInt(look1.level) < parseInt(look1.exercise), JSON.stringify(look1));
+		await shot(page, 'drill-not-done');
+		await tryDrill(pushed.replace('Drill 02: Pull', 'Drill 02: Tug'));
+		await until(page, s => s.levels.some(l => l.warnings.length), 8000);
+		check('the same game without the drill\'s title still gets them', (await look(page)).levels.some(l => l.warnings.length));
 		// All of the drill's own checks pass, and still it isn't right.
 		const got = await tryDrill(withRules('01-push', ['[ Player | Crate ] -> [ > Player | > Crate ]']));
 		await page.waitForSelector('[data-act=coach]');

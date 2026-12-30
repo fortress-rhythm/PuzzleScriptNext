@@ -369,7 +369,7 @@ var LiveUI = (function () {
 				var i = (selected + n) % levels.length, l = levels[i], here = n === 0 && !painted;
 				add(game, l.key, here, tried, { levelIndex: l.index });
 				var r = answers.get(l.key).result;
-				if (!r || r.status !== 'won' || !here && !rested) continue;
+				if (!r || r.status !== 'won' || !here && !rested || game.exercise) continue;
 				var as = shortcutKey(levels, i), known = shortcuts.get(as);
 				if (!known || known.of !== answerId(r)) put(here ? 3 : 7, 'insight', game, l.key, here, { what: 'shortcuts', as: as, levelIndex: l.index });
 			}
@@ -939,7 +939,7 @@ var LiveUI = (function () {
 			// Don't flash "still looking" at someone when the answer is about to arrive.
 			if (words.sign === 'looking' && c.text && Date.now() - lastKey < 700) { c.el.classList.add('live-old'); return; }
 			var start = words.sign === 'won' && game.status === 'ok' && !(painted && painted.differs && painted.index === l.index) && startsWon(levels, i);
-			var text = start ? SIGNS.won + ' ' + start : words.text ? SIGNS[words.sign] + ' ' + (words.beside || words.text) : '';
+			var text = start ? SIGNS.won + ' ' + start : words.text ? tickOf(words.sign) + (words.beside || words.text) : '';
 			if (!start && words.sign === 'won' && game.status === 'ok' && !(painted && painted.differs && painted.index === l.index) && loud(shortcutsOf(levels, i)).length) text += ' \u00b7 there may be a shortcut';
 			c.el.classList.remove('live-old');
 			if (c.text === text && c.on === (i === selected)) return;
@@ -951,7 +951,9 @@ var LiveUI = (function () {
 		});
 	}
 	// Until the check has caught up with an edit, what it said last stays.
+	// None in a course exercise: its levels are given.
 	function shortcutsOf(levels, i) {
+		if (game && game.exercise) return [];
 		var known = shortcuts.get(shortcutKey(levels, i)), a = answers.get(levels[i].key);
 		return (known ? known.list : a && a.warned || []).filter(function (s) { return !hidden[shortcutName(s, i)]; });
 	}
@@ -959,6 +961,7 @@ var LiveUI = (function () {
 	function loud(list) { return list.filter(function (s) { return !s.mild; }); }
 	// What to say instead of "Winnable in 1 move" when it is won before that.
 	function startsWon(levels, i) {
+		if (game && game.exercise) return '';
 		var known = shortcuts.get(shortcutKey(levels, i)), a = answers.get(levels[i].key);
 		var s = (known ? known.list : a && a.warned || []).find(function (x) { return x.title; });
 		return s ? s.title : '';
@@ -1216,6 +1219,9 @@ var LiveUI = (function () {
 		if (!r.first) return SIGNS.won + ' This exercise is done: all ' + r.total + ' things work.';
 		return r.passed + ' of ' + r.total + ' things work, so it isn\'t done yet.';
 	}
+	function exerciseDone() { var r = game.result; return !!r && !!r.started && !r.stuck && !failing(r); }
+	// The sign before a level's words. No tick in an exercise that isn't done: it reads as "finished".
+	function tickOf(sign) { return sign === 'won' && game && game.exercise && !exerciseDone() ? '' : SIGNS[sign] + ' '; }
 	// The check to work on: one of the drill's own, or, once those pass, one more thing the task asks for.
 	function failing(r) { return r.first || r.more; }
 	// How far a course exercise is, and the first thing that doesn't work.
@@ -1426,7 +1432,10 @@ var LiveUI = (function () {
 			if (said.lead) fillProblem(said.list, false, true, about && back);
 			var line = bodyEl.appendChild(make('p', 'live-line live-' + w.sign));
 			line.appendChild(make('span', 'live-quiet', name + '  '));
-			line.appendChild(make('span', 'live-say', SIGNS[w.sign] + ' ' + w.text));
+			// Until the exercise is done, this is not the news.
+			var aside = exercise && !exerciseDone();
+			if (aside) line.className = 'live-line live-minor';
+			line.appendChild(make('span', aside ? 'live-quiet' : 'live-say', tickOf(w.sign) + w.text));
 			if (w.more && !loud(warn).length) say('live-text', w.more);
 			if (back && !about) fillBack(back, bodyEl);
 			warn.slice(0, 2).forEach(function (s) { say(s.mild ? 'live-quiet' : 'live-warn', s.said || s.text); });
