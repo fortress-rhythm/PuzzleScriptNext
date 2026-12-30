@@ -139,4 +139,9 @@ module.exports = [
 	{ d: '11', r: ['[ > Player | PortalA ] [ PortalB ] -> [ | PortalA ] [ PortalB Player ]'], missing: 'B' },
 	{ d: '07', r: ['late [ HasKey no Player ] [ Player ] -> [ ] [ Player HasKey ]', 'late [ Player Key no HasKey ] -> [ Player HasKey ]'], missing: 'door' },
 	{ d: '12', r: [push, '[ > Player | Water ] -> [ Player | Water ]', 'late [ Player Coin ] -> [ Player ]'], w: ['No Coin', 'All Player on Exit'], missing: 'crate|bridge' },
+	// a rule for each direction, and one left out
+	{ d: '04', r: ['left [ > Player | EastOnly ] -> cancel', 'up [ > Player | EastOnly ] -> cancel', 'down [ > Player | NorthOnly ] -> cancel', 'left [ > Player | NorthOnly ] -> cancel', 'right [ > Player | NorthOnly ] -> cancel'], missing: 'E tile' },
+	{ d: '09', r: ['up [ Magnet | ... | Crate ] -> [ Magnet | ... | down Crate ]', 'left [ Magnet | ... | Crate ] -> [ Magnet | ... | right Crate ]', 'right [ Magnet | ... | Crate ] -> [ Magnet | ... | left Crate ]'], missing: 'vertically|above|below' },
+	{ d: '01', r: ['right [ > Player | Crate ] -> [ > Player | > Crate ]', 'left [ > Player | Crate ] -> [ > Player | > Crate ]', 'down [ > Player | Crate ] -> [ > Player | > Crate ]'], missing: 'up' },
+	{ d: '02', r: ['right [ Crate | > Player ] -> [ > Crate | > Player ]', 'left [ Crate | > Player ] -> [ > Crate | > Player ]', 'up [ Crate | > Player ] -> [ > Crate | > Player ]'], missing: 'down' },
 ];
