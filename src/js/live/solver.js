@@ -265,6 +265,8 @@ var LiveSolver = (function () {
 			for (let o = 0; o < g.count; o++) if (has(c.writes.pick, o)) { if (kind >= 0 && kind !== alike[o]) return true; kind = alike[o]; }
 			return false;
 		})));
+		// The board shows one object for all of its look-alikes: when any of them can change, so can that one.
+		for (const k of kinds.values()) if (meets(k.mask, varying)) add(varying, k.to);
 		const dropped = minus(and(varying, possible), matter);
 		return { possible, varying, movers, gone, made, matter, live: live1, used: [...used], again, alike: [...kinds.values()], chancy, swaps: swaps.size,
 			exact: (isEmpty(dropped) && ![...kinds.values()].some(k => meets(k.mask, varying) || has(varying, k.to))) || !(again || g.once), commands: new Set([].concat(...live1.map(r => r.commands))) };
