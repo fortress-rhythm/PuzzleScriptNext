@@ -497,6 +497,26 @@ async function exercises() {
 	check('another game with a drill-like title gets no exercise check', !(await look(page)).exercise);
 
 	await page.context().close();
+
+	// ---- a drill whose level takes a while, and then has no answer
+	page = await open(PAGE, { before: () => {
+		const set = Object.getOwnPropertyDescriptor(Worker.prototype, 'onmessage').set;
+		Object.defineProperty(Worker.prototype, 'onmessage', { set(f) {
+			set.call(this, e => {
+				if (!window.slowly || !/^(found|result)$/.test(e.data.type)) return f(e);
+				if (e.data.type === 'found') return;
+				setTimeout(() => f({ data: Object.assign({}, e.data, { finished: true, result: { status: 'unknown', reason: 'memory', positions: 5 } }) }), 1500);
+			});
+		} });
+	} });
+	await page.evaluate(x => { window.slowly = true; loadGame(x); }, push.replace(/^RULES\n=+\n/m, m => m + '\n[ > Player | Crate ] -> [ > Player | > Crate ]\n'));
+	await page.waitForFunction(() => /Checking the level/.test(document.querySelector('.live-body').innerText), null, { timeout: 8000 }).catch(() => {});
+	said = await text();
+	check('while the level is still looked at: says so, not done yet', /Everything it asks for works\. Checking the level\u2026/.test(said) && !/is done/.test(said), said.replace(/\n+/g, ' / '));
+	await until(page, s => s.levels.length && s.levels.every(l => l.sign === 'unknown'), 30000);
+	await page.waitForTimeout(600);
+	check('no answer for the level is no objection', /This exercise is done/.test(await text()) && !/can't be won/i.test(await text()), (await text()).replace(/\n+/g, ' / '));
+	await page.context().close();
 }
 
 // ================ slow and big things, the switch, and places that refuse things
