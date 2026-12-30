@@ -195,8 +195,22 @@ comes without `fix` and without the advice in words, is trusted less, and may si
 below 0.5. Notes about things only the author can decide have no `fix` either. It
 also reads comments, names and messages, and says so when a rule does something else.
 
+It reads what notes, messages and titles promise (`readPromises`), plays small scenes to
+see which promises fail, and looks for the smallest change that keeps them. A promise
+that fails now and holds after the correction makes a note sure; a correction that breaks
+another promise is dropped. The same slip on several lines gets one correction.
+
+Time is counted as work done, not read off the clock, so the answer is the same on a slow
+computer. The clock is only a brake, at 1.8 times the budget. Games with more than 200
+rules only have the compiler's complaints explained.
+
+Notes below 0.5 are guesses, meant to stay folded away: on working games they are often wrong.
+
 `tools/live/check-explain.js` scores it: `--tuned` for the cases in
-`tools/live/explain-cases`, `--alarms` for games with nothing wrong.
+`tools/live/explain-cases`, `--alarms` for games with nothing wrong, `--part 3/10` for a
+tenth of everything (about half a minute). It asks the real `worker.js`, run inside node by
+`tools/live/worker-path.js`, and says when that answers differently from `explain.js` called
+directly, or when a sentence has pieces of code in it.
 
 ## LiveHistory
 
@@ -216,7 +230,7 @@ one with under half its lines the same, starts afresh.
 
 `node tools/live/check-history.js` tries it on small slips.
 
-Remarks by `LiveExplain` on a game that runs are shown from a confidence of 0.4.
+Remarks by `LiveExplain` on a game that runs are shown from a confidence of 0.5.
 
 ## Worker messages
 

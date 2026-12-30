@@ -439,7 +439,7 @@ async function main() {
 	await page.context().close();
 
 	// ---- how sure a remark has to be, and whose reason counts
-	page = await open(PAGE, { explain: `() => [{ line: 1, kind: 'a', title: 'Hardly', text: 'T.', confidence: 0.3 }, { line: 2, kind: 'b', title: 'Perhaps', text: 'T.', confidence: 0.45 }]` });
+	page = await open(PAGE, { explain: `() => [{ line: 1, kind: 'a', title: 'Hardly', text: 'T.', confidence: 0.45 }, { line: 2, kind: 'b', title: 'Perhaps', text: 'T.', confidence: 0.55 }]` });
 	await until(page, s => settled(s) && s.problem, 6000);
 	await page.waitForTimeout(300);
 	check('a remark nobody is sure of is left unsaid', await page.$eval('.live-body', e => /Perhaps/.test(e.innerText) && !/Hardly/.test(e.innerText)));

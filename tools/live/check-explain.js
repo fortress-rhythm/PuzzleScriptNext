@@ -43,7 +43,11 @@ const engine = makeEngine(`
 		return { errors: errorStringsOnly.map(read), warnings: errorStrings.filter(s => !only.has(String(s))).map(read), state: st || null };
 	}
 `);
-const compileSource = src => engine('__compile')(src);
+const compileSource = src => {
+	const made = engine('__compile')(src);
+	if (!made.state && !made.errors.length) { made.errors = made.warnings.length ? made.warnings : [{ line: null, text: 'The game could not be read.' }]; made.warnings = []; } // as the worker does when the compiler falls over
+	return made;
+};
 // What a student sees comes out of the editor's own worker. The same question is asked of
 // explain.js here, where a crash inside it is not swallowed; the two must agree.
 const { ask } = require('./worker-path.js');

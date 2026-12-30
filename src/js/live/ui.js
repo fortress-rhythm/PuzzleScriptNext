@@ -24,7 +24,7 @@ var LiveUI = (function () {
 	var PROVER = 1;                  // the part of a split search that goes through every position
 	var LONG_LOOK = 60000;           // each press of Keep looking
 	var MOST_ROOM = 3;               // Keep looking may use this many times the usual memory
-	var DOUBT = 0.4;                 // a remark on a game that runs is left unsaid when less sure than this
+	var DOUBT = 0.5;                 // a remark on a game that runs is left unsaid when less sure than this
 	var EXPLAIN_LIMIT = 3000;        // an explanation still not ready after this is given up
 	var SILENCE = { solve: 6000, game: 12000, insight: 20000 };   // a worker this quiet is stuck
 

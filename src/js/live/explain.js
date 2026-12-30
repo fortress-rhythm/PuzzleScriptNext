@@ -1582,11 +1582,14 @@ var LiveExplain = (function () {
 			let n = 0;
 			if (solver && fair && !program.usesRandom) for (const l of levels) {
 				if (n === 3 || spentSoFar() >= until) break;
-				const q = maps[m.maps.indexOf(l)], s = solver.start(program, q, { state }), done = () => { const q = s.result(); return q.status === 'won' || q.positions > 40000 || spentSoFar() >= 1e14; };
-				while (!done() && !s.step(3)) { /* go on */ }
-				const r = s.result();
-				spend(r.positions * 0.005);
-				if (r.status === 'won' && r.moves.length > 3) n++;
+				// a search that counts comes first: it gives the same answer every time
+				const own = solve(l, 1200, until);
+				if (own.status !== 'unknown') { if (own.status === 'won' && own.moves > 3) n++; continue; }
+				// The solver shares out its time by the clock. So only "won or not" is taken from it, and it costs the same each time.
+				const s = solver.start(program, maps[m.maps.indexOf(l)], { state }), done = () => { const q = s.result(); return q.status === 'won' || q.positions > 40000 || clock.late; };
+				spend(60);
+				while (!done() && !s.step(3)) { over(); }
+				if (s.result().status === 'won') n++;
 			}
 			return n;
 		}
@@ -3768,10 +3771,10 @@ var LiveExplain = (function () {
 		['restart', /\b(restarts?|back (to|at) (the )?(very )?(start|beginning)|starts? (again|over|the level)|lose[sd]?|dies?|dead|die|killed?|kills? (you|me|him|her|the player)|game over|caught|catch(es)? (you|me)|gets? (you|me)|drown(s|ed)?)\b/],
 		['swap', /\b(swap(s|ped|ping)? (places|with|round)|(change|trade)s? places)\b/],
 		['become', /\b(turn(s|ed|ing)? (back )?(in)?to|becomes?|chang(e|es|ed|ing) (back )?(in)?to|(is|are) replaced by|opens? into|hatch(es)? into|grows? into|makes?)\b/],
-		['gone', /\b(eat(s|en|ing)?|ate|collect(s|ed|ing)?|pick(s|ed|ing)?( \w+)?( \w+)? up|pick up|pick(s|ed|ing)?|steal(s|ing)?|grab(s|bed|bing)?|gather(s|ed)?|squash(es|ed)?|crush(es|ed)?|smash(es|ed)?|break(s|ing)?|broken|destroy(s|ed)?|melt(s|ed|ing)?|pop(s|ped|ping)?|burn(s|ed|t)?( up| away)?|clean(s|ed)?( up)?|clear(s|ed)?( up)?|sweep(s)?|vanish(es|ed)?|disappear(s|ed)?|remov(e|es|ed)|goes away|go away|gone|chop(s|ped)?|cut(s)?|dig(s)?|drink(s)?|take(s|n)?|tak(e|ing)|open(s|ed|ing)?|unlock(s|ed)?|snuff(s|ed)?|blow(s|n)? out|blows? up|explodes?|kills?)\b/],
+		['gone', /\b(eat(s|en|ing)?|ate|collect(s|ed|ing)?|pick(s|ed|ing)?( \w+)?( \w+)? up|pick up|pick(s|ed|ing)?|steal(s|ing)?|grab(s|bed|bing)?|gather(s|ed)?|squash(es|ed)?|crush(es|ed)?|smash(es|ed)?|break(s|ing)?|broken|destroy(s|ed)?|melt(s|ed|ing)?|pop(s|ped|ping)?|burn(s|ed|t)?( up| away)?|clean(s|ed)?( up)?|clear(s|ed)?( up)?|sweep(s)?|vanish(es|ed)?|disappear(s|ed)?|remov(e|es|ed)|goes away|go away|gone|chop(s|ped)?|cut(s)?|dig(s)?|drink(s)?|open(s|ed|ing)?|unlock(s|ed)?|snuff(s|ed)?|blow(s|n)? out|blows? up|explodes?|kills?)\b/],
 		['pull', /\b(pull(s|ed|ing)?|drag(s|ged|ging)?|tow(s|ed|ing)?|follow(s|ed|ing)?|trail(s|ed|ing)?|comes? (along|with))\b/],
 		['push', /\b(push(es|ed|ing)?|shov(e|es|ed|ing)|nudg(e|es|ed|ing)|kick(s|ed|ing)?|roll(s|ed|ing)?|knock(s|ed|ing)?)\b/],
-		['fall', /\b(falls?|falling|fell|drops? down|dropping|sinks?|gravity|tumbles?|comes? down)\b/],
+		['fall', /\b(falls?|falling|fell|drops? down|dropping|gravity|tumbles?|comes? down)\b/],
 		['rise', /\b(rises?|floats? up|flies up|goes up)\b/],
 		['go', /\b(slides?|moves?|walks?|crawls?|runs?|flies|fly|flows?|shoots? off|drifts?|creeps?|rolls?|travels?|goes|go|comes?|blows?|steps?|swims?|hops?|jumps?|pushes|carries|carry)\b/],
 		['spread', /\b(spreads?|grows?|multipl(y|ies)|floods?|fills? up)\b/],
@@ -3855,6 +3858,7 @@ var LiveExplain = (function () {
 					else if (hit.act === 'swap') { const x = [before, next].find(q => q && !q.me); if (x) go({ act: 'swap', what: x.objs }); }
 					else {
 						// something moves
+						if (/\bleft\b/i.test(s) && /\bright\b/i.test(s) && !/\bleft (and|or) right|right (and|or) left|left\/right/i.test(s) || /\bup\b/i.test(s) && /\bdown\b/i.test(s) && !/\bup (and|or) down|down (and|or) up|up\/down/i.test(s)) continue; // there and back again
 						const dir = [['down', /\b(down(wards?)?)\b/], ['up', /\b(up(wards?)?)\b/], ['left', /\b(to the |goes |go |moves? )?left\b/], ['right', /\b(to the |goes |go |moves? )?right(?! (next|away|after|there|behind|beside|by|in|on|at|now))\b/]].filter(x => x[1].test(l)).map(x => x[0]);
 						const far = /\b(until|all the way|keeps?|as far as|shoots? off|forever|non-?stop|by itself|by themselves|on (its|their) own)\b/.test(s.toLowerCase()), one = /\b(one|a|1|single) (more )?(square|step|space|tile|cell|closer|further)\b/.test(s.toLowerCase());
 						const rel = /\bopposite\b/.test(l) ? 'opposite' : /\b(closer|towards?|nearer) ?(to )?(you|me|the player)?/.test(l) && /(closer|towards?|nearer)/.test(l) ? 'toward' : /\b(further|farther) (away)?|away from (you|me)\b/.test(l) ? 'away' : /\bsame (way|direction)\b/.test(l) ? 'same' : null;
@@ -4221,7 +4225,7 @@ var LiveExplain = (function () {
 	// A sentence often leaves something out ("a key opens the door", for the key you hold).
 	// Does a rule do what it says, once everything that rule asks for is there, and is
 	// that no more than the sentence speaks of? Then the promise isn't broken.
-	function onItsOwnTerms(m, sim, p) {
+	function onItsOwnTerms(m, sim, p, anything) {
 		if (!['gone', 'become', 'restart', 'push', 'pull'].includes(p.act)) return false;
 		const objsOf = n => (m.meaning(n) || { objs: [] }).objs, D = [[0, -1], [-1, 0], [0, 1], [1, 0]], said = ' ' + p.said.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ') + ' ';
 		const parts = o => String(o.name).replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[\s_\d]+/).filter(w => w.length > 2);
@@ -4229,7 +4233,7 @@ var LiveExplain = (function () {
 		for (const r of m.rules) {
 			if (r.special || !r.line || r.lhs.length > 3) continue;
 			const wants = r.lhs.flat(2).filter(x => x.dir !== 'no' && x.name !== '...');
-			if (!wants.some(x => objsOf(x.name).some(o => p.what.includes(o))) || !wants.every(x => objsOf(x.name).some(named))) continue;
+			if (!wants.some(x => objsOf(x.name).some(o => p.what.includes(o))) || !anything && !wants.every(x => objsOf(x.name).some(named))) continue;
 			for (const s of (m.starts || []).slice(0, 2)) for (let k = 0; k < 4; k++) {
 				const cells = s.cells.map(c => c.slice()), used = new Set();
 				const plays = wants.some(x => isPlayerName(m, x.name)), [dx, dy] = D[k];
@@ -4262,47 +4266,24 @@ var LiveExplain = (function () {
 		}
 		return false;
 	}
-	// intent.js reads sentences too, and better. When it is loaded, what it finds broken
-	// is looked at in the same way. Only when asked for (options.intent): on 400 broken
-	// practice games it found nothing that the reader in here hadn't.
-	function secondReader(m, base, mine, wanted) {
-		if (!wanted || typeof LiveIntent === 'undefined' || !base.made) return [];
-		const engine = typeof FastEngine !== 'undefined' ? FastEngine : typeof require === 'function' ? require('./fast_engine.js') : null, options = { FastEngine: engine };
-		let first, asked;
-		try { first = LiveIntent.check(m.raw.join('\n'), base.made, options); } catch (e) { return []; }
-		spend((first.work || 0) * 0.16);
-		if (!first.broken.length) return [];
-		try { asked = LiveIntent.prepare(m.raw.join('\n'), base.made, Object.assign({ promises: first.broken }, options)); } catch (e) { return []; }
-		const things = l => [].concat(l || []).map(n => m.objectMap.get(m.low(n))).filter(Boolean);
-		const ACT = { lose: 'restart', move: 'drift', push: 'push', pull: 'pull', swap: 'swap', block: 'block', gone: 'gone', become: 'become', spread: 'spread', make: 'make', leave: 'make', pass: 'pass' };
-		return first.broken.map((q, i) => {
-			const by = things(q.by), what = q.act === 'lose' && by.length ? by : things(q.what), not = q.not && q.act === 'push' ? 'still' : null;
-			if (!what.length || !ACT[q.act] || q.confidence < 0.6 || q.not && !not) return null;
-			if (mine.some(p => p.said.trim() === q.said.trim() || q.said.includes(p.said.trim()))) return null; // found already
-			const p = { id: 'i' + i, act: q.rel ? 'rel' : q.far && q.act === 'move' ? 'far' : not || ACT[q.act], what, to: things(q.to), by: by.length ? by : undefined, who: q.who ? things(q.who) : [...m.players], with: by.length ? [{ objs: by, me: false }] : [], rules: q.lines && q.lines.length ? q.lines : [], line: q.line, dir: q.dir, axis: q.axis, press: q.when === 'press' || q.press, one: q.one, far: q.far, rel: q.rel, said: q.said, sure: q.confidence, broken: true };
-			if (onItsOwnTerms(m, base.sim, p)) return null;
-			p.holds = v => { spend(2); if (!v.made) return false; v.asked = v.asked || asked.check(v.made); return v.asked[i] === true; };
-			return p;
-		}).filter(Boolean);
-	}
 	// Looks for the smallest change that makes each broken promise come true, and none of the others false.
-	function promiseFindings(m, book, bench, wantsIntent) {
+	function promiseFindings(m, book, bench) {
 		const base = bench.open(m.raw);
 		if (!base.sim || m.exercise || unwritten(m)) return;
 		const now = promisesKept(m, base);
 		if (!now) return;
-		const list = m.promises.map(p => Object.assign(p, { broken: now[p.id] === false && !onItsOwnTerms(m, base.sim, p), holds: (v, then) => then[p.id] === true })), end = spentSoFar() + WORK * 0.3;
-		list.push(...secondReader(m, base, list.filter(p => p.broken), wantsIntent));
+		const list = m.promises.map(p => Object.assign(p, { broken: now[p.id] === false && !onItsOwnTerms(m, base.sim, p) })), end = spentSoFar() + WORK * 0.3;
 		for (const p of list) {
 			if (!p.broken || spentSoFar() > end) continue;
-			const found = [];
+			const found = [], works = onItsOwnTerms(m, base.sim, p, true); // the rule works: asking for one thing more was meant
 			let best = Infinity, n = 0;
 			for (const c of changesFor(m, p)) {
 				if (bench.spent() || spentSoFar() > end || c.cost > best + 0.35 || ++n > 90) break;
+				if (works && /^(condition|late)-extra$/.test(c.kind)) continue;
 				const lines = c.lines.filter(x => x !== null), v = bench.open(lines);
 				if (!v.sim || v.warnings.length > base.warnings.length) continue;
 				const then = promisesKept(m, v);
-				if (!then || !p.holds(v, then) || then.some((k, i) => k === false && now[i] === true)) continue;
+				if (!then || then[p.id] !== true || then.some((k, i) => k === false && now[i] === true)) continue;
 				const more = then.filter((k, i) => k === true && now[i] === false).length;
 				found.push(Object.assign(c, { v, now: lines, score: c.cost - 0.15 * (more - 1) }));
 				best = Math.min(best, c.cost);
@@ -4314,7 +4295,7 @@ var LiveExplain = (function () {
 			const c = found[0];
 			if (!c || c.score > 2) continue;
 			const rival = found.find(q => q !== c && q.line !== c.line), close = rival ? rival.score - c.score : 1;
-			const conf = (p.rules.length ? 0.9 : 0.84) * (p.sure < 0.7 ? 0.85 : 1) * (c.score > 1.2 ? 0.85 : 1) * (close < 0.1 ? 0.75 : close < 0.25 ? 0.88 : 1);
+			const conf = (p.rules.length ? 0.9 : 0.84) * (p.sure < 0.7 ? 0.85 : 1) * (c.score > 1.2 ? 0.85 : 1) * (close < 0.1 ? 0.75 : close < 0.25 ? 0.88 : 1) * (m.rules.length > 14 ? 0.5 : 1); // long games say more than can be read here
 			const words = p.said.replace(/\s+/g, ' ').trim(), short = words.length > 90 ? words.slice(0, 88).replace(/\s\S*$/, '') + ' ...' : words;
 			const note = book.add('silent', c.kind, c.line, conf, c.title, 'You write "' + short + '", but that doesn\'t happen when you play. ' + c.text, { intent: true, related: c.related, edit: () => c.now });
 			note.proved = true; note.promise = p.id;
@@ -4363,6 +4344,7 @@ var LiveExplain = (function () {
 				// both could be the odd one: a third of the set decides, or the one with something missing is it
 				const third = rules.some(q => q !== r && q !== s && tell(q, W).n <= 6 && table.get(q).length === W.length);
 				if (table.get(r).length >= want.length && !third && !(d.a.length === 1 && d.b.length === 1 && !d.b.some(w => cut(w).includes(y)))) continue;
+				if (/\bgoto\b/i.test(m.raw[r.line - 1]) || d.a.concat(d.b).every(w => /^\d+$/.test(w))) continue; // level numbers and the like
 				const at = m.raw[r.line - 1], tail = (at.match(/\s*(\/\/.*|\([^()]*\))\s*$/) || [''])[0], text = want.join(' ').replace(/ (?=\])/g, ' ');
 				const has = d.b.filter(w => /\w/.test(w)), extra = d.a.filter(w => /\w/.test(w)), show = w => { const q = want.find(z => z.toLowerCase() === w); return q || w; };
 				const n = book.add('silent', 'odd-one-out', r.line, 0.95, 'This rule is not like the one on line ' + s.line, 'The two rules do the same job, one for ' + ([...W].map(cut).flat().find(w => sets.some(z => z.includes(w) && z.includes(y))) || 'one') + ' and one for ' + y + '. But ' + (d.b.length && d.a.length ? 'here it says "' + d.a.map(w => table.get(r).find(z => z.toLowerCase() === w) || w).join(' ') + '" where the other has "' + d.b.map(show).join(' ') + '".' : d.b.length ? '"' + d.b.map(show).join(' ') + '" is missing here.' : '"' + d.a.join(' ') + '" is too much here.') + ' Write:  ' + text, { after: at.match(/^\s*/)[0] + text + (/->/.test(tail) ? '' : tail), related: [{ line: s.line, text: 'the other one' }], intent: true, sure: true });
@@ -4466,6 +4448,8 @@ var LiveExplain = (function () {
 			if (!A.length || A.some(o => talkedInRules.has(o) || m.players.has(o) || !m.drawnAnywhere.has(o) || o === m.wall)) continue;
 			const P = [...m.players][0], me = m.players.size === 1 ? P.name : 'Player', bump = P.layer === A[0].layer, last = m.rules.filter(r => !r.special && r.line).pop();
 			if (!last || book.notes.some(n => n.kind === 'rule-missing' && n.confidence > 0.6)) continue;
+			// something else is taken away by the rules, and winning doesn't mention it: then the line is wrong, not the rules
+			if ([...m.drawnAnywhere].some(o => m.removed.has(o) && !m.players.has(o) && !m.wins.some(q => [q.a, q.b].some(n => n && objsOf(n).includes(o))))) continue;
 			const rule = bump ? '[ > ' + me + ' | ' + w.a + ' ] -> [ > ' + me + ' | ]' : 'late [ ' + me + ' ' + w.a + ' ] -> [ ' + me + ' ]';
 			const lines = raw.flatMap((q, i) => i === last.line - 1 ? [q, rule] : [q]), v = bench.open(lines), after = v.sim && !v.warnings.length && bench.levels(v);
 			if (!after || after.some(r => r.status === 'impossible')) continue;
@@ -4480,7 +4464,8 @@ var LiveExplain = (function () {
 			for (let i = 0; i < letters.length; i++) for (let j = 0; j < i; j++) {
 				const a = letters[j], b = letters[i], A = objsOf(a.shown), B = objsOf(b.shown);
 				if (a.names.length !== 1 || b.names.length !== 1 || A.includes(m.wall) && B.every(o => m.floor.has(o))) continue;
-				const ini = (e, f) => m.low(f.names[0])[0] === e.key ? 1 : 0, now = ini(a, a) + ini(b, b), then = ini(a, b) + ini(b, a);
+				const usual = (e, f) => e.key === '#' ? objsOf(f.shown).includes(m.wall) : /[p@]/.test(e.key) && objsOf(f.shown).some(o => m.players.has(o)); // # is a wall and P the player, nearly always
+				const ini = (e, f) => m.low(f.names[0])[0] === e.key || usual(e, f) ? 1 : 0, now = ini(a, a) + ini(b, b), then = ini(a, b) + ini(b, a);
 				if (then < now || now && then === now || /[a-z]/.test(a.key + b.key) && then === 0) continue;
 				pairs.push({ a, b, k: then - now });
 			}
@@ -4560,7 +4545,7 @@ var LiveExplain = (function () {
 			let made = text === m.raw.join('\n') ? compiled : null;
 			if (!made) spend(costOfText(text.length, clock.rules || 0));
 			try { made = made || compile && compile(text); } catch (e) { made = null; }
-			const v = { lines, made, errors: made ? made.errors || [] : null, warnings: made ? made.warnings || [] : [], sim: null, m: null, levels: null };
+			const v = { lines, errors: made ? made.errors || [] : null, warnings: made ? made.warnings || [] : [], sim: null, m: null, levels: null };
 			if (made && !v.errors.length && made.state) {
 				v.m = readGame(text); nameThings(v.m);
 				if (!v.m.advanced) { studyGame(v.m); v.sim = makeSim(v.m, made.state); }
@@ -4705,11 +4690,14 @@ var LiveExplain = (function () {
 	function winEdits(m, w) {
 		const out = [], raw = m.raw[w.line - 1];
 		const add = (kind, prior, after, title, text) => { if (after !== raw) out.push({ kind, prior, line: w.line, after, title, text }); };
-		const say = '"' + raw.trim() + '"';
+		const say = '"' + raw.trim() + '"', objs = n => (m.meaning(n) || { objs: [] }).objs, A = objs(w.a), B = w.b ? objs(w.b) : null;
+		// "No X on Y" or "Some X" that already holds when a level opens asks for nothing: no cure
+		const meets = l => l.rows.some(row => [...row].some(ch => { const g = m.glyph(ch); const o = g ? g.objs : []; return A.some(x => o.includes(x)) && (!B || B.some(x => o.includes(x))); }));
+		const maps = m.maps.filter(l => l.rows.length > 1), idle = word => maps.length > 0 && w.kind !== word.toLowerCase() && (word === 'No' ? !maps.some(meets) : word === 'Some' ? maps.every(meets) : false);
 		if (w.b) {
 			add('win-reversed', 0.72, raw.replace(/^(\s*\S+\s+)(\S+)(\s+on\s+)(\S+)/i, '$1$4$3$2'), 'The win condition may be the wrong way round', a => say + ' can\'t come true in your levels. Turned round, "' + a.trim() + '", it can.');
-			for (const word of ['All', 'Some', 'No']) add('win-wrong-word', 0.6, raw.replace(/^(\s*)\S+/, '$1' + word), 'The first word of the win condition may be wrong', a => say + ' isn\'t what your levels need. "' + a.trim() + '" works.');
-		} else for (const word of ['Some', 'No']) add('win-wrong-word', 0.6, raw.replace(/^(\s*)\S+/, '$1' + word), 'The first word of the win condition may be wrong', a => say + ' isn\'t what your levels need. "' + a.trim() + '" works.');
+			for (const word of ['All', 'Some', 'No']) if (!idle(word)) add('win-wrong-word', 0.6, raw.replace(/^(\s*)\S+/, '$1' + word), 'The first word of the win condition may be wrong', a => say + ' isn\'t what your levels need. "' + a.trim() + '" works.');
+		} else for (const word of ['Some', 'No']) if (!idle(word)) add('win-wrong-word', 0.6, raw.replace(/^(\s*)\S+/, '$1' + word), 'The first word of the win condition may be wrong', a => say + ' isn\'t what your levels need. "' + a.trim() + '" works.');
 		for (const o of m.drawnAnywhere) for (const n of [w.a, w.b].filter(Boolean))
 			if (!m.floor.has(o) && o !== m.wall && !m.meaning(n).objs.includes(o) && !m.players.has(o))
 				add('win-wrong-thing', 0.6, swapWord(raw, n, o.name), 'The win condition may name the wrong thing', () => 'With ' + say + ' the levels can\'t be won. With ' + o.name + ' in place of ' + n + ' they can.');
@@ -5207,7 +5195,7 @@ var LiveExplain = (function () {
 		if (was === 'W' && /^Neither /.test(n.title)) n.confidence *= 0.3;
 		if (was === 'W' && n.kind === 'rule-nothing' && !n.fix && !n.only) n.confidence *= 0.5; // true, but it does no harm
 		if (was === 'U' && n.kind === 'no-push-rule') n.confidence *= 0.65;
-		if (was === 'U' && n.kind === 'win-reversed') n.confidence *= 0.6; // nobody knows yet whether the levels can be won as they are
+		if (was === 'U' && /^win-(reversed|wrong-word)$/.test(n.kind)) n.confidence *= 0.6; // nobody knows yet whether the levels can be won as they are
 		if (was !== 'L' && then !== 'W' && /to win it is/.test(n.text) || was === 'W' && /to win it is/.test(n.text)) n.confidence *= 0.3;
 		if (was === 'W' && /^thing-(left|gone)$/.test(n.kind)) n.confidence *= 0.7;
 		if (then[0] === 'x') n.confidence *= then === 'xU' && /^no-(thing|player)-left$/.test(n.kind) ? 0.9 : n.intent || then === 'xL' ? 0.5 : 0.8;
@@ -5291,7 +5279,9 @@ var LiveExplain = (function () {
 				try { a = promisesKept(m, base); b = promisesKept(m, v); } catch (e) { if (!/stopped/.test(e.message)) throw e; }
 				if (a && b) {
 					n.gain = b.filter((k, i) => k === true && a[i] === false).length;
-					if (b.some((k, i) => k === false && a[i] === true) && !/^(win-|level|already)/.test(n.kind)) good = false;
+					// (a rule that now also asks for the key still opens the door, once the key is there)
+					const with2 = Object.assign(Object.create(m), { rules: v.m.rules });
+					if (b.some((k, i) => k === false && a[i] === true && !onItsOwnTerms(with2, v.sim, m.promises[i], true)) && !/^(win-|level|already)/.test(n.kind)) good = false;
 				}
 			}
 			if (!good) { delete n.fix; n.unproved = true; n.then = 'x' + n.then; }
@@ -5310,7 +5300,7 @@ var LiveExplain = (function () {
 		m.sim = sim;
 		checkByPlaying(m, book, sim, options.compile);
 		try { structureFindings(m, book, options.bench); } catch (e) { if (options.debug && !/stopped|levels differ/.test(e.message)) throw e; }
-		try { promiseFindings(m, book, options.bench, options.intent); } catch (e) { if (options.debug && !/stopped|levels differ/.test(e.message)) throw e; }
+		try { promiseFindings(m, book, options.bench); } catch (e) { if (options.debug && !/stopped|levels differ/.test(e.message)) throw e; }
 		const maps = m.maps.filter(l => l.rows.length > 1).slice(0, 3);
 		if (!maps.length) return;
 		try { playFindings(m, book, sim, options.bench); } catch (e) { if (options.debug && !/stopped|levels differ/.test(e.message)) throw e; }
@@ -5491,6 +5481,9 @@ var LiveExplain = (function () {
 	function explain(source, compiled, options = {}) {
 		source = String(source === undefined || source === null ? '' : source);
 		compiled = compiled || { errors: [], warnings: [], state: null };
+		const about = w => !/\btween/i.test(w.text || ''); // how a picture glides says nothing about the rules
+		if ((compiled.warnings || []).some(w => !about(w))) compiled = Object.assign({}, compiled, { warnings: compiled.warnings.filter(about) });
+		if (options.compile && !options.again) { const plainly = options.compile; options = Object.assign({}, options, { compile: t => { const k = plainly(t); if (k && k.warnings) k.warnings = k.warnings.filter(about); return k; } }); }
 		const errors = compiled.errors || [], warnings = compiled.warnings || [];
 		if (!source.trim()) return [{ line: 1, kind: 'empty', title: 'There is no game yet', text: 'The page is empty. Open one of the example games, or paste your game in.', confidence: 0.6 }];
 		const m = readGame(source);
@@ -5553,6 +5546,8 @@ var LiveExplain = (function () {
 		const inRule = notes.some(n => n.family === 'silent' && n.confidence >= 0.8 && /^(thing-gone|wrong-object|no-arrow-right|arrow-wrong|rule-nothing|swapped)$/.test(n.kind));
 		if (inRule) for (const n of notes) if (/^Neither /.test(n.title)) n.confidence *= 0.85;
 		const solid = notes.filter(n => n.family === 'error' && n.confidence >= 0.5);
+		// the compiler fell over without naming a line, on a file full of things only experts use: anyone's guess
+		if (complained && m.advanced && errors.every(e => !e.line)) for (const n of notes) n.confidence *= 0.5;
 		if (complained && !solid.length) translate(m, compiled, book);
 		// While the game doesn't even start, what it does wrong can wait.
 		if (complained) for (const n of notes) if (n.family === 'silent') n.confidence *= solid.length ? 0.45 : 0.75;
