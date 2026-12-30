@@ -627,6 +627,10 @@ var LiveUI = (function () {
 		clearTimeout(calmTimer);
 		if (game && !game.explained) return;
 		if (game && game.status === 'ok' && game.explanations) game.explanations = game.explanations.filter(function (e) { return !hidden[e.title] && !(e.confidence < DOUBT); });
+		// In an exercise one thing at a time: a second note only when it is about another line the compiler refuses.
+		if (game && game.status === 'broken' && game.exercise) game.explanations = game.explanations.filter(function (e, i, all) {
+			return !i || e.line && e.line !== all[0].line && (game.errors || []).some(function (x) { return x.line === e.line; });
+		});
 		if (!game || !(game.explanations || []).length) { problemShown = null; return; }
 		if (game.status !== 'ok' && game.status !== 'broken') return;
 		var first = game.explanations[0];
@@ -1057,6 +1061,7 @@ var LiveUI = (function () {
 		}
 		waiting = waitingKeys();
 		if (ed) ed.operation(renderChips);
+		panel.classList.toggle('live-coached', !!(canCoach() && game.coach && game.coach.step));
 		panel.classList.toggle('live-tracing', !!game && /^\s*(verbose_logging|debug)\b/im.test(game.source.split(/^\s*OBJECTS\s*$/im)[0]));
 		setText(sumEl, summary(levels));
 		renderStrip(levels);
@@ -1243,23 +1248,46 @@ var LiveUI = (function () {
 			line.appendChild(document.createTextNode(' '));
 			button(line, 'coach', 'Where should I look?', function () { askCoach(); });
 		}
-		if (exerciseOpen) fillCheck(r, box);
-		if (c0 && c0.step) fillCoach(c0, box);
+		// What the coach says comes first, then the boards it marks, then the rest: so both are in sight in a small window.
+		var coach = c0 && c0.step ? c0 : null, own = coach && coach.said && coach.said.say;
+		if (own) say('live-text live-hint', own.lead, box);
+		if (exerciseOpen) fillCheck(r, box, own && (!coach.said.about || coach.said.about.name === failing(r).name) ? own.marks : null);
+		if (coach) fillCoach(coach, box);
 	}
 	// The first check that doesn't work, drawn out.
-	function fillCheck(r, box) {
+	// marks: squares the coach talks about: [{ board: 'start' | 'expect' | 'got', row, col, what }], counted from 1.
+	function fillCheck(r, box, marks) {
 		var c = failing(r), map = typeof c.expect !== 'string';
 		if (!c.shown) { say('live-text', /compile/.test(c.why) ? 'The small level for this can\'t be read with your OBJECTS and LEGEND. Keep the ones the exercise came with; you can add to them.' : 'This one could not be tried out.', box); return; }
 		var keys = c.keys.toUpperCase().replace(/ /g, '').split('').map(function (k) { return KEY_NAMES[k] || k; });
 		if (!map) say('live-text', c.expect === 'win' ? 'This small level should be won now, but it isn\'t.' : 'This small level should not be won yet, but it is.', box);
 		var row = box.appendChild(make('div', 'live-maps'));
-		[[keys.length ? 'Start, then press ' + keys.join(', ') : 'Start', c.map], map && ['It should become', c.expect], [c.shown.join() === c.map.join() ? 'With your rules nothing changes' : 'With your rules it becomes', c.shown]].forEach(function (m) {
+		[[keys.length ? 'Start, then press ' + keys.join(', ') : 'Start', c.map], map && ['It should become', c.expect], [c.shown.join() === c.map.join() ? 'With your rules nothing changes' : 'With your rules it becomes', c.shown]].forEach(function (m, i) {
 			if (!m) return;
 			var one = row.appendChild(make('div', ''));
 			say('live-quiet', m[0], one);
-			one.appendChild(make('pre', '', m[1].join('\n')));
+			drawBoard(m[1], (marks || []).filter(function (x) { return x.board === ['start', 'expect', 'got'][i]; }), one);
 		});
 		if (c.shown.join('').indexOf('?') >= 0) say('live-quiet', '? is a square with something, or a mix of things, that has no letter in your LEGEND.', box);
+	}
+
+	function drawBoard(rows, marks, box) {
+		var pre = box.appendChild(make('pre', '')), told = [];
+		rows.forEach(function (text, y) {
+			if (y) pre.appendChild(document.createTextNode('\n'));
+			var from = 0;
+			for (var x = 0; x < text.length; x++) {
+				var here = marks.filter(function (m) { return m.row === y + 1 && m.col === x + 1; });
+				if (!here.length) continue;
+				pre.appendChild(document.createTextNode(text.slice(from, x)));
+				var what = here.map(function (m) { return m.what; }).filter(Boolean).join('; ');
+				pre.appendChild(make('mark', '', text[x])).title = what;
+				told.push('row ' + (y + 1) + ', column ' + (x + 1) + (what ? ': ' + what : ''));
+				from = x + 1;
+			}
+			pre.appendChild(document.createTextNode(text.slice(from)));
+		});
+		if (told.length) box.appendChild(make('span', 'live-spoken', 'Marked: ' + told.join('. ') + '.'));
 	}
 
 	// ---- where to look in an exercise ----
@@ -1275,6 +1303,7 @@ var LiveUI = (function () {
 		if (!canCoach()) return;
 		if (!game.coach) game.coach = { step: 0, done: false, said: null };
 		game.coach.step = 1;
+		exerciseOpen = true;
 		schedule();
 		render();
 	}
@@ -1284,23 +1313,33 @@ var LiveUI = (function () {
 		game.coach.done = true;
 		game.coach.said = said && said.begun ? said : null;
 	}
-	function coachSteps(said) { return !said ? 1 : said.all && said.after && said.kind !== 'trace' ? 3 : Math.min(2, said.hints.length); }
+	// What there is to show, in order: 'where', then 'more' and 'change' when it has them.
+	function coachSteps(said) {
+		return ['where'].concat(said && said.hints[1] ? 'more' : [], said && said.all && said.after && said.kind !== 'trace' ? 'change' : []);
+	}
 	// The words of the step just asked for, for screen readers.
 	function coachWords(c) {
 		if (!c.done) return 'Looking through your rules\u2026';
 		if (!c.said) return NO_IDEA;
-		if (c.step === 1) return c.said.hints[0];
-		if (c.step === 2) return c.said.hints[1];
+		var now = coachSteps(c.said)[c.step - 1];
+		if (now !== 'change') return c.said.hints[now === 'more' ? 1 : 0];
 		return 'It says: ' + c.said.before + (c.said.afterKind === 'line' ? '. It could be: ' : '. What to try: ') + c.said.after;
 	}
 	function fillCoach(c, box) {
+		var steps = coachSteps(c.said), open = steps.slice(0, c.step);
 		var part = box.appendChild(make('div', 'live-coach')), s = c.said, row = make('div', 'live-row');
 		if (!c.done) say('live-quiet', 'Looking through your rules\u2026', part);
 		else if (!s) say('live-text', NO_IDEA, part);
 		else {
 			if (s.kind === 'line' && s.about && s.why !== 'where' && s.about.name !== failing(game.result).name) say('live-quiet', 'About this one: ' + s.about.name + '.', part);
-			s.hints.slice(0, c.step).forEach(function (t) { say('live-text', t, part); });
-			if (c.step > 2) {
+			if (!s.say) say('live-text live-hint', s.hints[0], part);
+			else if ((s.say.steps || []).length === 1) say('live-text', s.say.steps[0], part);
+			else if ((s.say.steps || []).length) {
+				var ol = part.appendChild(make('ol', 'live-steps'));
+				s.say.steps.forEach(function (t) { ol.appendChild(make('li', '', t)); });
+			}
+			if (open.indexOf('more') >= 0) say('live-text', s.hints[1], part);
+			if (open.indexOf('change') >= 0) {
 				var fix = part.appendChild(make('div', 'live-fix'));
 				var one = function (label, code) {
 					var p = fix.appendChild(make('div', ''));
@@ -1316,8 +1355,8 @@ var LiveUI = (function () {
 			if (s.line) button(row, 'coachline', 'Go to line ' + s.line, function () { goTo(s.line); });
 		}
 		// One button in the same place for the next step, so that the keyboard stays on it.
-		var over = c.done && c.step >= coachSteps(s);
-		var b = button(row, 'coach', !c.done ? 'Looking\u2026' : over ? 'Hide this' : c.step === 1 ? 'Tell me more' : 'Show me the change', function () {
+		var over = c.done && c.step >= steps.length;
+		var b = button(row, 'coach', !c.done ? 'Looking\u2026' : over ? 'Hide this' : steps[c.step] === 'more' ? 'Tell me more' : 'Show me the change', function () {
 			if (!c.done) return;
 			c.step = over ? 0 : c.step + 1;
 			render();
@@ -1860,6 +1899,7 @@ var LiveUI = (function () {
 				on: on, kind: kind, workers: pool.length, blocked: blocked, status: game && game.status, selected: selected,
 				read: !!textIsRead(), showing: show ? show.at : null,
 				explained: !!game && !!game.explained, exercise: game && game.exercise ? { id: game.exercise, tried: !!game.tried, result: game.result, coach: game.coach || null } : null,
+				notes: (game && game.explanations || []).map(function (e) { return e.line; }), errorLines: (game && game.errors || []).map(function (e) { return e.line; }),
 				problem: problemShown && Object.assign({}, problemShown),
 				painted: painted && { words: wordsFor(painted.game, painted.key), differs: painted.differs },
 				beside: Array.from(chips.values()).map(function (c) { var at = c.mark.find(); return { line: at ? at.line + 2 : 0, text: c.text || '' }; }),

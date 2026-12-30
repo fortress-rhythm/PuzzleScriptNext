@@ -303,7 +303,8 @@ the same way. No total is given, as "6 of 7" sounds as if one thing were left. A
 (`noWin` in `compiled`) hears nothing about that. With `verbose_logging` on, the console with the rule trace gets half of the
 room. While something fails, "Where should I look?" runs `LiveCoach.steps` in the worker, only when pressed. It
 shows one step at a time (kind 'trace' has only the two hints: what the rules do, step by step): where, then why, then the change, which is only shown when it makes every check pass
-(`all`), and only to read. `afterKind` 'line' shows it as code; anything else is advice, shown as a sentence.
+(`all`), and only to read. `say` (lead, steps, marks) is drawn in place of `hints[0]` when it is there: the lead, the small boards
+with the marked squares, then the steps. `afterKind` 'line' shows it as code; anything else is advice, shown as a sentence.
 The explainer and the shortcut warnings say nothing about an exercise that compiles, so that there is one voice; about one that doesn't, the
 explainer speaks as always. Until the exercise is done, the level's own line is quiet and has no tick. `COACH = false` in `ui.js` puts both back as they were without the coach.
 

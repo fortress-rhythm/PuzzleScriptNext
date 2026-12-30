@@ -317,7 +317,7 @@ async function exercises() {
 	// ---- where to look in a drill
 	{
 		const withRules = (d, rules) => fs.readFileSync(path.join(ROOT, 'drills', d, 'starter.txt'), 'utf8').replace(/\r\n/g, '\n').replace(/^RULES\n=+\n/m, m => m + '\n' + rules.join('\n') + '\n');
-		const coach = () => page.evaluate(() => (document.querySelector('.live-coach') || { innerText: '' }).innerText.replace(/\n+/g, ' / '));
+		const coach = () => page.evaluate(() => [...document.querySelectorAll('.live-exercise > .live-hint, .live-coach')].map(e => e.innerText).join(' / ').replace(/\n+/g, ' / '));
 		const heard = () => page.$eval('.live-spoken', e => e.textContent);
 		const pressed = () => page.evaluate(() => document.activeElement.dataset.act + ': ' + document.activeElement.textContent);
 		const remarks = () => page.$$eval('.live-lead, .live-aside, [data-act=fix]', e => e.length);
@@ -361,7 +361,7 @@ async function exercises() {
 		const kinds = await page.evaluate(() => {
 			const c = LiveUI.look().exercise.coach, was = Object.assign({}, c.said), out = [];
 			for (const [kind, after] of [['line', '[ A ] -> [ B ]'], ['advice', 'Take this line out.'], [undefined, 'Put this rule first.']]) {
-				c.step = 3; c.said.afterKind = kind; c.said.after = after;
+				c.step = 3; delete c.said.say; c.said.afterKind = kind; c.said.after = after;
 				LiveUI.look(); document.querySelector('[data-act=exercise]').click();
 				out.push(Array.from(document.querySelectorAll('.live-coach code')).map(x => x.textContent).slice(1).join() + '|' + /What to try: /.test(document.querySelector('.live-coach').innerText));
 			}
@@ -388,11 +388,26 @@ async function exercises() {
 		await redraw({ coach: { step: 2 } });
 		said = await coach();
 		check('where only the place is known, that is all it says', !/About this one|more to do/.test(placed + said) && /Tell me more/.test(placed) && /Hide this/.test(said) && !/What to try|could be/.test(said), said);
-		await redraw({ coach: { step: 1 }, said: { kind: 'trace', all: false, after: null, hints: ['First your rule on line 66 pushes the crate.', 'Then nothing moves the player.'] } });
+		await redraw({ coach: { step: 1 }, said: { kind: 'trace', say: null, all: false, after: null, hints: ['First your rule on line 66 pushes the crate.', 'Then nothing moves the player.'] } });
 		const told = await coach();
 		await redraw({ coach: { step: 2 } });
 		said = await coach();
 		check('what the rules do: two hints and no change', /pushes the crate/.test(told) && !/nothing moves/.test(told) && /Tell me more/.test(told) && /nothing moves/.test(said) && /Hide this/.test(said) && !/About this one|more to do|Show me the change/.test(told + said), said);
+		// The hint drawn: lead, marked squares, steps. In plain words where the squares can't be seen.
+		await redraw({ coach: { step: 1 }, said: { kind: 'trace', about: null, hints: ['Plain words.'], say: { lead: 'The lead.', steps: ['First this.', 'Then that.'], marks: [{ board: 'start', row: 2, col: 2, what: 'the player' }, { board: 'got', row: 2, col: 3, what: 'the crate' }, { board: 'got', row: 9, col: 9, what: 'nowhere' }] } } });
+		if (!await page.$('.live-maps')) await page.click('[data-act=exercise]');
+		const drawn = await page.evaluate(() => ({ marks: [...document.querySelectorAll('.live-maps > div')].map(d => [...d.querySelectorAll('mark')].map(m => m.textContent + ' ' + m.title).join()), rows: document.querySelector('.live-maps pre').textContent, told: [...document.querySelectorAll('.live-maps .live-spoken')].map(e => e.textContent), steps: [...document.querySelectorAll('.live-steps li')].map(e => e.textContent), looks: (s => s.textDecorationLine + s.fontWeight)(getComputedStyle(document.querySelector('.live-maps mark'))) }));
+		said = await text();
+		check('the hint drawn: lead, marked squares and steps', said.includes('The lead.') && !said.includes('Plain words') && drawn.marks.join('|') === 'P the player||* the crate' && drawn.rows === '######\n#P*..#\n######' && drawn.steps.join() === 'First this.,Then that.', JSON.stringify(drawn));
+		check('the marks can be heard, and seen without colour', drawn.told.join('|') === 'Marked: row 2, column 2: the player.|Marked: row 2, column 3: the crate.' && /underline700/.test(drawn.looks));
+		check('one hint only: no Tell me more', /Hide this/.test(await coach()) && !/Tell me more/.test(await coach()));
+		for (const [width, height] of [[1366, 768], [1280, 720]]) {
+			await page.setViewportSize({ width, height });
+			await page.waitForTimeout(400);
+			const cut = await page.evaluate(() => { const p = document.getElementById('livePanel'); p.scrollTop = 0; const box = p.getBoundingClientRect(), row = document.querySelector('.live-coach .live-row').getBoundingClientRect(); return ['.live-hint', '.live-maps', '.live-steps'].filter(q => { const r = document.querySelector(q).getBoundingClientRect(); return r.top < box.top || r.bottom > Math.min(box.bottom, row.top) + 1; }); });
+			check('lead, boards and steps in sight without scrolling at ' + width + 'x' + height, cut.length === 0, cut.join());
+		}
+		await page.setViewportSize({ width: 1280, height: 800 });
 		await redraw({ coach: { step: 1, said: null } });
 		said = await coach();
 		check('when it can\'t tell it says so', /hard to say where to look/.test(said) && /ask your teacher/.test(said) && /Hide this/.test(said) && !await page.$('[data-act=coachline]'), said);
@@ -434,6 +449,12 @@ async function exercises() {
 		await page.evaluate(x => loadGame(x), withRules('01-push', ['[ > Player | Craet ] -> [ > Player | > Craet ]']));
 		await page.waitForFunction(() => /should be Crate/.test(document.querySelector('.live-body').innerText), null, { timeout: 10000 }).catch(() => {});
 		check('a drill that doesn\'t compile is still explained, without the coach', /should be Crate/.test(await text()) && !await page.$('[data-act=coach]'), (await text()).replace(/\n+/g, ' / '));
+		// One thing at a time while it doesn't compile, unless the compiler stops at another line too.
+		const notes = () => page.evaluate(() => LiveUI.look().notes);
+		await page.evaluate(x => loadGame(x), withRules('01-push', ['[ > Player | Craet ] -> [ > Player | > Craet ]', '[ > Playr | Wall ] -> [ Playr | Wall ]']));
+		await until(page, s => s.read && s.explained && s.problem, 10000);
+		const two = await notes(), bad = await page.evaluate(() => LiveUI.look().errorLines);
+		check('a second note only for another line that doesn\'t compile', two.length >= 1 && two.slice(1).every(l => l !== two[0] && bad.includes(l)), JSON.stringify([two, bad]));
 	}
 	await tryDrill(push.replace('Drill 01: Push', 'Drill 01: Oil rig')).catch(() => {});
 	await until(page, settled);
@@ -659,6 +680,18 @@ async function history() {
 		await page.waitForTimeout(500);
 		const says = await page.$eval('.live-body', e => e.innerText.replace(/\n+/g, ' / '));
 		check('why it can\'t be won, the right way round: ' + win, wants.test(says) && !/target can/.test(says), says);
+	}
+	await page.context().close();
+
+	// ---- in an exercise that doesn't compile, one thing at a time
+	page = await open(PAGE, { explain: `(source, compiled) => [{ line: compiled.errors.length ? compiled.errors[0].line : 1, kind: 'a', title: 'The slip', text: 'T.', confidence: 0.9 }, { line: 8, kind: 'b', title: 'Nonsense', text: 'T.', confidence: 0.9 }]` });
+	const slipped = fs.readFileSync(path.join(ROOT, 'drills/01-push/starter.txt'), 'utf8').replace(/\r\n/g, '\n').replace(/^RULES\n=+\n/m, m => m + '\n[ > Player | Craet ] -> [ > Player | > Craet ]\n');
+	for (const [source, notes] of [[slipped, 'The slip'], [slipped.replace('Drill 01: ', ''), 'The slip, Nonsense']]) {
+		await page.evaluate(x => loadGame(x), source);
+		await until(page, s => s.status === 'broken' && s.explained && s.problem, 10000);
+		await page.waitForTimeout(300);
+		const next = !!await page.$('.live-body [data-act=next]');
+		check('notes on a game that doesn\'t compile: ' + notes, next === /Nonsense/.test(notes) && (await body()).includes('The slip'), await body());
 	}
 	await page.context().close();
 
