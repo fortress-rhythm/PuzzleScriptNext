@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Checks the level panel in a real browser, using the editor as people do.
 //
-//   node tools/live/ui-test.js [--shots folder]
+//   node tools/live/ui-test.js [--shots folder] [--part panel,exercises,searching,history]
 //
-// Needs Playwright with Chromium. Takes a minute or two.
+// Needs Playwright with Chromium. A part takes a minute or two.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -64,9 +64,21 @@ const shot = async (page, name) => { if (shots) { fs.mkdirSync(shots, { recursiv
 const cursor = (page, line, ch) => page.evaluate(([l, c]) => { editor.focus(); editor.setCursor(l, c); editor.scrollIntoView({ line: Math.min(l + 8, editor.lastLine()), ch: 0 }); }, [line, ch]);
 const lineOf = (page, text) => page.evaluate(t => editor.getValue().split('\n').findIndex(l => l.startsWith(t)), text);
 
-async function main() {
-	let page = await open();
-	let r = await until(page, settled);
+let page, r, said;                // the page a part works on, and what was last seen there
+const text = () => page.$eval('.live-body', e => e.innerText);
+const show = async name => {
+	await page.evaluate(e => { loadGame(e.source); editor.setCursor(e.line - 1, 0); }, examples.find(e => e.name === name));
+	await until(page, settled);
+	await page.waitForTimeout(1500);
+	return text();
+};const loadText = async t => { await page.evaluate(x => loadGame(x), t); return until(page, settled); };
+const CASES = require('./insight-cases.js'), byNote = t => CASES.find(c => c.note.includes(t)).source;
+const beside = () => page.evaluate(() => LiveUI.look().beside.map(c => c.text).join(' | '));
+
+// ================ typing, notes, hints and the level editor
+async function panel() {
+	page = await open();
+	r = await until(page, settled);
 	check('every level gets an answer', r.ms !== null, r.s.levels.map(l => l.text).join(', '));
 	const before = r.s;
 	await cursor(page, before.levels[1].line, 1);
@@ -176,14 +188,8 @@ async function main() {
 	check('Put it in my code writes it down', await page.evaluate(l => editor.getLine(l), row) === '#..##..#', await page.evaluate(l => editor.getLine(l), row));
 
 	// ---- which news comes first
-	const text = () => page.$eval('.live-body', e => e.innerText);
-	const show = async name => {
-		await page.evaluate(e => { loadGame(e.source); editor.setCursor(e.line - 1, 0); }, examples.find(e => e.name === name));
-		await until(page, settled);
-		await page.waitForTimeout(1500);
-		return text();
-	};
-	let said = await show('A rule that does nothing');
+
+	said = await show('A rule that does nothing');
 	check('a rule that does nothing leads', said.indexOf('This rule') === 0 && said.indexOf("Can't be won") > 0, said.split('\n')[0]);
 	await shot(page, 'rule-first');
 	said = await show("A level that can't be won");
@@ -199,7 +205,6 @@ async function main() {
 	await page.click('.live-link');
 
 	// ---- hints and shortcuts
-	const loadText = async t => { await page.evaluate(x => loadGame(x), t); return until(page, settled); };
 	const way = examples.find(e => e.name === 'An easy way out');
 	await show(way.name);
 	await page.waitForSelector('.live-warn', { timeout: 6000 }).catch(() => {});
@@ -231,8 +236,6 @@ async function main() {
 	}
 
 	// Won before it begins: said once, in place of "Winnable in 1 move".
-	const CASES = require('./insight-cases.js'), byNote = t => CASES.find(c => c.note.includes(t)).source;
-	const beside = () => page.evaluate(() => LiveUI.look().beside.map(c => c.text).join(' | '));
 	await loadText(byNote('nothing of what must go'));
 	await page.waitForSelector('.live-warn', { timeout: 6000 }).catch(() => {});
 	said = await text();
@@ -255,6 +258,12 @@ async function main() {
 	check('a spare is a remark, not a warning', /meant as spares/.test(await text()) && !await page.$('.live-warn') && !/shortcut/.test(await beside()), (await text()).replace(/\n+/g, ' / '));
 	await shot(page, 'spare');
 
+	await page.context().close();
+}
+
+// ================ the course's exercises
+async function exercises() {
+	page = await open();
 	// ---- no win condition is not a fault
 	await loadText(fs.readFileSync(path.join(ROOT, 'drills/08-toggle-gates/starter.txt'), 'utf8'));
 	await page.waitForTimeout(1500);
@@ -323,7 +332,7 @@ async function main() {
 		check('Tell me more: a stronger hint, not the change', /has none/.test(said) && !/could be|What to try/.test(said) && /Show me the change/.test(await pressed()), said);
 		await page.keyboard.press('Enter');
 		said = await coach();
-		check('Show me the change: the line as it is and what to try, to read and not to press', said.includes(slip) && /It could be|What to try/.test(said) && said.includes('| > Crate ]') && !/more to do/.test(said) && await page.$$eval('.live-coach button', e => e.map(x => x.dataset.act).join()) === 'coachline,coach', said);
+		check('Show me the change: the line as it is and as it could be, to read and not to press', said.includes(slip) && /It could be/.test(said) && said.includes('| > Crate ]') && !/more to do/.test(said) && await page.$$eval('.live-coach button', e => e.map(x => x.dataset.act).join()) === 'coachline,coach', said);
 		await shot(page, 'coach-change');
 		await page.keyboard.press('Enter');
 		check('Hide this folds it all away', !await coach() && /Where should I look/.test(await pressed()), await pressed());
@@ -355,7 +364,12 @@ async function main() {
 		const redraw = change => page.evaluate(change => { Object.assign(LiveUI.look().exercise.coach, change.coach); Object.assign(LiveUI.look().exercise.coach.said || {}, change.said); document.querySelector('[data-act=exercise]').click(); }, change);
 		await redraw({ coach: { step: 2 }, said: { all: false } });
 		said = await coach();
-		check('a change that isn\'t everything says so, and stops at the second hint', /there may be more to do/.test(said) && /has none/.test(said) && /Hide this/.test(said) && !/Show me the change|could be|What to try/.test(said) && !!(await look(page)).exercise.coach.said.after, said);
+		check('a change that isn\'t everything says so, and stops at the second hint', /may be more to do/.test(said) && /has none/.test(said) && /Hide this/.test(said) && !/Show me the change|could be|What to try/.test(said) && !!(await look(page)).exercise.coach.said.after, said);
+		await redraw({ coach: { step: 1 }, said: { all: true, after: null, afterKind: null, why: 'where' } });
+		const placed = await coach();
+		await redraw({ coach: { step: 2 } });
+		said = await coach();
+		check('where only the place is known, that is all it says', !/About this one|more to do/.test(placed + said) && /Tell me more/.test(placed) && /Hide this/.test(said) && !/What to try|could be/.test(said), said);
 		await redraw({ coach: { step: 1, said: null } });
 		said = await coach();
 		check('when it can\'t tell it says so', /hard to say where to look/.test(said) && /ask your teacher/.test(said) && /Hide this/.test(said) && !await page.$('[data-act=coachline]'), said);
@@ -366,6 +380,19 @@ async function main() {
 		said = await coach();
 		check('a rule that isn\'t there yet: no line and no change to show', /None of your rules does this yet/.test(said) && /Write one more rule/.test(said) && /Hide this/.test(said) && !await page.$('[data-act=coachline]'), said);
 		await shot(page, 'coach-missing');
+		// All of the drill's own checks pass, and still it isn't right.
+		const got = await tryDrill(withRules('01-push', ['[ Player | Crate ] -> [ > Player | > Crate ]']));
+		await page.waitForSelector('[data-act=coach]');
+		said = await text();
+		const more = got.result.more;
+		check('all checks pass, but not all the task asks for: not called done', got.result.passed === 5 && got.result.total === 5 && !got.result.first && !!more && said.includes("All 5 checks pass, but one thing the task asks for doesn't work yet: " + more.name + '.') && !/is done/.test(said) && !await page.$('.live-exercise .live-won'), said.split('\n')[0]);
+		if (!await page.$('.live-maps')) await page.click('[data-act=exercise]');
+		check('with the same small boards', await page.$$eval('.live-maps pre', e => e.map(x => x.textContent)).then(m => m.length === 3 && m[0] === more.map.join('\n') && m[1] === more.expect.join('\n') && m[2] === more.shown.join('\n')) && !/This doesn't work yet/.test(await text()));
+		await askWhere();
+		said = await coach();
+		check('and the coach can be asked about it', /Look at line \d+|None of your rules|hard to say/.test(said) && await page.$$eval('.live-coach button', e => e.length > 0), said);
+		await shot(page, 'coach-more');
+		check('read out as not done yet', await tryDrill(withRules('01-push', ['[ Player | Crate ] -> [ > Player | > Crate ] '])).then(() => page.waitForFunction(() => /All 5 checks pass, but/.test(document.querySelector('.live-spoken').textContent), null, { timeout: 8000 })).then(() => true, () => false), await heard());
 		await page.evaluate(x => loadGame(x), withRules('01-push', ['[ > Player | Craet ] -> [ > Player | > Craet ]']));
 		await page.waitForFunction(() => /should be Crate/.test(document.querySelector('.live-body').innerText), null, { timeout: 10000 }).catch(() => {});
 		check('a drill that doesn\'t compile is still explained, without the coach', /should be Crate/.test(await text()) && !await page.$('[data-act=coach]'), (await text()).replace(/\n+/g, ' / '));
@@ -374,6 +401,12 @@ async function main() {
 	await until(page, settled);
 	check('another game with a drill-like title gets no exercise check', !(await look(page)).exercise);
 
+	await page.context().close();
+}
+
+// ================ slow and big things, the switch, and places that refuse things
+async function searching() {
+	page = await open();
 	// ---- a slow read takes nothing away
 	await show('A rule that does nothing');
 	await page.evaluate(() => { editor.replaceRange(' ', { line: 0, ch: 200 }); });
@@ -446,6 +479,54 @@ async function main() {
 		check(name + ': still works', r.ms !== null && r.s.kind === kind, `${r.ms} ms, ${r.s.kind}`);
 		await page.context().close();
 	}
+	// ---- several workers on the level being worked on, and only there
+	page = await open(PAGE, { before: () => {
+		const Real = window.Worker;
+		window.solves = [];
+		window.Worker = function (url) { const w = new Real(url), post = w.postMessage.bind(w); w.postMessage = m => { if (m.type === 'solve') window.solves.push(m); post(m); }; return w; };
+		Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 4 });
+	} });
+	await until(page, settled);
+	await page.evaluate(() => { solves.length = 0; });
+	await page.evaluate(t => { loadGame(t); }, fs.readFileSync(path.join(ROOT, 'src/demo/plus/enigmash.txt'), 'utf8').replace(/\r\n?/g, '\n'));
+	await until(page, s => s.levels.length === 1 && s.levels[0].sign === 'unknown', 40000);
+	const jobs = await page.evaluate(() => [...new Set(solves.filter(m => m.key === LiveUI.look().levels[0].key).map(m => m.part ? m.part.index + '/' + m.part.of : 'whole'))].sort());
+	check('a hard level is searched by both workers, each in its own way', jobs.join() === '0/2,1/2', jobs.join());
+	await page.evaluate(t => { solves.length = 0; loadGame(t); }, crates.replace(/^title .*/m, 'title Crates again'));
+	await until(page, s => settled(s) && s.levels.length > 1);
+	const others = await page.evaluate(() => { const first = LiveUI.look().levels[LiveUI.look().selected].key; return solves.filter(m => m.part && m.key !== first).length; });
+	check('other levels are not split', others === 0);
+	await page.context().close();
+
+	// ---- the explainer hangs, or reading does
+	const hangs = `(source) => { if (/zzslow/.test(source)) for (const t = Date.now(); Date.now() - t < 60000;); return [{ line: 5, kind: 'x', title: 'Said before', text: 'Text.', confidence: 0.6 }]; }`;
+	page = await open(PAGE, { explain: hangs });
+	await until(page, s => s.problem, 6000);
+	await page.evaluate(() => editor.replaceRange('\n(zzslow)\n', { line: editor.lastLine(), ch: 0 }));
+	await page.waitForTimeout(1500);
+	check('what was said stays while the text is looked at again', (await look(page)).problem && (await look(page)).problem.title === 'Said before');
+	r = await until(page, s => s.explained, 30000);
+	check('and when that takes too long', r.ms !== null && !!r.s.problem && r.s.problem.title === 'Said before', r.ms + ' ms');
+	// Typing again and again while explanations hang must not hold up the answers.
+	const late = [];
+	for (const key of ['#', '.', '#']) {
+		const l = (await look(page)).levels[1], t = Date.now();
+		await page.evaluate(([line, k]) => { editor.setCursor(line, 4); editor.replaceRange(k, { line, ch: 4 }, { line, ch: 5 }, '+input'); }, [l.line, key]);
+		await until(page, s => s.read && s.status === 'ok' && s.levels[1].key !== l.key && s.levels[1].sign !== 'looking', 15000);
+		late.push(Date.now() - t);
+	}
+	check('an explanation that never ends does not hold up the answers', Math.max(...late) < 2500, late.join(', ') + ' ms');
+	await page.context().close();
+
+	page = await open(PAGE, { csp: "script-src 'self'" });
+	r = await until(page, s => s.blocked, 15000);
+	check('building code is refused: says so', !!r.s.blocked, r.s.blocked);
+	await shot(page, 'blocked');
+	await page.context().close();
+}
+
+// ================ what worked before, and corrections
+async function history() {
 	// ---- what worked before
 	page = await open();
 	const body = () => page.$eval('.live-body', e => e.innerText.replace(/\n+/g, ' / '));
@@ -563,60 +644,17 @@ async function main() {
 	await page.keyboard.press('Control+z');
 	check('and one undo takes them all back', old === await page.evaluate(() => editor.getValue()));
 	await page.context().close();
-
-	// ---- several workers on the level being worked on, and only there
-	page = await open(PAGE, { before: () => {
-		const Real = window.Worker;
-		window.solves = [];
-		window.Worker = function (url) { const w = new Real(url), post = w.postMessage.bind(w); w.postMessage = m => { if (m.type === 'solve') window.solves.push(m); post(m); }; return w; };
-		Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 4 });
-	} });
-	await until(page, settled);
-	await page.evaluate(() => { solves.length = 0; });
-	await page.evaluate(t => { loadGame(t); }, fs.readFileSync(path.join(ROOT, 'src/demo/plus/enigmash.txt'), 'utf8').replace(/\r\n?/g, '\n'));
-	await until(page, s => s.levels.length === 1 && s.levels[0].sign === 'unknown', 40000);
-	const jobs = await page.evaluate(() => [...new Set(solves.filter(m => m.key === LiveUI.look().levels[0].key).map(m => m.part ? m.part.index + '/' + m.part.of : 'whole'))].sort());
-	check('a hard level is searched by both workers, each in its own way', jobs.join() === '0/2,1/2', jobs.join());
-	await page.evaluate(t => { solves.length = 0; loadGame(t); }, crates.replace(/^title .*/m, 'title Crates again'));
-	await until(page, s => settled(s) && s.levels.length > 1);
-	const others = await page.evaluate(() => { const first = LiveUI.look().levels[LiveUI.look().selected].key; return solves.filter(m => m.part && m.key !== first).length; });
-	check('other levels are not split', others === 0);
-	await page.context().close();
-
-	// ---- the explainer hangs, or reading does
-	const hangs = `(source) => { if (/zzslow/.test(source)) for (const t = Date.now(); Date.now() - t < 60000;); return [{ line: 5, kind: 'x', title: 'Said before', text: 'Text.', confidence: 0.6 }]; }`;
-	page = await open(PAGE, { explain: hangs });
-	await until(page, s => s.problem, 6000);
-	await page.evaluate(() => editor.replaceRange('\n(zzslow)\n', { line: editor.lastLine(), ch: 0 }));
-	await page.waitForTimeout(1500);
-	check('what was said stays while the text is looked at again', (await look(page)).problem && (await look(page)).problem.title === 'Said before');
-	r = await until(page, s => s.explained, 30000);
-	check('and when that takes too long', r.ms !== null && !!r.s.problem && r.s.problem.title === 'Said before', r.ms + ' ms');
-	// Typing again and again while explanations hang must not hold up the answers.
-	const late = [];
-	for (const key of ['#', '.', '#']) {
-		const l = (await look(page)).levels[1], t = Date.now();
-		await page.evaluate(([line, k]) => { editor.setCursor(line, 4); editor.replaceRange(k, { line, ch: 4 }, { line, ch: 5 }, '+input'); }, [l.line, key]);
-		await until(page, s => s.read && s.status === 'ok' && s.levels[1].key !== l.key && s.levels[1].sign !== 'looking', 15000);
-		late.push(Date.now() - t);
-	}
-	check('an explanation that never ends does not hold up the answers', Math.max(...late) < 2500, late.join(', ') + ' ms');
-	await page.context().close();
-
-	page = await open(PAGE, { csp: "script-src 'self'" });
-	r = await until(page, s => s.blocked, 15000);
-	check('building code is refused: says so', !!r.s.blocked, r.s.blocked);
-	await shot(page, 'blocked');
-	await page.context().close();
 }
 
+const PARTS = { panel, exercises, searching, history };
 (async () => {
 	const PORT = await new Promise(done => { const s = require('net').createServer(); s.listen(0, () => { const { port } = s.address(); s.close(() => done(port)); }); });
 	PAGE = `http://localhost:${PORT}/src/editor.html`;
 	const server = spawn(process.execPath, [path.join(ROOT, 'puzzlescript-map-editor/src/serve.js'), '--root', ROOT, '--port', String(PORT)], { stdio: 'ignore' });
 	await new Promise(done => setTimeout(done, 700));
 	browser = await playwright.chromium.launch();
-	try { await main(); }
+	const only = process.argv.includes('--part') ? process.argv[process.argv.indexOf('--part') + 1].split(',') : Object.keys(PARTS);
+	for (const name of only) try { await PARTS[name](); }
 	catch (e) { failed++; console.log('FAIL stopped: ' + e.message.split('\n')[0] + '\n' + (e.stack || '').split('\n').filter(l => /ui-test/.test(l))[0]); }
 	await browser.close();
 	server.kill();

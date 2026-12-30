@@ -286,7 +286,8 @@ A worker that is silent for too long (6 s searching, 12 s reading a game) is
 replaced, and the level it was on is marked as given up. An explanation gets 3 s, so that
 one that overruns holds nothing up.
 
-`node tools/live/ui-test.js` checks the panel in a real browser.
+`node tools/live/ui-test.js` checks the panel in a real browser. `--part panel|exercises|searching|history` does one part
+of it, in a minute or two each.
 
 ## Course drills
 
@@ -297,7 +298,8 @@ or its checker:
     node tools/live/build-exercises.js            // write exercises.js again
     node tools/live/build-exercises.js --check    // is it up to date, and does it agree with drills/check.js on every starter and answer
 
-While something in it fails, "Where should I look?" runs `LiveCoach.steps` in the worker, only when pressed. It
+When all of the drill's own checks pass but one of the extra ones doesn't (`more`), the panel says so and shows it in the
+same way; the count stays that of `drills/check.js`. While something fails, "Where should I look?" runs `LiveCoach.steps` in the worker, only when pressed. It
 shows one step at a time: where, then why, then the change, which is only shown when it makes every check pass
 (`all`), and only to read. `afterKind` 'line' shows it as code; anything else is advice, shown as a sentence.
 The explainer says nothing about an exercise that compiles, so that there is one voice; about one that doesn't, it

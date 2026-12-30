@@ -1212,16 +1212,19 @@ var LiveUI = (function () {
 		if (!r) return 'Trying it out\u2026';
 		if (r.stuck) return 'Trying it out took too long. A rule may be going round and round.';
 		if (!r.started) return 'Not started yet. Write or change the rules, and this will say how many of the ' + r.total + ' things work.';
+		if (r.more) return 'All ' + r.total + ' checks pass, but one thing the task asks for doesn\'t work yet: ' + r.more.name + '.';
 		if (!r.first) return SIGNS.won + ' This exercise is done: all ' + r.total + ' things work.';
 		return r.passed + ' of ' + r.total + ' things work, so it isn\'t done yet.';
 	}
+	// The check to work on: one of the drill's own, or, once those pass, one more thing the task asks for.
+	function failing(r) { return r.first || r.more; }
 	// How far a course exercise is, and the first thing that doesn't work.
 	function fillExercise(waiting) {
 		var r = game.result, box = bodyEl.appendChild(make('div', 'live-exercise'));
-		var line = box.appendChild(make('p', 'live-line' + (r && r.started && !r.first && !waiting ? ' live-won' : '')));
+		var line = box.appendChild(make('p', 'live-line' + (r && r.started && !failing(r) && !waiting ? ' live-won' : '')));
 		line.appendChild(make('span', 'live-quiet', 'Exercise check  '));
 		line.appendChild(make('span', 'live-say', exerciseWords(waiting)));
-		if (waiting || !r || !r.started || !r.first) return;
+		if (waiting || !r || !r.started || !failing(r)) return;
 		var mine = canCoach(), c0 = mine && game.coach;
 		line.appendChild(document.createTextNode('  '));
 		button(line, 'exercise', exerciseOpen ? 'Less' : 'More', function () { exerciseOpen = !exerciseOpen; render(); }).setAttribute('aria-expanded', String(exerciseOpen));
@@ -1234,8 +1237,8 @@ var LiveUI = (function () {
 	}
 	// The first check that doesn't work, drawn out.
 	function fillCheck(r, box) {
-		var c = r.first, map = typeof c.expect !== 'string';
-		say('live-text', 'This doesn\'t work yet: ' + c.name + '.', box);
+		var c = failing(r), map = typeof c.expect !== 'string';
+		if (r.first) say('live-text', 'This doesn\'t work yet: ' + c.name + '.', box);
 		if (!c.shown) { say('live-text', /compile/.test(c.why) ? 'The small level for this can\'t be read with your OBJECTS and LEGEND. Keep the ones the exercise came with; you can add to them.' : 'This one could not be tried out.', box); return; }
 		var keys = c.keys.toUpperCase().replace(/ /g, '').split('').map(function (k) { return KEY_NAMES[k] || k; });
 		say('live-text', 'Starting from this small level, press ' + keys.join(', ') + '. ' + (map ? '' : c.expect === 'win' ? 'That should win the level, but it doesn\'t.' : 'That should not win the level yet, but it does.'), box);
@@ -1256,7 +1259,7 @@ var LiveUI = (function () {
 	var toldHelp = '';
 	var NO_IDEA = 'It\'s hard to say where to look this time. Read the task at the top of the file once more, or ask your teacher.';
 	function canCoach() {
-		return COACH && !!game && game.status === 'ok' && !!game.exercise && !!game.tried && !!game.result && !!game.result.started && !!game.result.first;
+		return COACH && !!game && game.status === 'ok' && !!game.exercise && !!game.tried && !!game.result && !!game.result.started && !!failing(game.result);
 	}
 	function askCoach() {
 		if (!canCoach()) return;
@@ -1285,7 +1288,7 @@ var LiveUI = (function () {
 		if (!c.done) say('live-quiet', 'Looking through your rules\u2026', part);
 		else if (!s) say('live-text', NO_IDEA, part);
 		else {
-			if (s.kind === 'line' && s.about) say('live-quiet', 'About this one: ' + s.about.name + '.', part);
+			if (s.kind === 'line' && s.about && s.why !== 'where') say('live-quiet', 'About this one: ' + s.about.name + '.', part);
 			s.hints.slice(0, c.step).forEach(function (t) { say('live-text', t, part); });
 			if (c.step > 2) {
 				var fix = part.appendChild(make('div', 'live-fix'));
@@ -1299,7 +1302,7 @@ var LiveUI = (function () {
 				if (s.afterKind === 'line') one('It could be ', s.after);
 				else say('live-text', 'What to try: ' + s.after, part);
 			}
-			if (s.kind === 'line' && !s.all) say('live-quiet', 'This helps, but there may be more to do after it.', part);
+			if (s.kind === 'line' && !s.all) say('live-quiet', 'There may be more to do after this.', part);
 			if (s.line) button(row, 'coachline', 'Go to line ' + s.line, function () { goTo(s.line); });
 		}
 		// One button in the same place for the next step, so that the keyboard stays on it.
