@@ -85,13 +85,12 @@ button,select,input,textarea{font:inherit;color:inherit}
 
 <section class="band" id="need"><div class="in"><h2>What I need from you</h2>
 <ol>
- <li><h3>Draw the sprites</h3><p>The store does not take AI-made art, so every sprite must be yours. Start with the ones on the first level. <a href="#draw">Draw here</a>, and the game above changes as you draw.</p></li>
- <li><h3>Write the words</h3><p>The same rule covers text. Check each title, message and menu line, and rewrite any you did not write yourself. <a href="#write">Words are here</a>.</p></li>
- <li><h3>Tell me who made the original art, sounds and words</h3><p>If AI helped make any sprite, sound or line in Charmroach or SokoBam, the store needs that replaced or left out.</p></li>
- <li><h3>Find someone with a Playdate</h3><p>The store expects a test on the device, and speed and sound have only been checked on a computer. Allow downloads on this page, get the <a href="#files">Playdate file</a> and pass it to a tester, who uploads it at play.date. Ask them what feels slow or sounds wrong.</p></li>
- <li><h3>Check the things only colour told apart</h3><p>In black and white some objects need a new shape or pattern from you. In Charmroach: the four Dark overlays, and whether the floor should be white, as now, or dark. In SokoBam: Slag and Wood, the three Explosions, the three Relays, and Firework, Player and Wall.</p></li>
+ <li><h3>Draw the sprites</h3><p>Charmroach: draw every sprite new, because AI helped with the old ones. SokoBam: the drawings are yours, but colour was all that told many of them apart, so those need new shapes. <a href="#draw">Draw here</a>, and the game above changes as you draw.</p></li>
+ <li><h3>Write the words</h3><p>For both games: the title, every message and every level name, because AI helped with the old ones. <a href="#write">Words are here</a>.</p></li>
+ <li><h3>Choose six new sounds for Charmroach</h3><p>AI helped with the old ones. In the PuzzleScript editor, press the sound buttons until you hear one you like, then send me the six numbers. SokoBam has no sounds yet.</p></li>
+ <li><h3>Later: find someone with a Playdate</h3><p>The store expects a test on the device, so this holds up the store release. A beta marked "not tested on a Playdate" can go out before then: allow downloads on this page and share the <a href="#files">Playdate file</a>, which people upload at play.date.</p></li>
+ <li><h3>Shapes only colour told apart</h3><p>In SokoBam: Slag and the three kinds of Wood, the three Explosions, the three Relays, the three kinds of Debris, and Firework, Player and Wall. In Charmroach: the four Dark overlays, and whether the floor should be white, as now, or dark.</p></li>
  <li><h3>Shorten one menu line</h3><p>The Playdate menu cuts off "exit to title screen". Pick shorter words <a href="#write">here</a>.</p></li>
- <li><h3>Say yes to a new repository</h3><p>The converter should live in its own one so other makers can use it. It is on a branch of PuzzleScriptNext for now. Tell me a name, or let me pick.</p></li>
 </ol></div></section>
 
 <section class="band" id="draw"><div class="in"><h2>Draw the sprites for <span class="gname"></span></h2>
@@ -110,7 +109,7 @@ button,select,input,textarea{font:inherit;color:inherit}
 
 <section class="band" id="done"><div class="in"><h2>Where it stands</h2><div class="res" id="res">
 <div><b>153 of 155</b><p>example games convert without hand work and play exactly like the original. The goal was 120. The other two do not work in PuzzleScript Next itself: one has no playable levels and one does not compile.</p></div>
-<div><b>20,000 moves</b><p>Each of the 153 games, Charmroach and SokoBam matched the original after every one of 20,000 random moves. No difference was found.</p></div>
+<div><b>20,000 moves</b><p>Each of the 153 games, Charmroach and SokoBam (the newer version with ten levels) matched the original after every one of 20,000 random moves. No difference was found.</p></div>
 <div><b>30 sealed games</b><p>were kept back for one final test, and all 30 passed first time. One slip: a text search during the speed work also ran over their files. It showed only a total that left them out, and nothing was built from it.</p></div>
 <div><b>2 games over 50 ms</b><p>Selene's Labyrinth is too slow on every move, at about 80 to 105 ms. Kishoutenketsu went over on one move in 2,000, at about 164 ms. Color Ban, w3rds and Enigmash come within 5 ms of the limit. Charmroach's slowest move is about 10 ms and SokoBam's about 4. These are estimates from an emulated Playdate chip, not timings on a real device.</p></div>
 <div><b>Simulator</b><p>Both your games run in Panic's own Playdate Simulator, with undo, the system menu, and saves that bring back the same board. The crank takes moves back and sound plays.</p></div>
