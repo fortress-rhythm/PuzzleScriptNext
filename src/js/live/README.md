@@ -279,6 +279,11 @@ one worker, or in the hidden frame, there are no parts.
 
 `why` goes through every position of a level that can't be won, notes what never
 moves and what is never reached, and says so. It says nothing unless it saw them all.
+It leaves nothing out: every rule, every key. When it got through them all and none wins, its
+answer has `proved: true` and the panel says "Can't be won". Otherwise (too many positions,
+the mouse, luck, a clock, a checkpoint, another level) the verdict rests on the solver's reasoning, and the
+panel says "Can't be won (seemingly)". If it finds a win after all, the answer has `won`,
+a result that takes the place of the solver's. `check-impossible.js --certain` tests this.
 
 ## Where the worker runs
 

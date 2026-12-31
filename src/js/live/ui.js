@@ -329,7 +329,7 @@ var LiveUI = (function () {
 		};
 		var add = function (g, key, isCurrent, tried, extra) {
 			var a = answerFor(key), r = a.result, ms = timeFor(a, isCurrent, tried);
-			if (r && r.status === 'impossible' && (r.reason === 'all-positions-tried' || r.reason === 'too-few-targets') && a.why === null)
+			if (r && r.status === 'impossible' && r.reason !== 'no-win-condition' && a.why === null)
 				put(isCurrent ? 0 : 1, 'insight', g, key, isCurrent, { what: 'why' }, extra);
 			var proof = r && r.status === 'won';
 			if (!proof && isCurrent && canSplit(a)) {
@@ -527,7 +527,12 @@ var LiveUI = (function () {
 				return;
 			}
 			a = answerFor(m.key);
-			if (m.what !== 'shortcuts') a[m.what] = m.list || [];
+			if (m.what === 'why' && m.won) {     // trying every position found a way after all
+				a.result = m.won;
+				a.why = a.hints = null;
+				a.final = true;
+			} else if (m.what === 'why') { a.why = m.list || []; a.proved = !!m.proved; }
+			else if (m.what !== 'shortcuts') a[m.what] = m.list || [];
 			else if (!m.stopped && j) {
 				if (shortcuts.size > 3000) shortcuts.delete(shortcuts.keys().next().value);
 				shortcuts.set(j.as, { list: m.list || [], of: answerId(j.result) });
@@ -855,6 +860,8 @@ var LiveUI = (function () {
 
 	var SIGNS = { won: '\u2713', impossible: '\u2715', looking: '\u2026', unknown: '?', off: '\u2013' };
 
+	var SEEMINGLY = 'The checker took shortcuts to work this out, so it could be wrong. If you see a way to win, trust yourself.';
+
 	function moveCount(r) {
 		var n = r.moves ? r.moves.length : r.movesDetail ? r.movesDetail.length : 0;
 		return n;
@@ -881,11 +888,12 @@ var LiveUI = (function () {
 				'no-moves': 'Nothing the player presses does anything in this game.',
 				'needed-object-missing': 'Winning needs something that isn\'t in this level, and no rule can make it.',
 				'too-few-targets': 'There are not enough places to put everything that has to be put somewhere.',
-				'all-positions-tried': 'Every position that can be reached was tried, and none of them wins.',
+				'all-positions-tried': a.proved ? 'Every position that can be reached was tried, and none of them wins.' : 'It looked everywhere it could and found no way to win.',
 			}[r.reason] || '';
 			var vague = !why || r.reason === 'all-positions-tried';
 			if (a.why && a.why.length) { why = a.why.map(function (w) { return w.text; }).join(' '); vague = false; }
-			return { sign: 'impossible', text: 'Can\'t be won', more: why, vague: vague, cells: a.why && a.why.some(function (w) { return w.cells.length; }) };
+			// Only trying every position, with nothing left out, makes it certain.
+			return { sign: 'impossible', text: 'Can\'t be won' + (a.proved ? '' : ' (seemingly)'), sure: !!a.proved, pending: a.why === null, doubt: !a.proved && a.why !== null ? SEEMINGLY : '', more: why, vague: vague, cells: a.why && a.why.some(function (w) { return w.cells.length; }) };
 		}
 		if (!a || !a.final && busyOn(key)) {
 			return {
@@ -997,7 +1005,7 @@ var LiveUI = (function () {
 		var helpBox = make('ul', 'live-help');
 		helpBox.hidden = true;
 		[
-			SIGNS.won + ' can be won.  ' + SIGNS.impossible + ' can\'t be won, whatever you do.  ' + SIGNS.looking + ' still looking.  ? no answer found, so nobody knows yet. This is about the level only: it doesn\'t say that your rules do what you meant.',
+			SIGNS.won + ' can be won.  ' + SIGNS.impossible + ' can\'t be won, whatever you do; "seemingly" means that not everything could be tried.  ' + SIGNS.looking + ' still looking.  ? no answer found, so nobody knows yet. This is about the level only: it doesn\'t say that your rules do what you meant.',
 			'It keeps up as you type or paint. You don\'t have to press RUN.',
 			'Hint gives away a little at a time. Show me plays the answer; any key stops it.',
 			'Put this right changes the line for you. Undo (Ctrl+Z) puts it back.',
@@ -1080,7 +1088,7 @@ var LiveUI = (function () {
 		else if (painted || game.status === 'ok' && levels[selected]) {
 			var target = painted || { game: game, key: levels[selected].key };
 			var w = wordsFor(target.game, target.key), a = answers.get(target.key);
-			if (w.sign === 'looking') return;
+			if (w.sign === 'looking' || w.pending) return;
 			// The number may drop while a shorter way is looked for: that isn't news.
 			var news = target.key + w.sign + (a && a.shownHints) + !!problemShown + !!whatToPutBack() + (game.exercise && game.result ? exerciseWords(false) : '');
 			if (news === toldNews) return;
@@ -1103,11 +1111,12 @@ var LiveUI = (function () {
 		if (problemShown && game.status === 'broken') return count(game.explanations.length, 'thing') + ' to fix';
 		if (!levels.length || game.status !== 'ok' || game.problem) return '';
 		var n = { won: 0, impossible: 0, looking: 0, unknown: 0, off: 0 };
-		levels.forEach(function (l) { n[wordsFor(game, l.key).sign]++; });
+		var doubt = false;
+		levels.forEach(function (l) { var w = wordsFor(game, l.key); n[w.sign]++; if (w.sign === 'impossible' && !w.sure) doubt = true; });
 		var parts = [];
 		if (levels.every(function (l) { return wordsFor(game, l.key).goalless; })) return game.noWin ? '' : 'No win condition yet';
 		if (n.won) parts.push(n.won === levels.length ? (n.won === 1 ? '' : 'All ' + n.won + ' levels can be won') : n.won + ' can be won');
-		if (n.impossible && levels.length > 1) parts.push(n.impossible === levels.length && n.impossible > 1 ? 'None of the ' + n.impossible + ' levels can be won' : n.impossible + ' can\'t' + (n.won ? '' : ' be won'));
+		if (n.impossible && levels.length > 1) parts.push(n.impossible === levels.length && n.impossible > 1 ? (doubt ? 'Seemingly none' : 'None') + ' of the ' + n.impossible + ' levels can be won' : n.impossible + (doubt ? ' seemingly' : '') + ' can\'t' + (n.won ? '' : ' be won'));
 		if (n.unknown) parts.push(n.unknown + ' not found yet');
 		if (n.looking) parts.push(n.looking + ' still looking');
 		return parts.filter(Boolean).join(', ');
@@ -1228,7 +1237,7 @@ var LiveUI = (function () {
 		if (!r.first) {
 			var now = levelNews();
 			if (now.stuck.length) return 'Everything we check works, but level' + (now.stuck.length > 1 ? 's ' : ' ') + now.stuck.map(function (i) { return i + 1; }).join(', ').replace(/, (\d+)$/, ' and $1') +
-				' can\'t be won, so something is still wrong.';
+				(now.sure ? ' can\'t be won, so something is still wrong.' : ' can\'t be won (seemingly), so something may still be wrong.');
 			if (now.looking) return 'Everything it asks for works. Checking the level' + (playable(game).length > 1 ? 's' : '') + '\u2026';
 			return SIGNS.won + ' This exercise is done: everything it asks for works.';
 		}
@@ -1238,8 +1247,9 @@ var LiveUI = (function () {
 	// The checks may miss something, so before an exercise is called done its levels have a say too: which are proved
 	// unwinnable, and is one still being looked at? A level with no answer, or with no win condition to meet, is no objection.
 	function levelNews() {
-		var signs = playable(game).map(function (l) { return wordsFor(game, l.key).sign; });
-		return { stuck: signs.map(function (s, i) { return s === 'impossible' ? i : -1; }).filter(function (i) { return i >= 0; }), looking: signs.indexOf('looking') >= 0 };
+		var all = playable(game).map(function (l) { return wordsFor(game, l.key); }), stuck = [];
+		all.forEach(function (w, i) { if (w.sign === 'impossible' && !w.pending) stuck.push(i); });
+		return { stuck: stuck, sure: stuck.some(function (i) { return all[i].sure; }), looking: all.some(function (w) { return w.sign === 'looking' || w.pending; }) };
 	}
 	function checksPass() { var r = game.result; return !!r && !!r.started && !r.stuck && !failing(r); }
 	function exerciseDone() { if (!checksPass()) return false; var now = levelNews(); return !now.stuck.length && !now.looking; }
@@ -1499,6 +1509,7 @@ var LiveUI = (function () {
 			if (aside) line.className = 'live-line live-minor';
 			line.appendChild(make('span', aside ? 'live-quiet' : 'live-say', tickOf(w.sign) + w.text));
 			if (w.more && !loud(warn).length) say('live-text', w.more);
+			if (w.doubt) say('live-quiet', w.doubt);
 			if (back && !about) fillBack(back, bodyEl);
 			warn.slice(0, 2).forEach(function (s) { say(s.mild ? 'live-quiet' : 'live-warn', s.said || s.text); });
 			if (shown.length) {

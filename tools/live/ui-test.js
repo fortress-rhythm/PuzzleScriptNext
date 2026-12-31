@@ -33,11 +33,12 @@ function check(name, ok, detail) {
 }
 
 let browser;
-async function open(url, { before, csp, explain, viewport = { width: 1280, height: 800 } } = {}) {
+async function open(url, { before, csp, explain, solver, viewport = { width: 1280, height: 800 } } = {}) {
 	const context = await browser.newContext({ viewport });
 	if (before) await context.addInitScript(before);
 	if (csp) await context.route('**/live/worker.js', async r => { const got = await r.fetch(); await r.fulfill({ response: got, headers: { ...got.headers(), 'content-security-policy': csp } }); });
 	if (explain) await context.route('**/live/explain.js', r => r.fulfill({ contentType: 'text/javascript', body: 'var LiveExplain = { explain: ' + explain + ' };' }));
+	if (solver) await context.route('**/live/solver.js', r => r.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(ROOT, 'src/js/live/solver.js'), 'utf8') + solver }));
 	const page = await context.newPage();
 	page.errors = [];
 	page.on('pageerror', e => page.errors.push(e.message));
@@ -194,6 +195,30 @@ async function panel() {
 	await shot(page, 'rule-first');
 	said = await show("A level that can't be won");
 	check('one stuck level gives its own reason, once', said.indexOf('Level 2') === 0 && !/Worth a look/.test(said), said.split('\n')[2]);
+	check('every position was tried: said for certain', /Can't be won/.test(said) && !/seemingly|shortcuts/.test(said) && !/seemingly/.test(await page.$eval('#livePanel', e => e.innerText.replace(/"seemingly"/, ''))), said.replace(/\n+/g, ' / '));
+	{
+		// A game that can switch a clock on: not everything can be tried there.
+		const stuck = examples.find(e => e.name === "A level that can't be won").source;
+		await loadText(stuck.replace(/^(title .*)$/im, '$1\nruntime_metadata_twiddling'));
+		await page.waitForTimeout(1200);
+		await page.evaluate(() => { const l = LiveUI.look().levels[1]; editor.setCursor(l.line, 0); });
+		await page.waitForTimeout(400);
+		said = await text();
+		const s = await look(page);
+		check('not everything was tried: seemingly, and why', s.levels[1].sign !== 'impossible' || /Level 2\s+\u2715 Can't be won \(seemingly\)/.test(said) && /it could be wrong/.test(said), s.levels[1].text + ' / ' + said.replace(/\n+/g, ' / '));
+		check('and the panel\'s summary says so too', s.levels[1].sign !== 'impossible' || /1 seemingly can't/.test(await page.$eval('#livePanel', e => e.innerText)));
+		await shot(page, 'seemingly');
+		// A solver that is wrong: trying every position finds the way after all.
+		const other = await open(null, { solver: `;{ const was = LiveSolver.start; LiveSolver.start = (...a) => { const s = was(...a); s.step = () => true; s.result = () => ({ status: 'impossible', reason: 'needed-object-missing', positions: 1, ms: 1 }); return s; }; }` });
+		await other.evaluate(x => loadGame(x), stuck);
+		await until(other, x => settled(x) && x.levels.every(l => !l.pending));
+		await other.waitForTimeout(1000);
+		const o = await look(other);
+		check('a wrong verdict is put right by trying every position', o.levels[0].sign === 'won' && o.levels[1].sign === 'impossible' && o.levels[1].text === "Can't be won", o.levels.map(l => l.text).join(' / '));
+		check('and its answer can be played', !other.errors.length, other.errors.join());
+		await other.context().close();
+	}
+	await show("A level that can't be won");
 	await page.keyboard.press('Alt+l');
 	await page.keyboard.press('Enter');
 	check('Alt+L and Enter: Show where', await page.$$eval('.live-cell', e => e.length) > 0);

@@ -225,17 +225,29 @@ var LiveWorker = (function () {
 
 	// ---- hints and shortcuts ---------------------------------------------------
 
-	// For a level that can't be won: goes through every position again, noting
-	// what never moves and what is never reached, and says so in words. Only
-	// speaks when it has seen them all, so what it says is certain.
+	// For a level that the solver says can't be won: goes through every position again,
+	// this time with every rule and every key and nothing left out, noting what never
+	// moves and what is never reached, and says so in words. Only speaks when it has
+	// seen them all. Returns { list, proved, won }. proved: every position was seen and
+	// none wins, so nothing rests on the solver's reasoning. won: the solver was wrong,
+	// and here is an answer.
 	function whyNot(game, level, reason) {
-		var state = game.compiled.state, program = game.program, h = level.height;
-		if (program.usesMouse || program.isRealtime || !state.winconditions.length) return [];
+		var state = game.compiled.state, program = game.program, h = level.height, none = { list: [], proved: false };
+		if (program.usesMouse || program.isRealtime) return none;
 		var S = level.objects.length / (level.width * h), n = level.width * h;
 		var board = program.board(level.width, h), x = 12345;
 		board.setRandom(function () { x = Math.imul(x, 48271) >>> 0; return x / 4294967296; });
 		board.load(level.objects);
-		if ('run_rules_on_level_start' in state.metadata) board.move(-1);
+		var W = FastEngine.F, flags = 0, startWon = false;
+		if ('run_rules_on_level_start' in state.metadata) {
+			flags = board.turn(-1);            // the game ignores a win in this very turn, but not in the ones that `again` adds
+			for (var tick = flags, times = 0; tick & W.AGAIN && !startWon; flags |= tick) {
+				if (times++ >= 500) { flags |= W.LOOPED; break; }
+				tick = board.turn(-1);
+				startWon = !!(tick & W.WIN);
+			}
+		}
+		if (startWon) return { list: [], proved: false, won: { status: 'won', moves: '', movesDetail: [], shortest: true, positions: 1 } };
 		var first = new Int32Array(board.objects), lines = game.source.split('\n');
 		var test = function (vec, all) {
 			var d = vec.data;
@@ -253,21 +265,22 @@ var LiveWorker = (function () {
 			for (var i = 0; i < n; i++) if (g.a(first, i)) g.total++;
 			return g;
 		});
-		// More places to fill than things to fill them with needs no search.
+		// More places to fill than things to fill them with: the numbers say why.
+		var told = null;
 		if (reason === 'too-few-targets') {
 			var many = function (count, name) { return count + ' ' + name + (count === 1 || /s$/.test(name) ? '' : 's'); };
 			for (var t = 0; t < goals.length; t++) {
 				var g = goals[t], has = 0;
 				for (var i = 0; i < n; i++) if (g.b(first, i)) has++;
-				if (g.kind === 1 && g.nameB && g.total > has)
-					return [{ text: 'There ' + (g.total === 1 ? 'is ' : 'are ') + many(g.total, g.nameA) + ' but ' + (has ? 'only ' : '') + (has ? many(has, g.nameB) : 'no ' + g.nameB) + ' to go with ' + (g.total === 1 ? 'it.' : 'them.'), cells: [] }];
+				if (g.kind === 1 && g.nameB && g.total > has && !told)
+					told = [{ text: 'There ' + (g.total === 1 ? 'is ' : 'are ') + many(g.total, g.nameA) + ' but ' + (has ? 'only ' : '') + (has ? many(has, g.nameB) : 'no ' + g.nameB) + ' to go with ' + (g.total === 1 ? 'it.' : 'them.'), cells: [] }];
 			}
-			return [];
-		}
-		var seen = new Set(), queue = [first], end = performance.now() + 700;
+			told = told || [];
+		} else if (reason !== 'all-positions-tried') told = [];     // the reason is in words already
+		var seen = new Set(), queue = [first], from = [-1], by = [0], end = performance.now() + (inWorker || !told ? 700 : 150);
 		seen.add(first.join());
 		for (var q = 0; q < queue.length; q++) {
-			if (performance.now() > end || queue.length > 60000) return [];
+			if (performance.now() > end || queue.length > 60000) return { list: told || [], proved: false };
 			var now = queue[q];
 			queue[q] = null;
 			goals.forEach(function (g) {
@@ -280,13 +293,24 @@ var LiveWorker = (function () {
 				}
 				g.best = Math.max(g.best, good);
 			});
-			program.inputs.forEach(function (dir) {
+			for (var k = 0; k < program.inputs.length; k++) {
 				board.load(now);
-				board.move(dir);
+				var f = board.move(program.inputs[k]);
+				flags |= f;
+				if (f & W.WIN) {
+					if (program.usesRandom) return none;
+					var path = [program.inputs[k]];
+					for (var p = q; from[p] >= 0; p = from[p]) path.unshift(by[p]);
+					return { list: [], proved: false, won: { status: 'won', moves: path.map(function (d) { return 'uldrx'[d]; }).join(''), movesDetail: path.map(function (d) { return { dir: d, seed: 1 }; }), shortest: true, positions: queue.length } };
+				}
+				if (f & (W.RESTART | W.UNDO | W.QUIT)) continue;       // goes back, or away
 				var key = board.objects.join();
-				if (!seen.has(key)) { seen.add(key); queue.push(new Int32Array(board.objects)); }
-			});
+				if (!seen.has(key)) { seen.add(key); queue.push(new Int32Array(board.objects)); from.push(q); by.push(program.inputs[k]); }
+			}
 		}
+		// Luck, a clock, a checkpoint, another level or a loop that was cut off: then this was not all there is.
+		var proved = !program.usesRandom && !('runtime_metadata_twiddling' in state.metadata) && !(flags & (W.LOOPED | W.GOTO | W.LINK | W.QUIT | W.CHECKPOINT));
+		if (told) return { list: told, proved: proved };
 		var place = function (i) { return 'row ' + (i % h + 1) + ', column ' + (Math.floor(i / h) + 1); };
 		var cell = function (i) { return { x: Math.floor(i / h), y: i % h }; };
 		var out = [];
@@ -323,7 +347,7 @@ var LiveWorker = (function () {
 			if (!never.length && g.total > 1 && g.best < g.total)
 				out.push({ text: 'At best, ' + g.best + ' of the ' + g.total + ' can be done at the same time ("all ' + g.nameA + ' on ' + g.nameB + '").', cells: [] });
 		});
-		return out.slice(0, 2);
+		return { list: out.slice(0, 2), proved: proved };
 	}
 
 	function insight(m) {
@@ -354,7 +378,7 @@ var LiveWorker = (function () {
 				return;
 			}
 		} else if (game && game.program && m.what === 'why') {
-			try { out.list = whyNot(game, levelOf(game, m), m.result && m.result.reason); } catch (e) { out.failed = String(e && e.message || e); }
+			try { Object.assign(out, whyNot(game, levelOf(game, m), m.result && m.result.reason)); } catch (e) { out.failed = String(e && e.message || e); }
 		} else if (game && game.program && typeof LiveInsight !== 'undefined') {
 			try {
 				if (m.what === 'hints') out.list = LiveInsight.hints(game.program, levelOf(game, m), m.result) || [];

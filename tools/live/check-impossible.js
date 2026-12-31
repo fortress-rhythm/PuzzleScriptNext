@@ -3,6 +3,8 @@
 //   node tools/live/check-impossible.js --files a.txt b.txt ...      only the levels of these games
 //   Every run first checks the games in impossible-cases/: each once got a wrong answer from some version.
 //   node tools/live/check-impossible.js --one-key [--minutes 2]      boards without a player: does every key do the same?
+//   node tools/live/check-impossible.js --certain [--minutes 2]      only whether a level can be called impossible for certain: the worker's own
+//                                                                    look at every position ('why'), which decides if the panel adds "(seemingly)"
 //   node tools/live/check-impossible.js --self-test                  puts known mistakes into the solver, one at a time: is each found? [--fault text] [--quick: by the saved games alone]
 //
 // It makes many small levels: made-up games with random rules, small hand-written games, and
@@ -174,10 +176,33 @@ function ask(LiveSolver, g, program, level) {
 	}
 	return { r, early, job, real, how };
 }
+// What the worker says when it is told that a level can't be won, whether that is so or not: it must see through it.
+let worker = null, sent = null, ids = 0;
+const sure = { asked: 0, proved: 0, impossible: 0, found: 0, winnable: 0 };
+function certain(g, level, e, wrong) {
+	if (!g.source) return null;
+	worker = worker || require('./worker-path.js').makeWorker();
+	if (sent !== g.source) { sent = g.source; ids++; worker.out.length = 0; worker.post({ type: 'game', id: ids, source: sent, rules: 'r' + ids }); }
+	worker.out.length = 0;
+	const reason = ['all-positions-tried', 'too-few-targets', 'needed-object-missing'][sure.asked++ % 3];
+	worker.post({ type: 'insight', id: ids, key: 'k', what: 'why', level: { width: level.width, height: level.height, objects: level.objects }, result: { status: 'impossible', reason } });
+	const m = worker.out.find(x => x.type === 'insight');
+	if (!m || m.failed) return wrong('failed', String(m && m.failed));
+	if (e.won < 0 && e.full) sure.impossible++;
+	if (e.won >= 0) sure.winnable++;
+	if (m.proved) sure.proved++;
+	if (m.won) sure.found++;
+	if (m.proved && e.won >= 0) return wrong('certain', `called it certain, won in ${e.won}`);
+	if (m.proved && (e.flags & (F.GOTO | F.LINK))) return wrong('certain', 'called it certain, but a rule leads to another level');
+	if (m.won && e.won < 0 && e.full) return wrong('found', `found a way (${m.won.moves}) where there is none`);
+	if (m.won && e.won >= 0 && e.plain && m.won.moves.length !== e.won) return wrong('found', `${m.won.moves.length} moves, but the shortest is ${e.won}`);
+	return null;
+}
 // Returns null or what is wrong. asked: how many positions further on are tried as levels of their own.
 function check(LiveSolver, g, program, level, asked, quiet) {
 	const first = ask(LiveSolver, g, program, level), { r } = first, no = r.status === 'impossible';
 	const wrong = (kind, text, board) => ({ kind, text, board });
+	if (flag('certain')) return certain(g, level, explore(g, level, 'mouse_drag' in g.state.metadata), wrong);
 	const m = g.state.metadata, split = 'mouse_drag' in m, e = explore(g, level, split), settled = e.won >= 0 || e.full;
 	if (!quiet) {
 		tally.levels++;
@@ -453,7 +478,7 @@ function devBoard(g) {
 }
 
 // ---- making a failure small -------------------------------------------------------------------
-const load = source => { let g = null; try { g = original.load(source); } catch (e) { return null; } return g && !g.errors && g.program ? g : null; };
+const load = source => { let g = null; try { g = original.load(source); if (g) g.source = source; } catch (e) { return null; } return g && !g.errors && g.program ? g : null; };
 const crop = (l, S, axis, at) => {
 	const w = l.width - (axis ? 0 : 1), h = l.height - (axis ? 1 : 0), o = new Int32Array(w * h * S);
 	if (!w || !h) return null;
@@ -643,6 +668,7 @@ const FAULTS = {
 };
 const build = (source, file) => { const m = { exports: {} }; new Function('module', 'exports', 'require', source + '\n//# sourceURL=' + file)(m, m.exports, require); return m.exports; };
 function summary() {
+	if (flag('certain')) { console.log(JSON.stringify(sure)); return; }
 	console.log(JSON.stringify(tally));
 	if (threwWith) console.log('threw, e.g.', threwWith);
 	console.log("proofs behind 'impossible' (times used, times confirmed by the original engine):");
