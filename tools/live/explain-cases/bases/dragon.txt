@@ -1,0 +1,97 @@
+title Dragon Eggs
+author nobody
+
+=======
+OBJECTS
+=======
+
+Background
+purple
+
+Cave Wall2
+black gray
+00000
+01010
+00000
+01010
+00000
+
+Player
+red orange
+0...0
+.000.
+.010.
+.000.
+..0..
+
+Egg
+white
+..0..
+.000.
+.000.
+.000.
+.....
+
+Nest
+brown
+.....
+.....
+0...0
+00000
+.000.
+
+Ice
+lightblue
+
+Fire
+orange
+
+======
+LEGEND
+======
+
+. = Background
+# = Cave
+P = Player
+E = Egg
+N = Nest
+I = Ice
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Nest
+Fire
+Player, Cave, Egg, Ice
+
+=====
+RULES
+=====
+
+[ > Player | Egg ] -> [ > Player | > Egg ]
+[ action Player | Ice ] -> [ Player | Fire ]
+[ Fire ] -> [ ]
+
+=============
+WINCONDITIONS
+=============
+
+All Egg on Nest
+
+======
+LEVELS
+======
+
+message Press X next to ice to melt it
+
+##########
+#....I...#
+#.PE.I.N.#
+#....I...#
+##########

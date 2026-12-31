@@ -1,0 +1,89 @@
+title Frog Hop
+author O
+
+=======
+OBJECTS
+=======
+
+Background
+blue
+
+Player
+green
+
+Lily
+darkgreen lightgreen
+.000.
+00100
+01110
+00100
+.000.
+
+Shore
+yellow
+
+Fly
+black white
+.....
+.1.1.
+..0..
+.....
+.....
+
+Log
+brown
+
+======
+LEGEND
+======
+
+. = Background
+P = Player and Shore
+L = Lily
+S = Shore
+F = Fly and Lily
+O = Log
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Lily, Shore
+Fly
+Player, Log
+
+=====
+RULES
+=====
+
+[ > Player | no Lily no Shore ] -> cancel
+late [ Player Fly ] -> [ Player ]
+
+=============
+WINCONDITIONS
+=============
+
+No Fly
+
+======
+LEVELS
+======
+
+OOOOOOO
+O.F.L.O
+O.L.F.O
+OPLLL.O
+OOOOOOO
+
+message Longer swim
+
+OOOOOOOOO
+OPLLF...O
+O...L...O
+O...LLFSO
+OOOOOOOOO

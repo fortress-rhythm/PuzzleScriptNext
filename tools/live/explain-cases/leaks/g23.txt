@@ -1,0 +1,126 @@
+// Sweep up all the dirt.
+
+title Portal Sweeper
+author The Workshop
+
+========
+OBJECTS
+========
+
+Background
+lightgreen green
+00000
+00000
+00010
+00000
+01000
+
+Dirt
+darkbrown
+.....
+.0.0.
+..0..
+0..0.
+.....
+
+BluePortal
+blue lightblue
+.000.
+01110
+01.10
+01110
+.000.
+
+OrangePortal
+orange yellow
+.000.
+01110
+01.10
+01110
+.000.
+
+Flower
+pink yellow
+.....
+..0..
+.010.
+..0..
+.....
+
+Player
+black pink blue darkblue
+.000.
+.111.
+22222
+.333.
+.3.3.
+
+Wall
+darkbrown brown
+00010
+11111
+01000
+11111
+00010
+
+=======
+LEGEND
+=======
+
+. = Background
+# = Wall
+P = Player
+B = BluePortal
+O = OrangePortal
+, = Dirt
+W = Flower
+
+=======
+SOUNDS
+=======
+
+Endlevel 83744503
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Dirt, BluePortal, OrangePortal, Flower
+Player, Wall
+
+======
+RULES
+======
+
+// walk over dirt to sweep it
+late [ Player Dirt ] -> [ Player ]
+
+late [ Player BluePortal ] [ OrangePortal ] -> [ BluePortal ] [ Player OrangePortal ]
+
+==============
+WINCONDITIONS
+==============
+
+No Dirt
+
+=======
+LEVELS
+=======
+
+message Sweep the floor.
+
+#######
+#P.,,.#
+#..,..#
+#W....#
+#######
+
+message There is dirt next door too.
+
+#########
+#P.,#,,.#
+#...#..,#
+#,.B#O.W#
+#########
+

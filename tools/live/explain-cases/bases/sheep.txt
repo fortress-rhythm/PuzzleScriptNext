@@ -1,0 +1,95 @@
+// Sheep Farm, my first game
+title Sheep Farm
+author Alex
+
+=======
+OBJECTS
+=======
+
+Background
+green
+
+Hedge
+darkgreen
+
+Player
+blue
+
+Sheep
+white
+.....
+.000.
+00000
+.000.
+.0.0.
+
+Cow
+black
+.....
+0000.
+00000
+.000.
+.0.0.
+
+Pen
+lightbrown
+
+======
+LEGEND
+======
+
+. = Background
+# = Hedge
+P = Player
+S = Sheep
+C = Cow
+O = Pen
+
+Animal = Sheep or Cow
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Pen
+Player, Hedge, Animal
+
+=====
+RULES
+=====
+
+// push animals, and animals push each other
+[ > Player | Animal ] -> [ > Player | > Animal ]
+[ > Animal | Animal ] -> [ > Animal | > Animal ]
+
+=============
+WINCONDITIONS
+=============
+
+All Pen on Sheep
+
+======
+LEVELS
+======
+
+message Get the sheep into the pens
+
+#########
+#.......#
+#.PSC.O.#
+#.......#
+#...S.O.#
+#.......#
+#########
+
+##########
+#..O.....#
+#..S.C.O.#
+#.P..S...#
+#........#
+##########

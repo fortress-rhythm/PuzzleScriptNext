@@ -1,0 +1,100 @@
+title t
+noaction
+run_rules_on_level_start
+
+=======
+OBJECTS
+=======
+
+Background .
+Black
+
+Wall #
+Brown
+
+Player P
+White
+
+Hero H
+Orange
+
+A A
+Red
+
+B B
+Blue
+
+C C
+Pink
+
+D D
+Green
+
+T T
+Yellow
+
+U U
+Gray
+
+V V
+Purple
+
+M M
+DarkBlue
+
+N N
+DarkRed
+
+K K
+DarkGreen
+
+Lift l
+LightBlue
+
+Tap x
+LightGreen
+
+
+=======
+LEGEND
+=======
+
+You = Player or Hero
+Piece = A or B
+Any = A or B or C or D
+
+=======
+SOUNDS
+=======
+
+
+=======
+COLLISIONLAYERS
+=======
+
+Background
+T, U, V
+Player, Hero, Wall, A, B, C, D
+M, N, K
+Lift, Tap
+
+=======
+RULES
+=======
+
+[ stationary Player ] [ N ] -> [ Player ] [ K ]
+[ > Player | M ] -> [ > Player | N ]
+late [ Player U ] -> checkpoint
+
+=======
+WINCONDITIONS
+=======
+
+Some K
+
+=======
+LEVELS
+=======
+
+PMU
+

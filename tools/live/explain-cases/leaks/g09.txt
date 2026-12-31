@@ -1,0 +1,136 @@
+// Step into the blue portal, come out of the orange one.
+
+title Portals
+author The Workshop
+
+========
+OBJECTS
+========
+
+Background
+lightgreen green
+00000
+00000
+00010
+00000
+01000
+
+Exit
+white gray
+00000
+01110
+01110
+01110
+01110
+
+BluePortal
+blue lightblue
+.000.
+01110
+01.10
+01110
+.000.
+
+OrangePortal
+orange yellow
+.000.
+01110
+01.10
+01110
+.000.
+
+Player
+black pink blue darkblue
+.000.
+.111.
+22222
+.333.
+.3.3.
+
+Wall
+darkbrown brown
+00010
+11111
+01000
+11111
+00010
+
+Crate
+brown orange
+00000
+01110
+01010
+01110
+00000
+
+=======
+LEGEND
+=======
+
+. = Background
+# = Wall
+P = Player
+* = Crate
+B = BluePortal
+O = OrangePortal
+E = Exit
+
+=======
+SOUNDS
+=======
+
+Endlevel 83744503
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Exit, BluePortal, OrangePortal
+Player, Wall, Crate
+
+======
+RULES
+======
+
+// push
+[ > Player | Crate ] -> [ > Player | > Crate ]
+
+late [ Player BluePortal ] [ OrangePortal ] -> [ BluePortal ] [ Player OrangePortal ]
+
+==============
+WINCONDITIONS
+==============
+
+All Player on Exit
+
+=======
+LEVELS
+=======
+
+message Step into the blue portal.
+
+#########
+#P..#..E#
+#...#...#
+#..B#O..#
+#########
+
+message The door is blocked. Is there another way?
+
+###########
+#P....#...#
+#.....*...#
+#..B..#.O.#
+#.....#..E#
+###########
+
+message Clear the way to the portal.
+
+#########
+#P..#..E#
+##*##...#
+#...#...#
+#..B#O..#
+#########
+

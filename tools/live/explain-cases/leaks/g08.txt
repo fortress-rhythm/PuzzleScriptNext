@@ -1,0 +1,147 @@
+// On ice you slide until something stops you.
+
+title Frozen Pond
+author The Workshop
+again_interval 0.06
+
+========
+OBJECTS
+========
+
+Background
+lightgreen green
+00000
+00000
+00010
+00000
+01000
+
+Ice
+lightblue white
+00000
+01100
+00000
+00110
+00000
+
+Flag
+red darkbrown
+.000.
+.000.
+.1...
+.1...
+.1...
+
+Player
+black pink blue darkblue
+.000.
+.111.
+22222
+.333.
+.3.3.
+
+Wall
+darkbrown brown
+00010
+11111
+01000
+11111
+00010
+
+Crate
+brown orange
+00000
+01110
+01010
+01110
+00000
+
+MarkUp
+transparent
+
+MarkDown
+transparent
+
+MarkLeft
+transparent
+
+MarkRight
+transparent
+
+=======
+LEGEND
+=======
+
+. = Background
+# = Wall
+P = Player
+: = Ice
+Q = Player and Ice
+% = Crate and Ice
+F = Flag
+Mark = MarkUp or MarkDown or MarkLeft or MarkRight
+
+=======
+SOUNDS
+=======
+
+Endlevel 83744503
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Ice, Flag
+Player, Wall, Crate
+MarkUp, MarkDown, MarkLeft, MarkRight
+
+======
+RULES
+======
+
+// keep sliding the way you were going
+[ MarkUp Player ] -> [ up MarkUp up Player ]
+[ MarkDown Player ] -> [ down MarkDown down Player ]
+[ MarkLeft Player ] -> [ left MarkLeft left Player ]
+[ MarkRight Player ] -> [ right MarkRight right Player ]
+// push
+[ > Player | Crate ] -> [ > Player | > Crate ]
+// anything that moves takes a mark with it
+[ up Player ] -> [ up Player up MarkUp ]
+[ down Player ] -> [ down Player down MarkDown ]
+[ left Player ] -> [ left Player left MarkLeft ]
+[ right Player ] -> [ right Player right MarkRight ]
+
+late [ Mark no Player ] -> [ ]
+late [ Mark no Ice ] -> [ ]
+late [ Mark ] -> [ Mark ] again
+
+==============
+WINCONDITIONS
+==============
+
+Some Player on Flag
+
+=======
+LEVELS
+=======
+
+message Slide to the flag.
+
+########
+#Q:::::#
+#::::#:#
+#:F::::#
+########
+
+message Slide the crate somewhere it can stop you.
+
+##########
+##:::::::#
+#::::::F:#
+#::::::::#
+#Q%::::::#
+#::::::::#
+##########
+

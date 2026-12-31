@@ -1,0 +1,118 @@
+title The Quiet Library
+author M
+
+=======
+OBJECTS
+=======
+
+Background
+lightbrown brown
+11111
+11011
+11111
+10111
+11111
+
+Shelf
+darkbrown brown
+00000
+01010
+00000
+10101
+00000
+
+Player
+black pink blue
+.000.
+.111.
+22222
+.222.
+.2.2.
+
+Book
+red white
+.....
+.000.
+.010.
+.000.
+.....
+
+Desk
+gray
+00000
+0...0
+0...0
+0...0
+00000
+
+Librarian
+purple pink
+.000.
+.111.
+00000
+.000.
+.0.0.
+
+======
+LEGEND
+======
+
+. = Background
+# = Shelf
+P = Player
+B = Book
+D = Desk
+L = Librarian
+! = Book and Desk
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Desk
+Player, Shelf, Book, Librarian
+
+=====
+RULES
+=====
+
+(push books)
+[ > Player | Book ] -> [ > Player | > Book ]
+
+(the librarian walks across)
+[ > Player ] [ Librarian ] -> [ > Player ] [ right Librarian ]
+
+(she catches you)
+late [ Player | Librarian ] -> restart
+
+=============
+WINCONDITIONS
+=============
+
+All Desk on Book
+
+======
+LEVELS
+======
+
+message Return the books to the desks
+
+#########
+#.......#
+#P.B..D.#
+#.......#
+#########
+
+message Shhh
+
+#########
+#L......#
+#.......#
+#...B.D.#
+#P......#
+#########

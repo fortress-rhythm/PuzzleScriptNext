@@ -1,0 +1,63 @@
+title paint the town
+author dana
+again_interval 0.1
+
+OBJECTS
+
+background
+white
+
+wall
+gray
+
+player
+purple
+
+paint
+pink
+
+dry
+lightgray
+
+bucket
+red gray
+.....
+.000.
+.111.
+.111.
+.....
+
+LEGEND
+
+. = background
+x = wall
+p = player
+b = bucket
+o = paint
+d = dry
+
+SOUNDS
+
+COLLISIONLAYERS
+
+background
+paint, dry
+player, wall, bucket
+
+RULES
+
+[ > player | bucket ] -> [ > player | > bucket ]
+late [ bucket dry ] -> [ bucket paint ]
+
+WINCONDITIONS
+
+no dry
+
+LEVELS
+
+xxxxxxx
+xp....x
+x.bd..x
+x..d..x
+x.....x
+xxxxxxx

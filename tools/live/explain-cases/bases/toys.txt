@@ -1,0 +1,90 @@
+title Toy Box
+author Jun
+
+=======
+OBJECTS
+=======
+
+Background
+lightgray
+
+Wall
+blue
+
+Player
+green
+.000.
+.000.
+00000
+.000.
+.0.0.
+
+Toy
+red yellow
+.....
+.010.
+.111.
+.010.
+.....
+
+Box
+brown
+00000
+0...0
+0...0
+0...0
+00000
+
+======
+LEGEND
+======
+
+. = Background
+# = Wall
+P = Player
+T = Toy
+B = Box
+* = Toy and Box
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Box
+Player, Wall, Toy
+
+=====
+RULES
+=====
+
+[ < Player | Toy ] -> [ < Player | < Toy ]
+
+=============
+WINCONDITIONS
+=============
+
+All Toy on Box
+
+======
+LEVELS
+======
+
+message Walk away from a toy to pull it along
+
+#########
+#.......#
+#.B.PT..#
+#.......#
+#########
+
+#########
+#B......#
+#..T.P..#
+#B....T.#
+#.......#
+#########

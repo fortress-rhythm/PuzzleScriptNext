@@ -1,0 +1,101 @@
+title t
+noaction
+run_rules_on_level_start
+
+=======
+OBJECTS
+=======
+
+Background .
+Black
+
+Wall #
+Brown
+
+Player P
+White
+
+Hero H
+Orange
+
+A A
+Red
+
+B B
+Blue
+
+C C
+Pink
+
+D D
+Green
+
+T T
+Yellow
+
+U U
+Gray
+
+V V
+Purple
+
+M M
+DarkBlue
+
+N N
+DarkRed
+
+K K
+DarkGreen
+
+Lift l
+LightBlue
+
+Tap x
+LightGreen
+
+
+=======
+LEGEND
+=======
+
+You = Player or Hero
+Piece = A or B
+Any = A or B or C or D
+1 = A and M
+
+=======
+SOUNDS
+=======
+
+
+=======
+COLLISIONLAYERS
+=======
+
+Background
+T, U, V
+Player, Hero, Wall, A, B, C, D
+M, N, K
+Lift, Tap
+
+=======
+RULES
+=======
+
+[ A M ] -> [ randomdir A ]
+
+=======
+WINCONDITIONS
+=======
+
+All A on T
+
+=======
+LEVELS
+=======
+
+P#.
+.#1
+##T
+

@@ -1,0 +1,129 @@
+// You can not walk against an arrow.
+
+title One Way
+author The Workshop
+
+========
+OBJECTS
+========
+
+Background
+lightgreen green
+00000
+00000
+00010
+00000
+01000
+
+Exit
+white gray
+00000
+01110
+01110
+01110
+01110
+
+Key
+yellow
+.....
+.00..
+.0000
+.00.0
+.....
+
+Arrow
+purple
+..0..
+...0.
+00000
+...0.
+..0..
+
+Player
+black pink blue darkblue
+.000.
+.111.
+22222
+.333.
+.3.3.
+
+Wall
+darkbrown brown
+00010
+11111
+01000
+11111
+00010
+
+Door
+brown yellow
+00000
+00000
+00010
+00000
+00000
+
+=======
+LEGEND
+=======
+
+. = Background
+# = Wall
+P = Player
+R = Arrow
+K = Key
+D = Door
+E = Exit
+
+=======
+SOUNDS
+=======
+
+Endlevel 83744503
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Exit, Key, Arrow
+Player, Wall, Door
+
+======
+RULES
+======
+
+// arrows point right: no walking left into one
+left [ > Player | Arrow ] -> [ Player | Arrow ]
+
+// taking a key opens a door
+late [ Player Key ] [ Door ] -> [ Player ] [ ]
+
+==============
+WINCONDITIONS
+==============
+
+All Player on Exit
+
+=======
+LEVELS
+=======
+
+message Arrows only let you through one way.
+
+########
+#P.R..E#
+#.####.#
+#......#
+########
+
+message The arrow is against you. Find a key and go round.
+
+###########
+#E.#.....K#
+#..R.....P#
+#.#.......#
+#.#####D###
+#.........#
+###########
+

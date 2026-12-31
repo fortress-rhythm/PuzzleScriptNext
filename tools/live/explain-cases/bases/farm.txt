@@ -1,0 +1,106 @@
+title Feed the Pigs
+author Rosa
+homepage none
+
+=======
+OBJECTS
+=======
+
+Background
+green darkgreen
+11111
+01111
+11101
+11111
+10111
+
+Fence
+brown
+
+Player
+black orange white blue
+.000.
+.111.
+22222
+.333.
+.3.3.
+
+Pig
+pink black
+.....
+.000.
+01010
+00000
+.0.0.
+
+Trough
+gray
+.....
+.....
+0...0
+00000
+.....
+
+Mud
+darkbrown
+
+======
+LEGEND
+======
+
+. = Background
+# = Fence
+P = Player
+G = Pig
+T = Trough
+M = Mud
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Mud
+Trough
+Player, Fence, Pig
+
+=====
+RULES
+=====
+
+(push a pig)
+[ > Player | Pig ] -> [ > Player | > Pig ]
+
+(pigs stick in the mud)
+[ > Pig Mud ] -> [ Pig Mud ]
+
+=============
+WINCONDITIONS
+=============
+
+All Trough on Pig
+
+======
+LEVELS
+======
+
+message Bring every pig to a trough
+
+########
+#......#
+#.PG.T.#
+#......#
+########
+
+message Pigs love mud and will not leave it
+
+########
+#...M..#
+#PG..T.#
+#..G.T.#
+#......#
+########

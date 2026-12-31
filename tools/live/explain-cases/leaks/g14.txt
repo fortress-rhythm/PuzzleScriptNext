@@ -1,0 +1,97 @@
+// Both twins move together.
+
+title Twins
+author The Workshop
+
+========
+OBJECTS
+========
+
+Background
+lightgreen green
+00000
+00000
+00010
+00000
+01000
+
+Flag
+red darkbrown
+.000.
+.000.
+.1...
+.1...
+.1...
+
+Player
+black pink blue darkblue
+.000.
+.111.
+22222
+.333.
+.3.3.
+
+Wall
+darkbrown brown
+00010
+11111
+01000
+11111
+00010
+
+=======
+LEGEND
+=======
+
+. = Background
+# = Wall
+P = Player
+F = Flag
+
+=======
+SOUNDS
+=======
+
+Endlevel 83744503
+
+================
+COLLISIONLAYERS
+================
+
+Background
+Flag
+Player, Wall
+
+======
+RULES
+======
+
+// no rules: both twins walk at once
+
+==============
+WINCONDITIONS
+==============
+
+Some Player on Flag
+
+=======
+LEVELS
+=======
+
+message Walk to the flag.
+
+#######
+#P.#..#
+#..#..#
+#....F#
+#######
+
+message Bring both twins to a flag at the same time.
+
+#########
+#P..#P..#
+#...#.#.#
+#.#.#.#F#
+#..F#...#
+#########
+

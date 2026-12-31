@@ -128,7 +128,8 @@ ncp("./src", "./bin/", function (err) {
                 "./src/css/layout.css",
                 "./src/css/toolbar.css",
                 "./src/css/dialog.css",
-                "./src/css/show-hint.css"],
+                "./src/css/show-hint.css",
+                "./src/css/live.css"],
                 "./bin/css/combined.css");
 
             console.log('css files concatenated')
@@ -166,6 +167,9 @@ ncp("./src", "./bin/", function (err) {
                 "./src/js/codemirror/anyword-hint.js",
                 "./src/js/codemirror/comment.js",
                 "./src/js/colors.js",
+                "./src/js/palettes_ui.js",
+                "./src/js/ai_context_pack.js",
+                "./src/js/ai_copy.js",
                 "./src/js/graphics.js",
                 "./src/js/inputoutput.js",
                 "./src/js/mobile.js",
@@ -244,7 +248,7 @@ ncp("./src", "./bin/", function (err) {
 
             var editor = fs.readFileSync("./bin/editor.html", encoding = 'utf8');
             editor = editor.replace(/<script src="js\/[A-Za-z0-9_\/-]*\.js"><\/script>/g, "");
-            editor = editor.replace(/<!--___SCRIPTINSERT___-->/g, '<script src="js\/scripts_compiled.js"><\/script>');
+            editor = editor.replace(/<!--___SCRIPTINSERT___-->/g, '<script src="js\/scripts_compiled.js"><\/script>\n<script src="js\/source\/live\/ui.js"><\/script>'); // the level checker runs from js/source: its worker loads the plain files
             editor = editor.replace(/<link rel="stylesheet" href="[A-Za-z0-9_\/-]*\.css">/g, '');
             editor = editor.replace(/<!--CSSREPLACE-->/g, '<link rel="stylesheet" href="css\/combined.css">');
             d = new Date();

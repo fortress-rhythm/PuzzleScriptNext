@@ -1,0 +1,107 @@
+title Lost in Space
+author T
+
+=======
+OBJECTS
+=======
+
+Background
+black
+
+Asteroid
+gray darkgray
+.000.
+01000
+00010
+00100
+.000.
+
+Player
+white blue
+..0..
+.000.
+.010.
+00000
+0...0
+
+Fuel
+yellow
+.000.
+.000.
+.000.
+.000.
+.....
+
+Station
+lightblue
+0.0.0
+00000
+0...0
+00000
+0.0.0
+
+Gate
+red
+
+Switch
+orange
+.....
+.000.
+.000.
+.000.
+.....
+
+======
+LEGEND
+======
+
+. = Background
+# = Asteroid
+P = Player
+F = Fuel
+S = Station
+G = Gate
+W = Switch
+
+======
+SOUNDS
+======
+
+===============
+COLLISIONLAYERS
+===============
+
+Background
+Station, Switch
+Fuel
+Player, Asteroid, Gate
+
+=====
+RULES
+=====
+
+late [ Player Fuel ] -> [ Player ]
+late [ Player Switch ] [ Gate ] -> [ Player Switch ] [ ]
+
+=============
+WINCONDITIONS
+=============
+
+No Fuel
+Some Player on Station
+
+======
+LEVELS
+======
+
+##########
+#P..F..#S#
+#...W..G.#
+#.F....#.#
+##########
+
+##########
+#S.G.....#
+####.F.P.#
+#..W...F.#
+##########
